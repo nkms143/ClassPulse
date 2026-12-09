@@ -1,0 +1,1973 @@
+contract_version: "1.0.0"
+project_name: "ClassPulse — Tuition Fee & Attendance Manager"
+charter_version: "1.0"
+requirements_ref: "01_requirements.json"
+gate_2_status: "APPROVED"
+project_owner: "E.Amarnath"
+
+timezone_and_formatting_rules:
+  institute_timezone: "Asia/Kolkata"
+  currency: "INR"
+  phone_normalization:
+    description: "Strip all spaces, dashes, parentheses, leading '+', leading '91' (when length > 10), or leading '0' (when length == 11) to produce canonical 10-digit Indian mobile number."
+    canonical_regex: "^[0-9]{10}$"
+    whatsapp_url_template: "https://wa.me/91{parent_whatsapp}?text={url_encoded_message}"
+  name_normalization:
+    description: "Trim leading/trailing whitespace, collapse internal consecutive whitespace to single space, lowercase for normalized comparison column."
+  billing_cycle_clamping_rule:
+    description: "For a given fee_month (YYYY-MM) and student billing_cycle_day (1-31), clamped_due_date = min(billing_cycle_day, last_day_of_month(YYYY, MM)). A balance > 0 is overdue when current_date_ist > clamped_due_date + 7 days."
+  csv_excel_formula_neutralization:
+    description: "Prefix any exported string cell starting with '=', '+', '-', '@', '\\t', or '\\r' with a single quote (') in CSV and XLSX outputs."
+
+auth_spec:
+  scheme: "Bearer JWT"
+  token_header: "Authorization: Bearer <access_token>"
+  algorithm: "HS256"
+  secret_env_var: "JWT_SECRET_KEY"
+  access_token_expire_minutes: 480
+  password_hashing:
+    algorithm: "bcrypt"
+    min_rounds: 12
+    min_password_length: 8
+    max_password_length: 128
+  canonical_roles:
+    - "admin"
+    - "operator"
+    - "viewer"
+  jwt_claims:
+    sub:
+      type: "string (uuid)"
+      required: true
+      description: "Subject identifier equal to users.id"
+    user_id:
+      type: "string (uuid)"
+      required: true
+      description: "Canonical user UUID from users.id"
+    email:
+      type: "string"
+      required: true
+      description: "Lowercase user email"
+    full_name:
+      type: "string"
+      required: true
+    role:
+      type: "string"
+      enum: ["admin", "operator", "viewer"]
+      required: true
+    iat:
+      type: "integer"
+      required: true
+      description: "Issued-at UNIX epoch seconds"
+    exp:
+      type: "integer"
+      required: true
+      description: "Expiration UNIX epoch seconds"
+  token_validation_rules:
+    - "Verify JWT signature using JWT_SECRET_KEY and validate exp > now."
+    - "Fetch user row from PostgreSQL users table by user_id on every protected request."
+    - "Reject with HTTP 401 if user does not exist, users.is_active is FALSE, or users.role differs from JWT role claim."
+    - "Enforce endpoint allowed_roles after authentication; return HTTP 403 Forbidden on role mismatch."
+    - "Never log plaintext passwords, password_hash, JWT tokens, or Authorization headers."
+
+database_sequences:
+  - name: "student_code_seq"
+    definition: "CREATE SEQUENCE IF NOT EXISTS student_code_seq START WITH 1 INCREMENT BY 1;"
+    format_pattern: "CP-{YYYY}-{seq:04d}"
+    maps_to_req: ["REQ-004"]
+  - name: "attendance_code_seq"
+    definition: "CREATE SEQUENCE IF NOT EXISTS attendance_code_seq START WITH 1 INCREMENT BY 1;"
+    format_pattern: "ATT-{YYYYMMDD}-{seq:05d}"
+    maps_to_req: ["REQ-006", "REQ-007"]
+  - name: "receipt_no_seq"
+    definition: "CREATE SEQUENCE IF NOT EXISTS receipt_no_seq START WITH 1 INCREMENT BY 1;"
+    format_pattern: "RCPT-{YYYYMM}-{seq:05d}"
+    maps_to_req: ["REQ-009"]
+
+database_tables:
+  users:
+    description: "Institute staff, tutors, admins, and read-only auditors."
+    maps_to_req: ["REQ-001", "REQ-002", "REQ-015"]
+    maps_to_edge: ["EDGE-010"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      full_name:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "LENGTH(BTRIM(full_name)) >= 2"
+      email:
+        type: "VARCHAR(255)"
+        nullable: false
+        check: "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5"
+      password_hash:
+        type: "VARCHAR(255)"
+        nullable: false
+      role:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "role IN ('admin', 'operator', 'viewer')"
+      is_active:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
+      created_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+        note: "Nullable only for initial bootstrap admin seed."
+      updated_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_users_email_lower"
+        unique: true
+        columns: ["LOWER(email)"]
+      - name: "idx_users_role_active"
+        unique: false
+        columns: ["role", "is_active"]
+
+  institute_settings:
+    description: "Singleton institute profile and UPI configuration seeded from .env defaults and editable by admin."
+    maps_to_req: ["REQ-003", "REQ-011", "REQ-012", "REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      singleton_key:
+        type: "VARCHAR(20)"
+        nullable: false
+        default: "'default'"
+        check: "singleton_key = 'default'"
+      institute_name:
+        type: "VARCHAR(150)"
+        nullable: false
+        check: "LENGTH(BTRIM(institute_name)) >= 2"
+      address:
+        type: "VARCHAR(500)"
+        nullable: false
+        check: "LENGTH(BTRIM(address)) >= 2"
+      phone:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "LENGTH(BTRIM(phone)) >= 7"
+      upi_id:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "upi_id ~ '^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$'"
+      created_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+        note: "Nullable on automatic startup seed from .env; populated on admin updates."
+      updated_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_institute_settings_singleton"
+        unique: true
+        columns: ["singleton_key"]
+
+  batches:
+    description: "Tuition batches/classes with default monthly fee used to auto-fill student enrollment."
+    maps_to_req: ["REQ-003", "REQ-004", "REQ-006", "REQ-013", "REQ-015"]
+    maps_to_edge: ["EDGE-009", "EDGE-016"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      batch_name:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "LENGTH(BTRIM(batch_name)) >= 2"
+      schedule_description:
+        type: "VARCHAR(255)"
+        nullable: true
+      default_monthly_fee:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "default_monthly_fee > 0"
+      is_active:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_batches_name_normalized"
+        unique: true
+        expression: "LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g'))"
+      - name: "idx_batches_is_active"
+        unique: false
+        columns: ["is_active"]
+
+  students:
+    description: "Student master records with single active batch assignment, fee override, billing cycle day, and duplicate prevention."
+    maps_to_req: ["REQ-004", "REQ-005", "REQ-013", "REQ-015"]
+    maps_to_edge: ["EDGE-001", "EDGE-004", "EDGE-012", "EDGE-015"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      student_code:
+        type: "VARCHAR(30)"
+        nullable: false
+        check: "LENGTH(BTRIM(student_code)) >= 3"
+      full_name:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "LENGTH(BTRIM(full_name)) >= 2"
+      normalized_full_name:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "normalized_full_name = LOWER(REGEXP_REPLACE(BTRIM(full_name), '\\s+', ' ', 'g'))"
+      parent_name:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "LENGTH(BTRIM(parent_name)) >= 2"
+      parent_whatsapp:
+        type: "VARCHAR(10)"
+        nullable: false
+        check: "parent_whatsapp ~ '^[0-9]{10}$'"
+      batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      monthly_fee_amount:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "monthly_fee_amount > 0"
+      billing_cycle_day:
+        type: "SMALLINT"
+        nullable: false
+        check: "billing_cycle_day BETWEEN 1 AND 31"
+      enrollment_date:
+        type: "DATE"
+        nullable: false
+      status:
+        type: "VARCHAR(20)"
+        nullable: false
+        default: "'Active'"
+        check: "status IN ('Active', 'Inactive')"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_students_student_code"
+        unique: true
+        columns: ["student_code"]
+      - name: "uq_students_normalized_name_whatsapp"
+        unique: true
+        columns: ["normalized_full_name", "parent_whatsapp"]
+      - name: "idx_students_batch_status"
+        unique: false
+        columns: ["batch_id", "status"]
+      - name: "idx_students_status"
+        unique: false
+        columns: ["status"]
+
+  attendance:
+    description: "Daily attendance records enforced at one record per student per date."
+    maps_to_req: ["REQ-006", "REQ-007", "REQ-008", "REQ-013", "REQ-014", "REQ-015"]
+    maps_to_edge: ["EDGE-002", "EDGE-005", "EDGE-013"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      attendance_code:
+        type: "VARCHAR(30)"
+        nullable: false
+      attendance_date:
+        type: "DATE"
+        nullable: false
+      batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      status:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "status IN ('Present', 'Absent', 'Late')"
+      marked_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      alert_sent:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      alert_sent_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_attendance_student_date"
+        unique: true
+        columns: ["student_id", "attendance_date"]
+      - name: "uq_attendance_code"
+        unique: true
+        columns: ["attendance_code"]
+      - name: "idx_attendance_date_batch"
+        unique: false
+        columns: ["attendance_date", "batch_id"]
+      - name: "idx_attendance_status_date"
+        unique: false
+        columns: ["status", "attendance_date"]
+
+  fee_receipts:
+    description: "Immutable confirmed monthly fee receipts (Paid/Partial) with admin-only voiding and PDF storage reference."
+    maps_to_req: ["REQ-009", "REQ-010", "REQ-011", "REQ-012", "REQ-013", "REQ-014", "REQ-015"]
+    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-006", "EDGE-007", "EDGE-011", "EDGE-013", "EDGE-014"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      receipt_no:
+        type: "VARCHAR(40)"
+        nullable: false
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      fee_month:
+        type: "VARCHAR(7)"
+        nullable: false
+        check: "fee_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'"
+      amount_due:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "amount_due > 0"
+      amount_paid:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "amount_paid > 0 AND amount_paid <= amount_due"
+      payment_mode:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "payment_mode IN ('UPI', 'Cash', 'Bank Transfer')"
+      transaction_ref_no:
+        type: "VARCHAR(100)"
+        nullable: true
+      payment_date:
+        type: "DATE"
+        nullable: false
+      status:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "status IN ('Paid', 'Partial', 'Voided')"
+      remarks:
+        type: "VARCHAR(500)"
+        nullable: true
+      pdf_storage_key:
+        type: "VARCHAR(255)"
+        nullable: true
+      void_reason:
+        type: "VARCHAR(500)"
+        nullable: true
+      voided_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      voided_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    table_checks:
+      - name: "chk_fee_receipts_void_consistency"
+        expression: "(status = 'Voided' AND void_reason IS NOT NULL AND LENGTH(BTRIM(void_reason)) > 0 AND voided_by IS NOT NULL AND voided_at IS NOT NULL) OR (status IN ('Paid', 'Partial') AND void_reason IS NULL AND voided_by IS NULL AND voided_at IS NULL)"
+    indexes:
+      - name: "uq_fee_receipts_receipt_no"
+        unique: true
+        columns: ["receipt_no"]
+      - name: "idx_fee_receipts_student_month"
+        unique: false
+        columns: ["student_id", "fee_month"]
+      - name: "idx_fee_receipts_month_status"
+        unique: false
+        columns: ["fee_month", "status"]
+      - name: "idx_fee_receipts_payment_date"
+        unique: false
+        columns: ["payment_date"]
+
+  audit_logs:
+    description: "Immutable append-only audit trail across all core mutations, viewable by admin only."
+    maps_to_req: ["REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      actor_user_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      actor_role:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "actor_role IN ('admin', 'operator', 'viewer')"
+      entity_type:
+        type: "VARCHAR(50)"
+        nullable: false
+        check: "entity_type IN ('user', 'institute_settings', 'batch', 'student', 'attendance', 'fee_receipt')"
+      entity_id:
+        type: "UUID"
+        nullable: false
+      action:
+        type: "VARCHAR(30)"
+        nullable: false
+        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID')"
+      reason:
+        type: "VARCHAR(500)"
+        nullable: true
+      metadata_json:
+        type: "JSONB"
+        nullable: false
+        default: "'{}'::jsonb"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "idx_audit_logs_entity"
+        unique: false
+        columns: ["entity_type", "entity_id"]
+      - name: "idx_audit_logs_actor_created"
+        unique: false
+        columns: ["actor_user_id", "created_at"]
+      - name: "idx_audit_logs_created_at"
+        unique: false
+        columns: ["created_at"]
+
+standard_error_schema:
+  type: "object"
+  properties:
+    detail:
+      type: "string"
+      description: "Human-readable error summary (never includes stack traces, secrets, or credential hints)"
+    error_code:
+      type: "string"
+      description: "Machine-readable uppercase error code"
+
+api_endpoints:
+  - id: "API-001"
+    maps_to_req: ["REQ-001"]
+    maps_to_edge: ["EDGE-010"]
+    method: "POST"
+    path: "/api/v1/auth/login"
+    auth_required: false
+    allowed_roles: []
+    request_schema:
+      email:
+        type: "string"
+        required: true
+        min_length: 5
+        max_length: 255
+        pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+      password:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 128
+    success_response:
+      status_code: 200
+      schema:
+        access_token: "string (JWT)"
+        token_type: "string ('bearer')"
+        expires_in: "integer (seconds)"
+        user:
+          id: "string (uuid)"
+          full_name: "string"
+          email: "string"
+          role: "string ('admin' | 'operator' | 'viewer')"
+          is_active: "boolean"
+    error_responses:
+      401: "Invalid credentials or deactivated user account (generic message: 'Invalid email or password')."
+      422: "Validation error in email or password payload."
+
+  - id: "API-002"
+    maps_to_req: ["REQ-001"]
+    maps_to_edge: ["EDGE-010"]
+    method: "GET"
+    path: "/api/v1/auth/me"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        full_name: "string"
+        email: "string"
+        role: "string ('admin' | 'operator' | 'viewer')"
+        is_active: "boolean"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Missing, expired, invalid, or deactivated-user JWT."
+
+  - id: "API-003"
+    maps_to_req: ["REQ-002"]
+    maps_to_edge: ["EDGE-009"]
+    method: "GET"
+    path: "/api/v1/users"
+    auth_required: true
+    allowed_roles: ["admin"]
+    query_params:
+      role:
+        type: "string"
+        required: false
+        enum: ["admin", "operator", "viewer"]
+      is_active:
+        type: "boolean"
+        required: false
+      search:
+        type: "string"
+        required: false
+        max_length: 100
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            full_name: "string"
+            email: "string"
+            role: "string ('admin' | 'operator' | 'viewer')"
+            is_active: "boolean"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      422: "Invalid query parameters."
+
+  - id: "API-004"
+    maps_to_req: ["REQ-002", "REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    method: "POST"
+    path: "/api/v1/users"
+    auth_required: true
+    allowed_roles: ["admin"]
+    request_schema:
+      full_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      email:
+        type: "string"
+        required: true
+        min_length: 5
+        max_length: 255
+        pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+      password:
+        type: "string"
+        required: true
+        min_length: 8
+        max_length: 128
+      role:
+        type: "string"
+        required: true
+        enum: ["admin", "operator", "viewer"]
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        full_name: "string"
+        email: "string"
+        role: "string ('admin' | 'operator' | 'viewer')"
+        is_active: "boolean"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      409: "Email already exists (case-insensitive)."
+      422: "Validation error (weak/short password, invalid email, invalid role)."
+
+  - id: "API-005"
+    maps_to_req: ["REQ-002", "REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    method: "PATCH"
+    path: "/api/v1/users/{user_id}"
+    auth_required: true
+    allowed_roles: ["admin"]
+    request_schema:
+      full_name:
+        type: "string"
+        required: false
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      role:
+        type: "string"
+        required: false
+        enum: ["admin", "operator", "viewer"]
+      is_active:
+        type: "boolean"
+        required: false
+      password:
+        type: "string"
+        required: false
+        min_length: 8
+        max_length: 128
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        full_name: "string"
+        email: "string"
+        role: "string ('admin' | 'operator' | 'viewer')"
+        is_active: "boolean"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Cannot deactivate own currently authenticated admin account."
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      404: "User not found."
+      422: "Validation error."
+
+  - id: "API-006"
+    maps_to_req: ["REQ-003", "REQ-011", "REQ-012"]
+    maps_to_edge: []
+    method: "GET"
+    path: "/api/v1/settings/institute"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        institute_name: "string"
+        address: "string"
+        phone: "string"
+        upi_id: "string"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+
+  - id: "API-007"
+    maps_to_req: ["REQ-003", "REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    method: "PUT"
+    path: "/api/v1/settings/institute"
+    auth_required: true
+    allowed_roles: ["admin"]
+    request_schema:
+      institute_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 150
+        pattern: "^.*\\S.*$"
+      address:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 500
+        pattern: "^.*\\S.*$"
+      phone:
+        type: "string"
+        required: true
+        min_length: 7
+        max_length: 20
+        pattern: "^[0-9+\\-\\s()]{7,20}$"
+      upi_id:
+        type: "string"
+        required: true
+        min_length: 3
+        max_length: 120
+        pattern: "^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$"
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        institute_name: "string"
+        address: "string"
+        phone: "string"
+        upi_id: "string"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      422: "Validation error."
+
+  - id: "API-008"
+    maps_to_req: ["REQ-003", "REQ-004", "REQ-006"]
+    maps_to_edge: ["EDGE-016"]
+    method: "GET"
+    path: "/api/v1/batches"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      is_active:
+        type: "boolean"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            batch_name: "string"
+            schedule_description: "string | null"
+            default_monthly_fee: "number (decimal, 2 places)"
+            is_active: "boolean"
+            active_student_count: "integer"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+        total: "integer"
+    error_responses:
+      401: "Unauthorized."
+
+  - id: "API-009"
+    maps_to_req: ["REQ-003", "REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    method: "POST"
+    path: "/api/v1/batches"
+    auth_required: true
+    allowed_roles: ["admin"]
+    request_schema:
+      batch_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      schedule_description:
+        type: "string"
+        required: false
+        max_length: 255
+      default_monthly_fee:
+        type: "number"
+        required: true
+        exclusive_min: 0
+        max: 1000000
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        batch_name: "string"
+        schedule_description: "string | null"
+        default_monthly_fee: "number (decimal, 2 places)"
+        is_active: "boolean"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      409: "Duplicate batch name (case-insensitive / whitespace-normalized)."
+      422: "Validation error (empty batch_name or default_monthly_fee <= 0)."
+
+  - id: "API-010"
+    maps_to_req: ["REQ-003", "REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    method: "PATCH"
+    path: "/api/v1/batches/{batch_id}"
+    auth_required: true
+    allowed_roles: ["admin"]
+    request_schema:
+      batch_name:
+        type: "string"
+        required: false
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      schedule_description:
+        type: "string"
+        required: false
+        max_length: 255
+      default_monthly_fee:
+        type: "number"
+        required: false
+        exclusive_min: 0
+        max: 1000000
+      is_active:
+        type: "boolean"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        batch_name: "string"
+        schedule_description: "string | null"
+        default_monthly_fee: "number (decimal, 2 places)"
+        is_active: "boolean"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Cannot deactivate a batch that currently has Active students assigned."
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      404: "Batch not found."
+      409: "Duplicate batch name."
+      422: "Validation error."
+
+  - id: "API-011"
+    maps_to_req: ["REQ-004", "REQ-005", "REQ-016"]
+    maps_to_edge: ["EDGE-016"]
+    method: "GET"
+    path: "/api/v1/students"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      status:
+        type: "string"
+        required: false
+        enum: ["Active", "Inactive"]
+      search:
+        type: "string"
+        required: false
+        max_length: 120
+        description: "Case-insensitive partial match across student_code, full_name, parent_name, parent_whatsapp"
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            monthly_fee_amount: "number (decimal, 2 places)"
+            billing_cycle_day: "integer (1-31)"
+            enrollment_date: "string (YYYY-MM-DD)"
+            status: "string ('Active' | 'Inactive')"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid query parameters."
+
+  - id: "API-012"
+    maps_to_req: ["REQ-004", "REQ-005"]
+    maps_to_edge: []
+    method: "GET"
+    path: "/api/v1/students/{student_id}"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        student_code: "string"
+        full_name: "string"
+        parent_name: "string"
+        parent_whatsapp: "string (10 digits)"
+        batch_id: "string (uuid)"
+        batch_name: "string"
+        monthly_fee_amount: "number (decimal, 2 places)"
+        billing_cycle_day: "integer (1-31)"
+        enrollment_date: "string (YYYY-MM-DD)"
+        status: "string ('Active' | 'Inactive')"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      404: "Student not found."
+
+  - id: "API-013"
+    maps_to_req: ["REQ-004", "REQ-015"]
+    maps_to_edge: ["EDGE-001", "EDGE-008", "EDGE-015"]
+    method: "POST"
+    path: "/api/v1/students"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    request_schema:
+      full_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      parent_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      parent_whatsapp:
+        type: "string"
+        required: true
+        min_length: 10
+        max_length: 20
+        description: "Normalized server-side to 10-digit Indian mobile number matching ^[0-9]{10}$."
+      batch_id:
+        type: "string (uuid)"
+        required: true
+      monthly_fee_amount:
+        type: "number"
+        required: false
+        exclusive_min: 0
+        max: 1000000
+        description: "Optional override; if omitted, defaults to batches.default_monthly_fee."
+      billing_cycle_day:
+        type: "integer"
+        required: true
+        min: 1
+        max: 31
+      enrollment_date:
+        type: "string (YYYY-MM-DD)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      status:
+        type: "string"
+        required: false
+        default: "Active"
+        enum: ["Active", "Inactive"]
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        student_code: "string"
+        full_name: "string"
+        parent_name: "string"
+        parent_whatsapp: "string (10 digits)"
+        batch_id: "string (uuid)"
+        batch_name: "string"
+        monthly_fee_amount: "number (decimal, 2 places)"
+        billing_cycle_day: "integer"
+        enrollment_date: "string (YYYY-MM-DD)"
+        status: "string ('Active' | 'Inactive')"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Referenced batch is inactive."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Batch not found."
+      409: "Duplicate student with same normalized full_name and parent_whatsapp."
+      422: "Validation error (invalid 10-digit phone number, billing_cycle_day outside 1-31, fee <= 0)."
+
+  - id: "API-014"
+    maps_to_req: ["REQ-004", "REQ-005", "REQ-015"]
+    maps_to_edge: ["EDGE-001", "EDGE-008", "EDGE-015"]
+    method: "PATCH"
+    path: "/api/v1/students/{student_id}"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    request_schema:
+      full_name:
+        type: "string"
+        required: false
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      parent_name:
+        type: "string"
+        required: false
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      parent_whatsapp:
+        type: "string"
+        required: false
+        min_length: 10
+        max_length: 20
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      monthly_fee_amount:
+        type: "number"
+        required: false
+        exclusive_min: 0
+        max: 1000000
+      billing_cycle_day:
+        type: "integer"
+        required: false
+        min: 1
+        max: 31
+      enrollment_date:
+        type: "string (YYYY-MM-DD)"
+        required: false
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      status:
+        type: "string"
+        required: false
+        enum: ["Active", "Inactive"]
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        student_code: "string"
+        full_name: "string"
+        parent_name: "string"
+        parent_whatsapp: "string (10 digits)"
+        batch_id: "string (uuid)"
+        batch_name: "string"
+        monthly_fee_amount: "number (decimal, 2 places)"
+        billing_cycle_day: "integer"
+        enrollment_date: "string (YYYY-MM-DD)"
+        status: "string ('Active' | 'Inactive')"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Target batch is inactive."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Student or target batch not found."
+      409: "Duplicate student with same normalized full_name and parent_whatsapp."
+      422: "Validation error."
+
+  - id: "API-015"
+    maps_to_req: ["REQ-006"]
+    maps_to_edge: ["EDGE-013", "EDGE-016"]
+    method: "GET"
+    path: "/api/v1/attendance/sheet"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      batch_id:
+        type: "string (uuid)"
+        required: true
+      attendance_date:
+        type: "string (YYYY-MM-DD)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    success_response:
+      status_code: 200
+      schema:
+        batch_id: "string (uuid)"
+        batch_name: "string"
+        attendance_date: "string (YYYY-MM-DD)"
+        is_editable: "boolean (false for viewer, or operator if date < yesterday, or future date)"
+        students:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            attendance_id: "string (uuid) | null"
+            attendance_code: "string | null"
+            status: "string ('Present' | 'Absent' | 'Late') — defaults to 'Present' when not yet marked"
+            is_saved: "boolean"
+            alert_sent: "boolean"
+    error_responses:
+      401: "Unauthorized."
+      404: "Batch not found."
+      422: "Invalid batch_id or future/malformed attendance_date."
+
+  - id: "API-016"
+    maps_to_req: ["REQ-006", "REQ-015"]
+    maps_to_edge: ["EDGE-002", "EDGE-005", "EDGE-008", "EDGE-009", "EDGE-013"]
+    method: "PUT"
+    path: "/api/v1/attendance/bulk"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    request_schema:
+      batch_id:
+        type: "string (uuid)"
+        required: true
+      attendance_date:
+        type: "string (YYYY-MM-DD)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      records:
+        type: "array"
+        required: true
+        min_items: 1
+        items:
+          student_id:
+            type: "string (uuid)"
+            required: true
+          status:
+            type: "string"
+            required: true
+            enum: ["Present", "Absent", "Late"]
+    success_response:
+      status_code: 200
+      schema:
+        batch_id: "string (uuid)"
+        attendance_date: "string (YYYY-MM-DD)"
+        total_processed: "integer"
+        records:
+          - id: "string (uuid)"
+            attendance_code: "string"
+            student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            status: "string ('Present' | 'Absent' | 'Late')"
+            alert_sent: "boolean"
+            marked_by: "string (uuid)"
+            updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Student does not belong to batch or student is Inactive."
+      401: "Unauthorized."
+      403: "Viewer role forbidden, OR operator attempting to mark/edit attendance older than yesterday (attendance_date < today_ist - 1 day)."
+      404: "Batch or student not found."
+      422: "Future attendance_date (> today_ist), empty records list, duplicate student_id in payload, or invalid status."
+
+  - id: "API-017"
+    maps_to_req: ["REQ-007", "REQ-016"]
+    maps_to_edge: []
+    method: "GET"
+    path: "/api/v1/attendance"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      date_from:
+        type: "string (YYYY-MM-DD)"
+        required: false
+      date_to:
+        type: "string (YYYY-MM-DD)"
+        required: false
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      student_id:
+        type: "string (uuid)"
+        required: false
+      status:
+        type: "string"
+        required: false
+        enum: ["Present", "Absent", "Late"]
+      alert_sent:
+        type: "boolean"
+        required: false
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            attendance_code: "string"
+            attendance_date: "string (YYYY-MM-DD)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            student_id: "string (uuid)"
+            student_code: "string"
+            student_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            status: "string ('Present' | 'Absent' | 'Late')"
+            marked_by: "string (uuid)"
+            marked_by_name: "string"
+            alert_sent: "boolean"
+            alert_sent_at: "string (ISO-8601 datetime) | null"
+            updated_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid date range or query parameters."
+
+  - id: "API-018"
+    maps_to_req: ["REQ-008", "REQ-015"]
+    maps_to_edge: ["EDGE-008", "EDGE-015"]
+    method: "POST"
+    path: "/api/v1/attendance/{attendance_id}/absent-alert"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    request_schema: {}
+    success_response:
+      status_code: 200
+      schema:
+        attendance_id: "string (uuid)"
+        alert_sent: "boolean (true)"
+        alert_sent_at: "string (ISO-8601 datetime)"
+        whatsapp_url: "string (https://wa.me/91<10_digit_number>?text=<url_encoded_message>)"
+    error_responses:
+      400: "Attendance record status is not 'Absent'."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Attendance record not found."
+
+  - id: "API-019"
+    maps_to_req: ["REQ-009", "REQ-012", "REQ-013", "REQ-016"]
+    maps_to_edge: ["EDGE-012", "EDGE-016"]
+    method: "GET"
+    path: "/api/v1/fees/ledger"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      status:
+        type: "string"
+        required: false
+        enum: ["Paid", "Partial", "Pending"]
+      search:
+        type: "string"
+        required: false
+        max_length: 120
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        fee_month: "string (YYYY-MM)"
+        items:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            fee_month: "string (YYYY-MM)"
+            due_date: "string (YYYY-MM-DD, clamped billing_cycle_day)"
+            is_overdue: "boolean"
+            amount_due: "number (decimal, 2 places)"
+            total_paid: "number (decimal, 2 places, excludes Voided)"
+            balance_remaining: "number (decimal, 2 places)"
+            ledger_status: "string ('Paid' | 'Partial' | 'Pending')"
+            receipts:
+              - id: "string (uuid)"
+                receipt_no: "string"
+                amount_paid: "number (decimal, 2 places)"
+                payment_mode: "string ('UPI' | 'Cash' | 'Bank Transfer')"
+                transaction_ref_no: "string | null"
+                payment_date: "string (YYYY-MM-DD)"
+                status: "string ('Paid' | 'Partial' | 'Voided')"
+                void_reason: "string | null"
+                created_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid fee_month or query parameters."
+
+  - id: "API-020"
+    maps_to_req: ["REQ-009", "REQ-010", "REQ-016"]
+    maps_to_edge: []
+    method: "GET"
+    path: "/api/v1/fees/receipts"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: false
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      student_id:
+        type: "string (uuid)"
+        required: false
+      status:
+        type: "string"
+        required: false
+        enum: ["Paid", "Partial", "Voided"]
+      payment_mode:
+        type: "string"
+        required: false
+        enum: ["UPI", "Cash", "Bank Transfer"]
+      search:
+        type: "string"
+        required: false
+        max_length: 120
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            receipt_no: "string"
+            student_id: "string (uuid)"
+            student_code: "string"
+            student_name: "string"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            fee_month: "string (YYYY-MM)"
+            amount_due: "number (decimal, 2 places)"
+            amount_paid: "number (decimal, 2 places)"
+            payment_mode: "string ('UPI' | 'Cash' | 'Bank Transfer')"
+            transaction_ref_no: "string | null"
+            payment_date: "string (YYYY-MM-DD)"
+            status: "string ('Paid' | 'Partial' | 'Voided')"
+            remarks: "string | null"
+            void_reason: "string | null"
+            voided_by: "string (uuid) | null"
+            voided_at: "string (ISO-8601 datetime) | null"
+            created_by: "string (uuid)"
+            created_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid query parameters."
+
+  - id: "API-021"
+    maps_to_req: ["REQ-009", "REQ-011", "REQ-015"]
+    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-006", "EDGE-008", "EDGE-011", "EDGE-013"]
+    method: "POST"
+    path: "/api/v1/fees/receipts"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    concurrency_control: "Atomic transaction acquiring SELECT FOR UPDATE on students row before computing existing valid payments and inserting receipt."
+    amount_due_resolution_rule: "amount_due reuses the existing non-voided receipt's amount_due for (student_id, fee_month) if one exists; otherwise uses students.monthly_fee_amount."
+    request_schema:
+      student_id:
+        type: "string (uuid)"
+        required: true
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      amount_paid:
+        type: "number"
+        required: true
+        exclusive_min: 0
+        max: 1000000
+      payment_mode:
+        type: "string"
+        required: true
+        enum: ["UPI", "Cash", "Bank Transfer"]
+      transaction_ref_no:
+        type: "string"
+        required: false
+        max_length: 100
+      payment_date:
+        type: "string (YYYY-MM-DD)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      remarks:
+        type: "string"
+        required: false
+        max_length: 500
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        receipt_no: "string"
+        student_id: "string (uuid)"
+        student_code: "string"
+        student_name: "string"
+        batch_id: "string (uuid)"
+        batch_name: "string"
+        fee_month: "string (YYYY-MM)"
+        amount_due: "number (decimal, 2 places)"
+        amount_paid: "number (decimal, 2 places)"
+        balance_remaining: "number (decimal, 2 places)"
+        payment_mode: "string ('UPI' | 'Cash' | 'Bank Transfer')"
+        transaction_ref_no: "string | null"
+        payment_date: "string (YYYY-MM-DD)"
+        status: "string ('Paid' | 'Partial')"
+        remarks: "string | null"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "amount_paid exceeds remaining balance for (student_id, fee_month)."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Student not found."
+      409: "Fee for this student and fee_month is already fully paid (remaining balance = 0)."
+      422: "Validation error (amount_paid <= 0, invalid fee_month, invalid payment_mode, future payment_date)."
+
+  - id: "API-022"
+    maps_to_req: ["REQ-010", "REQ-015"]
+    maps_to_edge: ["EDGE-006", "EDGE-007", "EDGE-014"]
+    method: "POST"
+    path: "/api/v1/fees/receipts/{receipt_id}/void"
+    auth_required: true
+    allowed_roles: ["admin"]
+    concurrency_control: "Atomic transaction acquiring SELECT FOR UPDATE on fee_receipts row."
+    request_schema:
+      void_reason:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 500
+        pattern: "^.*\\S.*$"
+        description: "Mandatory non-whitespace void reason."
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        receipt_no: "string"
+        status: "string ('Voided')"
+        void_reason: "string"
+        voided_by: "string (uuid)"
+        voided_at: "string (ISO-8601 datetime)"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      404: "Fee receipt not found."
+      409: "Receipt is already voided."
+      422: "Empty or whitespace-only void_reason."
+
+  - id: "API-023"
+    maps_to_req: ["REQ-010"]
+    maps_to_edge: ["EDGE-007"]
+    method: "PUT"
+    path: "/api/v1/fees/receipts/{receipt_id}"
+    auth_required: true
+    allowed_roles: []
+    description: "Explicit immutability guard endpoint preventing silent PUT edits on confirmed receipts."
+    request_schema: {}
+    success_response:
+      status_code: 200
+      schema: {}
+    error_responses:
+      401: "Unauthorized."
+      403: "Confirmed fee receipts are immutable; operators/viewers are forbidden and admins must use POST /api/v1/fees/receipts/{receipt_id}/void."
+
+  - id: "API-024"
+    maps_to_req: ["REQ-010"]
+    maps_to_edge: ["EDGE-007"]
+    method: "PATCH"
+    path: "/api/v1/fees/receipts/{receipt_id}"
+    auth_required: true
+    allowed_roles: []
+    description: "Explicit immutability guard endpoint preventing silent PATCH edits on confirmed receipts."
+    request_schema: {}
+    success_response:
+      status_code: 200
+      schema: {}
+    error_responses:
+      401: "Unauthorized."
+      403: "Confirmed fee receipts are immutable; operators/viewers are forbidden and admins must use POST /api/v1/fees/receipts/{receipt_id}/void."
+
+  - id: "API-025"
+    maps_to_req: ["REQ-010"]
+    maps_to_edge: ["EDGE-007"]
+    method: "DELETE"
+    path: "/api/v1/fees/receipts/{receipt_id}"
+    auth_required: true
+    allowed_roles: []
+    description: "Explicit immutability guard endpoint preventing hard deletion of confirmed fee receipts."
+    request_schema: {}
+    success_response:
+      status_code: 200
+      schema: {}
+    error_responses:
+      401: "Unauthorized."
+      403: "Confirmed fee receipts cannot be deleted; admins must use POST /api/v1/fees/receipts/{receipt_id}/void."
+
+  - id: "API-026"
+    maps_to_req: ["REQ-011"]
+    maps_to_edge: ["EDGE-006"]
+    method: "GET"
+    path: "/api/v1/fees/receipts/{receipt_id}/pdf"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params: {}
+    success_response:
+      status_code: 200
+      content_type: "application/pdf"
+      headers:
+        Content-Disposition: "attachment; filename=\"<receipt_no>.pdf\""
+      schema: "Binary PDF stream containing institute_settings details, receipt/student metadata, remaining month balance, and a prominent VOID watermark + void_reason if status == 'Voided'."
+    error_responses:
+      401: "Unauthorized."
+      404: "Fee receipt not found."
+
+  - id: "API-027"
+    maps_to_req: ["REQ-012"]
+    maps_to_edge: ["EDGE-008", "EDGE-015"]
+    method: "GET"
+    path: "/api/v1/fees/reminder-link"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    query_params:
+      student_id:
+        type: "string (uuid)"
+        required: true
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    success_response:
+      status_code: 200
+      schema:
+        student_id: "string (uuid)"
+        student_name: "string"
+        fee_month: "string (YYYY-MM)"
+        pending_amount: "number (decimal, 2 places)"
+        upi_id: "string"
+        whatsapp_url: "string (https://wa.me/91<10_digit_number>?text=<url_encoded_message>)"
+    error_responses:
+      400: "No remaining balance due for this student and fee_month (balance = 0)."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Student not found."
+      422: "Invalid student_id or fee_month."
+
+  - id: "API-028"
+    maps_to_req: ["REQ-013", "REQ-016"]
+    maps_to_edge: ["EDGE-012", "EDGE-016"]
+    method: "GET"
+    path: "/api/v1/dashboard/summary"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: false
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        description: "Defaults to current IST month (YYYY-MM)."
+    success_response:
+      status_code: 200
+      schema:
+        total_active_students: "integer"
+        today_date: "string (YYYY-MM-DD)"
+        today_attendance:
+          present_count: "integer"
+          late_count: "integer"
+          absent_count: "integer"
+          total_marked: "integer"
+          attendance_percentage: "number (0.0 when total_marked == 0; else round((present_count + late_count) / total_marked * 100, 2))"
+          present_or_late_students:
+            - student_id: "string (uuid)"
+              student_code: "string"
+              full_name: "string"
+              batch_name: "string"
+              status: "string ('Present' | 'Late')"
+          absent_students:
+            - attendance_id: "string (uuid)"
+              student_id: "string (uuid)"
+              student_code: "string"
+              full_name: "string"
+              parent_whatsapp: "string (10 digits)"
+              batch_name: "string"
+              alert_sent: "boolean"
+          unmarked_batches:
+            - batch_id: "string (uuid)"
+              batch_name: "string"
+              active_student_count: "integer"
+        current_month_fees:
+          fee_month: "string (YYYY-MM)"
+          total_collected: "number (decimal, 2 places, excludes Voided)"
+          total_pending: "number (decimal, 2 places)"
+          collection_percentage: "number (0.0 to 100.0)"
+        overdue_students:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            fee_month: "string (YYYY-MM)"
+            due_date: "string (YYYY-MM-DD, clamped)"
+            days_overdue: "integer (> 7)"
+            amount_due: "number (decimal, 2 places)"
+            amount_paid: "number (decimal, 2 places)"
+            balance_remaining: "number (decimal, 2 places)"
+            whatsapp_reminder_url: "string | null (null for viewer role)"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid fee_month."
+
+  - id: "API-029"
+    maps_to_req: ["REQ-014"]
+    maps_to_edge: ["EDGE-009"]
+    method: "GET"
+    path: "/api/v1/reports/fees/export"
+    auth_required: true
+    allowed_roles: ["admin", "viewer"]
+    query_params:
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      format:
+        type: "string"
+        required: true
+        enum: ["xlsx", "csv", "pdf"]
+    success_response:
+      status_code: 200
+      content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet | text/csv | application/pdf"
+      headers:
+        Content-Disposition: "attachment; filename=\"fee_ledger_<fee_month>.<format>\""
+      schema: "Downloadable monthly financial fee ledger including Receipt No, Student ID, Student Name, Batch, Fee Month, Amount Due, Amount Paid, Balance, Payment Mode, Transaction Ref No, Payment Date, Status, and Void Reason (with CSV/Excel formula injection neutralization)."
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator."
+      404: "Batch not found (when batch_id is supplied)."
+      422: "Invalid fee_month or format."
+
+  - id: "API-030"
+    maps_to_req: ["REQ-014"]
+    maps_to_edge: []
+    method: "GET"
+    path: "/api/v1/reports/attendance/export"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    query_params:
+      fee_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      format:
+        type: "string"
+        required: true
+        enum: ["xlsx", "csv", "pdf"]
+    success_response:
+      status_code: 200
+      content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet | text/csv | application/pdf"
+      headers:
+        Content-Disposition: "attachment; filename=\"attendance_report_<fee_month>.<format>\""
+      schema: "Downloadable monthly attendance summary including Student ID, Student Name, Batch, Total Sessions, Present Count, Late Count, Absent Count, and Attendance % (with CSV/Excel formula injection neutralization)."
+    error_responses:
+      401: "Unauthorized."
+      404: "Batch not found (when batch_id is supplied)."
+      422: "Invalid fee_month or format."
+
+  - id: "API-031"
+    maps_to_req: ["REQ-015"]
+    maps_to_edge: ["EDGE-009"]
+    method: "GET"
+    path: "/api/v1/audit-logs"
+    auth_required: true
+    allowed_roles: ["admin"]
+    query_params:
+      entity_type:
+        type: "string"
+        required: false
+        enum: ["user", "institute_settings", "batch", "student", "attendance", "fee_receipt"]
+      actor_user_id:
+        type: "string (uuid)"
+        required: false
+      action:
+        type: "string"
+        required: false
+        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID"]
+      date_from:
+        type: "string (YYYY-MM-DD)"
+        required: false
+      date_to:
+        type: "string (YYYY-MM-DD)"
+        required: false
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            actor_user_id: "string (uuid)"
+            actor_name: "string"
+            actor_role: "string ('admin' | 'operator' | 'viewer')"
+            entity_type: "string"
+            entity_id: "string (uuid)"
+            action: "string"
+            reason: "string | null"
+            metadata_json: "object"
+            created_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      422: "Invalid query parameters."
+
+  - id: "API-032"
+    maps_to_req: ["REQ-001"]
+    maps_to_edge: []
+    method: "GET"
+    path: "/api/v1/health"
+    auth_required: false
+    allowed_roles: []
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        status: "string ('ok')"
+        database: "string ('connected')"
+    error_responses: {}
+
+requirements_traceability:
+  requirements:
+    REQ-001:
+      tables: ["users"]
+      endpoints: ["API-001", "API-002", "API-032"]
+    REQ-002:
+      tables: ["users", "audit_logs"]
+      endpoints: ["API-003", "API-004", "API-005"]
+    REQ-003:
+      tables: ["batches", "institute_settings", "audit_logs"]
+      endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010"]
+    REQ-004:
+      tables: ["students", "batches", "audit_logs"]
+      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014"]
+    REQ-005:
+      tables: ["students", "audit_logs"]
+      endpoints: ["API-011", "API-012", "API-014"]
+    REQ-006:
+      tables: ["attendance", "students", "batches", "audit_logs"]
+      endpoints: ["API-015", "API-016"]
+    REQ-007:
+      tables: ["attendance", "students", "batches", "users"]
+      endpoints: ["API-017"]
+    REQ-008:
+      tables: ["attendance", "students", "batches", "audit_logs"]
+      endpoints: ["API-018"]
+    REQ-009:
+      tables: ["fee_receipts", "students", "batches", "audit_logs"]
+      endpoints: ["API-019", "API-020", "API-021"]
+    REQ-010:
+      tables: ["fee_receipts", "audit_logs"]
+      endpoints: ["API-020", "API-022", "API-023", "API-024", "API-025"]
+    REQ-011:
+      tables: ["fee_receipts", "institute_settings", "students", "batches"]
+      endpoints: ["API-021", "API-026"]
+    REQ-012:
+      tables: ["fee_receipts", "institute_settings", "students"]
+      endpoints: ["API-019", "API-027"]
+    REQ-013:
+      tables: ["students", "batches", "attendance", "fee_receipts", "institute_settings"]
+      endpoints: ["API-019", "API-028"]
+    REQ-014:
+      tables: ["fee_receipts", "attendance", "students", "batches"]
+      endpoints: ["API-029", "API-030"]
+    REQ-015:
+      tables: ["users", "institute_settings", "batches", "students", "attendance", "fee_receipts", "audit_logs"]
+      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031"]
+    REQ-016:
+      tables: []
+      endpoints: ["API-011", "API-017", "API-019", "API-020", "API-028"]
+      note: "Pagination, search, and role metadata returned across list/dashboard endpoints support responsive desktop/mobile rendering without horizontal overflow."
+  edge_cases:
+    EDGE-001:
+      constraints: ["students.uq_students_normalized_name_whatsapp", "students.parent_whatsapp CHECK"]
+      endpoints: ["API-013", "API-014"]
+    EDGE-002:
+      constraints: ["attendance.uq_attendance_student_date"]
+      endpoints: ["API-016"]
+    EDGE-003:
+      constraints: ["fee_receipts SELECT FOR UPDATE check on remaining_balance == 0"]
+      endpoints: ["API-021"]
+    EDGE-004:
+      constraints: ["SELECT FOR UPDATE on students row inside atomic transaction"]
+      endpoints: ["API-021"]
+    EDGE-005:
+      constraints: ["attendance.uq_attendance_student_date inside atomic transaction"]
+      endpoints: ["API-016"]
+    EDGE-006:
+      constraints: ["SELECT FOR UPDATE on fee_receipts row on void + dynamic PDF watermark check"]
+      endpoints: ["API-021", "API-022", "API-026"]
+    EDGE-007:
+      constraints: ["RBAC allowed_roles + immutability guard endpoints"]
+      endpoints: ["API-022", "API-023", "API-024", "API-025"]
+    EDGE-008:
+      constraints: ["RBAC allowed_roles excluding 'viewer' from all mutating/alert endpoints"]
+      endpoints: ["API-013", "API-014", "API-016", "API-018", "API-021", "API-027"]
+    EDGE-009:
+      constraints: ["RBAC allowed_roles + operator attendance date window check"]
+      endpoints: ["API-003", "API-004", "API-005", "API-007", "API-009", "API-010", "API-016", "API-029", "API-031"]
+    EDGE-010:
+      constraints: ["auth_spec.token_validation_rules (JWT signature, exp, users.is_active check)"]
+      endpoints: ["API-001", "API-002"]
+    EDGE-011:
+      constraints: ["fee_receipts.amount_paid CHECK (amount_paid > 0 AND amount_paid <= amount_due) + remaining balance validation"]
+      endpoints: ["API-021"]
+    EDGE-012:
+      constraints: ["students.billing_cycle_day CHECK (1..31) + timezone_and_formatting_rules.billing_cycle_clamping_rule"]
+      endpoints: ["API-019", "API-028"]
+    EDGE-013:
+      constraints: ["fee_receipts.fee_month CHECK regex + attendance date/active-student checks"]
+      endpoints: ["API-015", "API-016", "API-021"]
+    EDGE-014:
+      constraints: ["fee_receipts.chk_fee_receipts_void_consistency + trimmed void_reason regex"]
+      endpoints: ["API-022"]
+    EDGE-015:
+      constraints: ["students.parent_whatsapp CHECK '^[0-9]{10}$' + URL encoding"]
+      endpoints: ["API-013", "API-014", "API-018", "API-027"]
+    EDGE-016:
+      constraints: ["Safe division-by-zero guard (0.0 when total_marked == 0), unmarked_batches list, pagination"]
+      endpoints: ["API-008", "API-011", "API-015", "API-019", "API-028"]
