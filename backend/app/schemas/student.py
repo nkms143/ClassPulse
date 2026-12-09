@@ -8,7 +8,12 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.utils import normalize_indian_phone
-from app.schemas.common import NON_WHITESPACE_REGEX, MoneyDecimal, StudentStatusType
+from app.schemas.common import (
+    NON_WHITESPACE_REGEX,
+    MoneyDecimal,
+    StudentStatusType,
+    strip_if_str,
+)
 
 STRICT_DATE_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
 
@@ -72,6 +77,11 @@ class StudentCreateRequest(BaseModel):
     enrollment_date: date
     status: StudentStatusType = "Active"
 
+    @field_validator("full_name", "parent_name", mode="before")
+    @classmethod
+    def _strip_strings(cls, v: object) -> object:
+        return strip_if_str(v)
+
     @field_validator("parent_whatsapp")
     @classmethod
     def validate_and_normalize_phone(cls, v: str) -> str:
@@ -120,6 +130,11 @@ class StudentUpdateRequest(BaseModel):
     billing_cycle_day: int | None = Field(default=None, ge=1, le=31)
     enrollment_date: date | None = None
     status: StudentStatusType | None = None
+
+    @field_validator("full_name", "parent_name", mode="before")
+    @classmethod
+    def _strip_strings(cls, v: object) -> object:
+        return strip_if_str(v)
 
     @field_validator("parent_whatsapp")
     @classmethod

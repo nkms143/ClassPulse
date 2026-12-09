@@ -88,6 +88,16 @@ export interface UserMutationResponse extends StaffUserItem {
   updated_by: string;
 }
 
+export interface UserUpdateResponse {
+  id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+
 // API-006, API-007: Institute Settings
 export interface InstituteSettings {
   id: string;
@@ -136,6 +146,28 @@ export interface UpdateBatchRequest {
   is_active?: boolean;
 }
 
+export interface BatchCreateResponse {
+  id: string;
+  batch_name: string;
+  schedule_description: string | null;
+  default_monthly_fee: number;
+  is_active: boolean;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BatchUpdateResponse {
+  id: string;
+  batch_name: string;
+  schedule_description: string | null;
+  default_monthly_fee: number;
+  is_active: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+
 // API-011, API-012, API-013, API-014: Students
 export interface StudentItem {
   id: string;
@@ -178,6 +210,22 @@ export interface UpdateStudentRequest {
   billing_cycle_day?: number;
   enrollment_date?: string;
   status?: StudentStatus;
+}
+
+export interface StudentUpdateResponse {
+  id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  monthly_fee_amount: number;
+  billing_cycle_day: number;
+  enrollment_date: string;
+  status: StudentStatus;
+  updated_by: string;
+  updated_at: string;
 }
 
 // API-015, API-016, API-017, API-018: Attendance

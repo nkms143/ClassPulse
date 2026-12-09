@@ -3,9 +3,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.common import EMAIL_REGEX, NON_WHITESPACE_REGEX, RoleType
+from app.schemas.common import EMAIL_REGEX, NON_WHITESPACE_REGEX, RoleType, strip_if_str
 
 
 class UserListItem(BaseModel):
@@ -39,6 +39,11 @@ class UserCreateRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     role: RoleType
 
+    @field_validator("full_name", "email", mode="before")
+    @classmethod
+    def _strip_strings(cls, v: object) -> object:
+        return strip_if_str(v)
+
 
 class UserCreateResponse(BaseModel):
     """POST /api/v1/users response."""
@@ -65,6 +70,11 @@ class UserUpdateRequest(BaseModel):
     role: RoleType | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def _strip_strings(cls, v: object) -> object:
+        return strip_if_str(v)
 
 
 class UserUpdateResponse(BaseModel):

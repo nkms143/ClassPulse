@@ -4,9 +4,9 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.common import NON_WHITESPACE_REGEX, MoneyDecimal
+from app.schemas.common import NON_WHITESPACE_REGEX, MoneyDecimal, strip_if_str
 
 
 class BatchListItem(BaseModel):
@@ -36,6 +36,11 @@ class BatchCreateRequest(BaseModel):
     schedule_description: str | None = Field(default=None, max_length=255)
     default_monthly_fee: Decimal = Field(gt=0, le=1000000)
 
+    @field_validator("batch_name", mode="before")
+    @classmethod
+    def _strip_strings(cls, v: object) -> object:
+        return strip_if_str(v)
+
 
 class BatchCreateResponse(BaseModel):
     """POST /api/v1/batches response."""
@@ -62,6 +67,11 @@ class BatchUpdateRequest(BaseModel):
     schedule_description: str | None = Field(default=None, max_length=255)
     default_monthly_fee: Decimal | None = Field(default=None, gt=0, le=1000000)
     is_active: bool | None = None
+
+    @field_validator("batch_name", mode="before")
+    @classmethod
+    def _strip_strings(cls, v: object) -> object:
+        return strip_if_str(v)
 
 
 class BatchUpdateResponse(BaseModel):

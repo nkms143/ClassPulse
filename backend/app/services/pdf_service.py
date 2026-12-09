@@ -5,6 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -163,8 +164,8 @@ def generate_table_report_pdf(
     )
     styles = getSampleStyleSheet()
     elements: list[Any] = [
-        Paragraph(title, styles["Heading2"]),
-        Paragraph(subtitle, styles["Normal"]),
+        Paragraph(escape(title), styles["Heading2"]),
+        Paragraph(escape(subtitle), styles["Normal"]),
         Spacer(1, 6 * mm),
     ]
 
@@ -172,9 +173,14 @@ def generate_table_report_pdf(
     cell_style.fontSize = 8
     cell_style.leading = 10
 
-    table_data = [[Paragraph(f"<b>{h}</b>", cell_style) for h in headers]]
+    table_data = [[Paragraph(f"<b>{escape(str(h))}</b>", cell_style) for h in headers]]
     for row in rows:
-        table_data.append([Paragraph(str(cell if cell is not None else "-"), cell_style) for cell in row])
+        table_data.append(
+            [
+                Paragraph(escape(str(cell if cell is not None else "-")), cell_style)
+                for cell in row
+            ]
+        )
 
     table = Table(table_data, repeatRows=1)
     table.setStyle(

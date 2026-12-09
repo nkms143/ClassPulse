@@ -8,8 +8,9 @@ import type {
   AuditEntityType,
   AuditLogItem,
   AuthUser,
-  BatchItem,
+  BatchCreateResponse,
   BatchListResponse,
+  BatchUpdateResponse,
   BulkAttendanceRequest,
   BulkAttendanceResponse,
   CreateBatchRequest,
@@ -34,12 +35,14 @@ import type {
   StudentDetail,
   StudentItem,
   StudentStatus,
+  StudentUpdateResponse,
   UpdateBatchRequest,
   UpdateInstituteSettingsRequest,
   UpdateStudentRequest,
   UpdateUserRequest,
   UserMutationResponse,
   UserRole,
+  UserUpdateResponse,
   VoidReceiptRequest,
   VoidReceiptResponse,
 } from '../types/api';
@@ -70,7 +73,7 @@ export const usersApi = {
       body: payload,
     }),
   update: (userId: string, payload: UpdateUserRequest) =>
-    apiRequest<UserMutationResponse>(`/api/v1/users/${userId}`, {
+    apiRequest<UserUpdateResponse>(`/api/v1/users/${userId}`, {
       method: 'PATCH',
       body: payload,
     }),
@@ -91,12 +94,12 @@ export const batchesApi = {
   list: (params?: { is_active?: boolean }) =>
     apiRequest<BatchListResponse>('/api/v1/batches', { query: params }),
   create: (payload: CreateBatchRequest) =>
-    apiRequest<BatchItem>('/api/v1/batches', {
+    apiRequest<BatchCreateResponse>('/api/v1/batches', {
       method: 'POST',
       body: payload,
     }),
   update: (batchId: string, payload: UpdateBatchRequest) =>
-    apiRequest<BatchItem>(`/api/v1/batches/${batchId}`, {
+    apiRequest<BatchUpdateResponse>(`/api/v1/batches/${batchId}`, {
       method: 'PATCH',
       body: payload,
     }),
@@ -118,7 +121,7 @@ export const studentsApi = {
       body: payload,
     }),
   update: (studentId: string, payload: UpdateStudentRequest) =>
-    apiRequest<StudentItem>(`/api/v1/students/${studentId}`, {
+    apiRequest<StudentUpdateResponse>(`/api/v1/students/${studentId}`, {
       method: 'PATCH',
       body: payload,
     }),
