@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,6 +26,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("TRUE")
+    )
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
     )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -50,6 +53,7 @@ class User(Base):
             "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5", name="ck_users_email"
         ),
         CheckConstraint("role IN ('admin', 'operator', 'viewer')", name="ck_users_role"),
+        CheckConstraint("token_version >= 1", name="ck_users_token_version"),
         Index("uq_users_email_lower", text("LOWER(email)"), unique=True),
         Index("idx_users_role_active", "role", "is_active"),
     )

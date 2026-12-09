@@ -1,6 +1,8 @@
 """ReportLab PDF generation for fee receipts (with VOID watermark) and report exports."""
 
 import io
+import os
+import tempfile
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -140,7 +142,24 @@ def generate_fee_receipt_pdf(
     storage_key = f"{receipt_id}.pdf"
     if persist_to_disk:
         target = safe_receipt_pdf_path(receipt_id)
-        target.write_bytes(pdf_bytes)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=target.parent,
+                prefix=f".tmp_{receipt_id}_",
+                suffix=".pdf",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(pdf_bytes)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, target)
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
 
     return pdf_bytes, storage_key
 

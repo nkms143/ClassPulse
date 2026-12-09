@@ -35,6 +35,10 @@ async def get_current_user(
         user_id = UUID(str(payload["user_id"]))
         sub_id = UUID(str(payload["sub"]))
         token_role = str(payload["role"])
+        raw_tv = payload.get("token_version", 1)
+        if isinstance(raw_tv, bool) or not isinstance(raw_tv, int):
+            raise ValueError("Invalid token_version claim")
+        token_version = raw_tv
     except (jwt.PyJWTError, ValueError, KeyError):
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -54,7 +58,11 @@ async def get_current_user(
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
-    if user is None or not user.is_active or user.role != token_role:
+    user_token_version = getattr(user, "token_version", 1)
+    if user_token_version is None:
+        user_token_version = 1
+
+    if user is None or not user.is_active or user.role != token_role or user_token_version != token_version:
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User session is invalid or deactivated.",

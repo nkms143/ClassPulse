@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.core.utils import normalize_name, normalize_whitespace, now_ist, today_ist
+from app.core.utils import escape_ilike, normalize_name, normalize_whitespace, now_ist, today_ist
 from app.models.batch import Batch
 from app.models.student import Student
 from app.models.user import User
@@ -40,13 +40,13 @@ async def list_students(
     if status_filter is not None:
         conditions.append(Student.status == status_filter)
     if search:
-        term = f"%{search.strip()}%"
+        term = f"%{escape_ilike(search.strip())}%"
         conditions.append(
             or_(
-                Student.student_code.ilike(term),
-                Student.full_name.ilike(term),
-                Student.parent_name.ilike(term),
-                Student.parent_whatsapp.ilike(term),
+                Student.student_code.ilike(term, escape="\\"),
+                Student.full_name.ilike(term, escape="\\"),
+                Student.parent_name.ilike(term, escape="\\"),
+                Student.parent_whatsapp.ilike(term, escape="\\"),
             )
         )
 
@@ -129,7 +129,9 @@ async def create_student(
     try:
         async with db.begin():
             batch = (
-                await db.execute(select(Batch).where(Batch.id == payload.batch_id))
+                await db.execute(
+                    select(Batch).where(Batch.id == payload.batch_id).with_for_update(read=True)
+                )
             ).scalar_one_or_none()
             if batch is None:
                 raise AppException(
@@ -243,7 +245,9 @@ async def update_student(
 
             target_batch_id = payload.batch_id or student.batch_id
             batch = (
-                await db.execute(select(Batch).where(Batch.id == target_batch_id))
+                await db.execute(
+                    select(Batch).where(Batch.id == target_batch_id).with_for_update(read=True)
+                )
             ).scalar_one_or_none()
             if batch is None:
                 raise AppException(

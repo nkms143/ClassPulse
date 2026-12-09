@@ -102,7 +102,7 @@ class FeeReceiptCreateRequest(BaseModel):
 
     student_id: UUID
     fee_month: str = Field(pattern=FEE_MONTH_REGEX)
-    amount_paid: Decimal = Field(gt=0, le=1000000)
+    amount_paid: Decimal = Field(gt=0, le=1000000, decimal_places=2)
     payment_mode: PaymentModeType
     transaction_ref_no: str | None = Field(default=None, max_length=100)
     payment_date: date

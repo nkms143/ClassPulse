@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.utils import normalize_indian_phone
+from app.core.utils import MIN_OPERATIONAL_DATE, normalize_indian_phone, today_ist
 from app.schemas.common import (
     NON_WHITESPACE_REGEX,
     MoneyDecimal,
@@ -72,7 +72,7 @@ class StudentCreateRequest(BaseModel):
     parent_name: str = Field(min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX)
     parent_whatsapp: str = Field(min_length=10, max_length=20)
     batch_id: UUID
-    monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000)
+    monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
     billing_cycle_day: int = Field(ge=1, le=31)
     enrollment_date: date
     status: StudentStatusType = "Active"
@@ -92,6 +92,15 @@ class StudentCreateRequest(BaseModel):
     def validate_date_format(cls, v: object) -> object:
         if isinstance(v, str) and not STRICT_DATE_RE.fullmatch(v):
             raise ValueError("enrollment_date must follow YYYY-MM-DD format")
+        return v
+
+    @field_validator("enrollment_date")
+    @classmethod
+    def validate_enrollment_bounds(cls, v: date) -> date:
+        if v < MIN_OPERATIONAL_DATE or v > today_ist():
+            raise ValueError(
+                f"enrollment_date must be between {MIN_OPERATIONAL_DATE.isoformat()} and today"
+            )
         return v
 
 
@@ -126,7 +135,7 @@ class StudentUpdateRequest(BaseModel):
     )
     parent_whatsapp: str | None = Field(default=None, min_length=10, max_length=20)
     batch_id: UUID | None = None
-    monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000)
+    monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
     billing_cycle_day: int | None = Field(default=None, ge=1, le=31)
     enrollment_date: date | None = None
     status: StudentStatusType | None = None
@@ -148,6 +157,15 @@ class StudentUpdateRequest(BaseModel):
     def validate_date_format(cls, v: object) -> object:
         if isinstance(v, str) and not STRICT_DATE_RE.fullmatch(v):
             raise ValueError("enrollment_date must follow YYYY-MM-DD format")
+        return v
+
+    @field_validator("enrollment_date")
+    @classmethod
+    def validate_enrollment_bounds(cls, v: date | None) -> date | None:
+        if v is not None and (v < MIN_OPERATIONAL_DATE or v > today_ist()):
+            raise ValueError(
+                f"enrollment_date must be between {MIN_OPERATIONAL_DATE.isoformat()} and today"
+            )
         return v
 
 

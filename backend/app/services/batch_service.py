@@ -131,7 +131,7 @@ async def update_batch(
     try:
         async with db.begin():
             batch = (
-                await db.execute(select(Batch).where(Batch.id == batch_id))
+                await db.execute(select(Batch).where(Batch.id == batch_id).with_for_update())
             ).scalar_one_or_none()
             if batch is None:
                 raise AppException(

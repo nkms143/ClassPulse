@@ -36,6 +36,7 @@ def upgrade() -> None:
         sa.Column("password_hash", sa.String(length=255), nullable=False),
         sa.Column("role", sa.String(length=20), nullable=False),
         sa.Column("is_active", sa.Boolean(), server_default=sa.text("TRUE"), nullable=False),
+        sa.Column("token_version", sa.Integer(), server_default=sa.text("1"), nullable=False),
         sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("updated_by", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column(
@@ -58,6 +59,7 @@ def upgrade() -> None:
             "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5", name="ck_users_email"
         ),
         sa.CheckConstraint("role IN ('admin', 'operator', 'viewer')", name="ck_users_role"),
+        sa.CheckConstraint("token_version >= 1", name="ck_users_token_version"),
     )
     op.create_index("uq_users_email_lower", "users", [sa.text("LOWER(email)")], unique=True)
     op.create_index("idx_users_role_active", "users", ["role", "is_active"], unique=False)
@@ -124,6 +126,7 @@ def upgrade() -> None:
         sa.Column("schedule_description", sa.String(length=255), nullable=True),
         sa.Column("default_monthly_fee", sa.Numeric(precision=10, scale=2), nullable=False),
         sa.Column("is_active", sa.Boolean(), server_default=sa.text("TRUE"), nullable=False),
+        sa.Column("token_version", sa.Integer(), server_default=sa.text("1"), nullable=False),
         sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("updated_by", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column(

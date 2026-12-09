@@ -5,9 +5,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.core.security import create_access_token, verify_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.models.user import User
 from app.schemas.auth import AuthUserSummary, LoginRequest, LoginResponse
+
+DUMMY_BCRYPT_HASH = hash_password("classpulse-constant-time-dummy-password")
 
 
 async def authenticate_user(db: AsyncSession, payload: LoginRequest) -> LoginResponse:
@@ -16,7 +18,15 @@ async def authenticate_user(db: AsyncSession, payload: LoginRequest) -> LoginRes
     result = await db.execute(select(User).where(func.lower(User.email) == normalized_email))
     user = result.scalar_one_or_none()
 
-    if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
+    if user is None or not user.is_active:
+        verify_password(payload.password, DUMMY_BCRYPT_HASH)
+        raise AppException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+            error_code="INVALID_CREDENTIALS",
+        )
+
+    if not verify_password(payload.password, user.password_hash):
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -28,6 +38,7 @@ async def authenticate_user(db: AsyncSession, payload: LoginRequest) -> LoginRes
         email=user.email,
         full_name=user.full_name,
         role=user.role,
+        token_version=getattr(user, "token_version", 1) or 1,
     )
     return LoginResponse(
         access_token=token,

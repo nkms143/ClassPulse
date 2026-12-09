@@ -134,7 +134,8 @@ async def bulk_upsert_attendance(
                 error_code="BATCH_NOT_FOUND",
             )
 
-        requested_ids = [rec.student_id for rec in payload.records]
+        sorted_records = sorted(payload.records, key=lambda rec: str(rec.student_id))
+        requested_ids = [rec.student_id for rec in sorted_records]
         students = (
             await db.execute(select(Student).where(Student.id.in_(requested_ids)))
         ).scalars().all()
@@ -164,7 +165,7 @@ async def bulk_upsert_attendance(
         now = now_ist()
         date_str = payload.attendance_date.strftime("%Y%m%d")
         values_to_upsert = []
-        for rec in payload.records:
+        for rec in sorted_records:
             seq_val = (await db.execute(text("SELECT nextval('attendance_code_seq')"))).scalar_one()
             att_code = f"ATT-{date_str}-{int(seq_val):05d}"
             values_to_upsert.append(

@@ -34,7 +34,7 @@ class BatchCreateRequest(BaseModel):
 
     batch_name: str = Field(min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX)
     schedule_description: str | None = Field(default=None, max_length=255)
-    default_monthly_fee: Decimal = Field(gt=0, le=1000000)
+    default_monthly_fee: Decimal = Field(gt=0, le=1000000, decimal_places=2)
 
     @field_validator("batch_name", mode="before")
     @classmethod
@@ -65,7 +65,7 @@ class BatchUpdateRequest(BaseModel):
         default=None, min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX
     )
     schedule_description: str | None = Field(default=None, max_length=255)
-    default_monthly_fee: Decimal | None = Field(default=None, gt=0, le=1000000)
+    default_monthly_fee: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
     is_active: bool | None = None
 
     @field_validator("batch_name", mode="before")

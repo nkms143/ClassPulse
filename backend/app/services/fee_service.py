@@ -10,12 +10,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.core.utils import (
     build_whatsapp_url,
+    escape_ilike,
     is_month_overdue,
     month_start_end,
     normalize_whitespace,
     now_ist,
     today_ist,
 )
+
+TWO_PLACES = Decimal("0.01")
+
+
+def _q(val: Decimal) -> Decimal:
+    return val.quantize(TWO_PLACES)
 from app.models.batch import Batch
 from app.models.fee_receipt import FeeReceipt
 from app.models.student import Student
@@ -66,13 +73,13 @@ async def get_monthly_fee_ledger(
     if batch_id is not None:
         conditions.append(Student.batch_id == batch_id)
     if search:
-        term = f"%{search.strip()}%"
+        term = f"%{escape_ilike(search.strip())}%"
         conditions.append(
             or_(
-                Student.student_code.ilike(term),
-                Student.full_name.ilike(term),
-                Student.parent_name.ilike(term),
-                Student.parent_whatsapp.ilike(term),
+                Student.student_code.ilike(term, escape="\\"),
+                Student.full_name.ilike(term, escape="\\"),
+                Student.parent_name.ilike(term, escape="\\"),
+                Student.parent_whatsapp.ilike(term, escape="\\"),
             )
         )
 
@@ -105,9 +112,9 @@ async def get_monthly_fee_ledger(
     for stu, batch_name in student_rows:
         stu_receipts = receipts_by_student.get(stu.id, [])
         non_voided = [r for r in stu_receipts if r.status != "Voided"]
-        amount_due = non_voided[0].amount_due if non_voided else stu.monthly_fee_amount
-        total_paid = sum((r.amount_paid for r in non_voided), Decimal("0.00"))
-        balance_remaining = max(Decimal("0.00"), amount_due - total_paid)
+        amount_due = _q(non_voided[0].amount_due if non_voided else stu.monthly_fee_amount)
+        total_paid = _q(sum((r.amount_paid for r in non_voided), Decimal("0.00")))
+        balance_remaining = _q(max(Decimal("0.00"), amount_due - total_paid))
 
         if balance_remaining == Decimal("0.00"):
             ledger_status = "Paid"
@@ -194,13 +201,13 @@ async def list_fee_receipts(
     if payment_mode is not None:
         conditions.append(FeeReceipt.payment_mode == payment_mode)
     if search:
-        term = f"%{search.strip()}%"
+        term = f"%{escape_ilike(search.strip())}%"
         conditions.append(
             or_(
-                FeeReceipt.receipt_no.ilike(term),
-                FeeReceipt.transaction_ref_no.ilike(term),
-                Student.student_code.ilike(term),
-                Student.full_name.ilike(term),
+                FeeReceipt.receipt_no.ilike(term, escape="\\"),
+                FeeReceipt.transaction_ref_no.ilike(term, escape="\\"),
+                Student.student_code.ilike(term, escape="\\"),
+                Student.full_name.ilike(term, escape="\\"),
             )
         )
 
@@ -307,11 +314,12 @@ async def create_fee_receipt(
             )
         ).scalars().all()
 
-        amount_due = (
+        amount_due = _q(
             existing_valid[0].amount_due if existing_valid else student.monthly_fee_amount
         )
-        total_paid_before = sum((r.amount_paid for r in existing_valid), Decimal("0.00"))
-        remaining_before = amount_due - total_paid_before
+        total_paid_before = _q(sum((r.amount_paid for r in existing_valid), Decimal("0.00")))
+        remaining_before = _q(amount_due - total_paid_before)
+        paid_amount = _q(payload.amount_paid)
 
         if remaining_before <= Decimal("0.00"):
             raise AppException(
@@ -320,14 +328,14 @@ async def create_fee_receipt(
                 error_code="ALREADY_FULLY_PAID",
             )
 
-        if payload.amount_paid > remaining_before:
+        if paid_amount > remaining_before:
             raise AppException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="amount_paid exceeds remaining balance for (student_id, fee_month).",
                 error_code="OVERPAYMENT_EXCEEDS_BALANCE",
             )
 
-        balance_remaining = remaining_before - payload.amount_paid
+        balance_remaining = _q(remaining_before - paid_amount)
         receipt_status = "Paid" if balance_remaining == Decimal("0.00") else "Partial"
 
         seq_val = (await db.execute(text("SELECT nextval('receipt_no_seq')"))).scalar_one()
@@ -340,7 +348,7 @@ async def create_fee_receipt(
             batch_id=student.batch_id,
             fee_month=payload.fee_month,
             amount_due=amount_due,
-            amount_paid=payload.amount_paid,
+            amount_paid=paid_amount,
             payment_mode=payload.payment_mode,
             transaction_ref_no=cleaned_ref,
             payment_date=payload.payment_date,
@@ -429,6 +437,32 @@ async def void_fee_receipt(
     """Admin-only atomic voiding of a confirmed Paid or Partial receipt (API-022)."""
     reason = payload.void_reason.strip()
     async with db.begin():
+        raw_student_ref = (
+            await db.execute(
+                select(FeeReceipt.student_id).where(FeeReceipt.id == receipt_id)
+            )
+        ).scalar_one_or_none()
+        if raw_student_ref is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Fee receipt not found.",
+                error_code="RECEIPT_NOT_FOUND",
+            )
+        student_id = getattr(raw_student_ref, "student_id", raw_student_ref)
+
+        # Acquire Student lock BEFORE FeeReceipt lock to match create_fee_receipt lock order (VULN-001)
+        student = (
+            await db.execute(
+                select(Student).where(Student.id == student_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if student is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Fee receipt not found.",
+                error_code="RECEIPT_NOT_FOUND",
+            )
+
         receipt = (
             await db.execute(
                 select(FeeReceipt).where(FeeReceipt.id == receipt_id).with_for_update()
@@ -458,9 +492,6 @@ async def void_fee_receipt(
         await db.flush()
 
         # Recompute remaining balance after voiding & refresh persisted PDF with VOID watermark
-        student = (
-            await db.execute(select(Student).where(Student.id == receipt.student_id))
-        ).scalar_one()
         batch = (
             await db.execute(select(Batch).where(Batch.id == receipt.batch_id))
         ).scalar_one()
@@ -473,9 +504,9 @@ async def void_fee_receipt(
                 )
             )
         ).scalars().all()
-        amount_due = valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount
-        total_paid = sum((r.amount_paid for r in valid_receipts), Decimal("0.00"))
-        balance_remaining = max(Decimal("0.00"), amount_due - total_paid)
+        amount_due = _q(valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount)
+        total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
+        balance_remaining = _q(max(Decimal("0.00"), amount_due - total_paid))
 
         institute = await get_or_create_institute_settings(db)
         _, storage_key = generate_fee_receipt_pdf(
@@ -557,9 +588,9 @@ async def get_fee_receipt_pdf(db: AsyncSession, receipt_id: UUID) -> tuple[bytes
             )
         )
     ).scalars().all()
-    amount_due = valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount
-    total_paid = sum((r.amount_paid for r in valid_receipts), Decimal("0.00"))
-    balance_remaining = max(Decimal("0.00"), amount_due - total_paid)
+    amount_due = _q(valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount)
+    total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
+    balance_remaining = _q(max(Decimal("0.00"), amount_due - total_paid))
 
     institute = await get_or_create_institute_settings(db)
     pdf_bytes, _ = generate_fee_receipt_pdf(
@@ -582,7 +613,7 @@ async def get_fee_receipt_pdf(db: AsyncSession, receipt_id: UUID) -> tuple[bytes
         status_value=receipt.status,
         remarks=receipt.remarks,
         void_reason=receipt.void_reason,
-        persist_to_disk=True,
+        persist_to_disk=False,
     )
     return pdf_bytes, receipt.receipt_no
 
@@ -608,9 +639,9 @@ async def get_fee_reminder_link(
             )
         )
     ).scalars().all()
-    amount_due = valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount
-    total_paid = sum((r.amount_paid for r in valid_receipts), Decimal("0.00"))
-    pending_amount = max(Decimal("0.00"), amount_due - total_paid)
+    amount_due = _q(valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount)
+    total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
+    pending_amount = _q(max(Decimal("0.00"), amount_due - total_paid))
 
     if pending_amount <= Decimal("0.00"):
         raise AppException(

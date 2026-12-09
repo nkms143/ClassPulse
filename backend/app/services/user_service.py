@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.security import hash_password
-from app.core.utils import normalize_whitespace, now_ist
+from app.core.utils import escape_ilike, normalize_whitespace, now_ist
 from app.models.user import User
 from app.schemas.user import (
     UserCreateRequest,
@@ -38,8 +38,10 @@ async def list_users(
     if is_active is not None:
         conditions.append(User.is_active == is_active)
     if search:
-        term = f"%{search.strip()}%"
-        conditions.append(or_(User.full_name.ilike(term), User.email.ilike(term)))
+        term = f"%{escape_ilike(search.strip())}%"
+        conditions.append(
+            or_(User.full_name.ilike(term, escape="\\"), User.email.ilike(term, escape="\\"))
+        )
 
     count_stmt = select(func.count(User.id)).where(*conditions)
     total = (await db.execute(count_stmt)).scalar_one()
@@ -144,6 +146,7 @@ async def update_user(
             changed_fields.append("role")
         if payload.password is not None:
             user.password_hash = hash_password(payload.password)
+            user.token_version = (getattr(user, "token_version", 1) or 1) + 1
             changed_fields.append("password")
         if payload.is_active is not None and payload.is_active != user.is_active:
             action = "DEACTIVATE" if payload.is_active is False else "REACTIVATE"

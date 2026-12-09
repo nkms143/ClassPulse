@@ -112,6 +112,11 @@ database_tables:
         type: "BOOLEAN"
         nullable: false
         default: "TRUE"
+      token_version:
+        type: "INTEGER"
+        nullable: false
+        default: "1"
+        check: "token_version >= 1"
       created_by:
         type: "UUID"
         nullable: true

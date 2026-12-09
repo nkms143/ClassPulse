@@ -44,6 +44,13 @@ class UserCreateRequest(BaseModel):
     def _strip_strings(cls, v: object) -> object:
         return strip_if_str(v)
 
+    @field_validator("password")
+    @classmethod
+    def _reject_whitespace_password(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Password cannot be whitespace-only.")
+        return v
+
 
 class UserCreateResponse(BaseModel):
     """POST /api/v1/users response."""
@@ -75,6 +82,13 @@ class UserUpdateRequest(BaseModel):
     @classmethod
     def _strip_strings(cls, v: object) -> object:
         return strip_if_str(v)
+
+    @field_validator("password")
+    @classmethod
+    def _reject_whitespace_password(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("Password cannot be whitespace-only.")
+        return v
 
 
 class UserUpdateResponse(BaseModel):

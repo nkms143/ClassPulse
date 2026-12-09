@@ -47,6 +47,14 @@ class Settings(BaseSettings):
             raise ValueError("JWT_ALGORITHM must be HS256 per contract")
         return v
 
+    @field_validator("CORS_ORIGINS")
+    @classmethod
+    def validate_cors_origins(cls, v: str) -> str:
+        origins = [origin.strip() for origin in v.split(",") if origin.strip()]
+        if "*" in origins:
+            raise ValueError("Wildcard '*' is not allowed in CORS_ORIGINS when allow_credentials=True.")
+        return v
+
     @property
     def async_database_url(self) -> str:
         url = self.DATABASE_URL

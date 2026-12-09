@@ -10,8 +10,9 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 CANONICAL_PHONE_RE = re.compile(r"^[0-9]{10}$")
-FEE_MONTH_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+FEE_MONTH_RE = re.compile(r"^20[0-9]{2}-(0[1-9]|1[0-2])$")
+MIN_OPERATIONAL_DATE = date(2000, 1, 1)
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def now_ist() -> datetime:
@@ -54,11 +55,14 @@ def normalize_indian_phone(raw_phone: str) -> str:
 
 
 def parse_fee_month(fee_month: str) -> tuple[int, int]:
-    """Parse YYYY-MM into (year, month)."""
+    """Parse YYYY-MM (years 2000..2099) into (year, month)."""
     if not FEE_MONTH_RE.fullmatch(fee_month):
-        raise ValueError("fee_month must match YYYY-MM.")
+        raise ValueError("fee_month must match YYYY-MM (2000-2099).")
     year_str, month_str = fee_month.split("-")
-    return int(year_str), int(month_str)
+    year, month = int(year_str), int(month_str)
+    if not (2000 <= year <= 2099):
+        raise ValueError("fee_month year must be between 2000 and 2099.")
+    return year, month
 
 
 def month_start_end(fee_month: str) -> tuple[date, date]:
@@ -93,12 +97,15 @@ def is_month_overdue(
     return overdue, due_date, days_past_due
 
 
-def iter_months_inclusive(start_date: date, end_month_str: str) -> list[str]:
-    """Generate YYYY-MM strings from start_date's month through end_month_str inclusive."""
+def iter_months_inclusive(
+    start_date: date, end_month_str: str, max_months: int = 1200
+) -> list[str]:
+    """Generate YYYY-MM strings from max(start_date, 2000-01-01) through end_month_str inclusive."""
     end_year, end_month = parse_fee_month(end_month_str)
-    cur_year, cur_month = start_date.year, start_date.month
+    effective_start = max(start_date, MIN_OPERATIONAL_DATE)
+    cur_year, cur_month = effective_start.year, effective_start.month
     months: list[str] = []
-    while (cur_year, cur_month) <= (end_year, end_month):
+    while (cur_year, cur_month) <= (end_year, end_month) and len(months) < max_months:
         months.append(f"{cur_year:04d}-{cur_month:02d}")
         if cur_month == 12:
             cur_year += 1
@@ -115,10 +122,16 @@ def build_whatsapp_url(parent_whatsapp: str, message: str) -> str:
 
 
 def neutralize_formula(value: Any) -> Any:
-    """Prefix string values starting with formula trigger chars with a single quote for CSV/XLSX."""
-    if isinstance(value, str) and len(value) > 0 and value[0] in FORMULA_PREFIXES:
-        return f"'{value}"
+    """Prefix string values starting with formula triggers (including after whitespace) with a single quote."""
+    if isinstance(value, str) and len(value) > 0:
+        if value[0] in FORMULA_PREFIXES or value.lstrip().startswith(("=", "+", "-", "@")):
+            return f"'{value}"
     return value
+
+
+def escape_ilike(term: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcard characters (\\, %, _) for literal substring search."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def ist_day_bounds_to_utc(day: date) -> tuple[datetime, datetime]:

@@ -43,6 +43,7 @@ def create_access_token(
     email: str,
     full_name: str,
     role: str,
+    token_version: int = 1,
 ) -> tuple[str, int]:
     """Create a signed HS256 JWT containing canonical claims per auth_spec."""
     settings = get_settings()
@@ -55,6 +56,7 @@ def create_access_token(
         "email": email,
         "full_name": full_name,
         "role": role,
+        "token_version": token_version,
         "iat": int(now.timestamp()),
         "exp": int(exp_dt.timestamp()),
     }
