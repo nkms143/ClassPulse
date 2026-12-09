@@ -1,0 +1,65 @@
+"""Batch ORM model."""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+
+class Batch(Base):
+    """Tuition batches/classes with default monthly fee used to auto-fill student enrollment."""
+
+    __tablename__ = "batches"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    batch_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    schedule_description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    default_monthly_fee: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("TRUE")
+    )
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    updated_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("NOW()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("NOW()")
+    )
+
+    __table_args__ = (
+        CheckConstraint("LENGTH(BTRIM(batch_name)) >= 2", name="ck_batches_batch_name"),
+        CheckConstraint("default_monthly_fee > 0", name="ck_batches_default_monthly_fee"),
+        Index(
+            "uq_batches_name_normalized",
+            text("LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g'))"),
+            unique=True,
+        ),
+        Index("idx_batches_is_active", "is_active"),
+    )

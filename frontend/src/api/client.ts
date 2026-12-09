@@ -1,0 +1,200 @@
+import type { StandardErrorResponse } from '../types/api';
+
+const TOKEN_STORAGE_KEY = 'classpulse_access_token';
+const BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
+
+export class ApiError extends Error {
+  status: number;
+  errorCode?: string;
+  fieldErrors: Record<string, string>;
+
+  constructor(
+    status: number,
+    message: string,
+    errorCode?: string,
+    fieldErrors: Record<string, string> = {},
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.errorCode = errorCode;
+    this.fieldErrors = fieldErrors;
+  }
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / restricted storage errors
+  }
+}
+
+type UnauthorizedHandler = () => void;
+let onUnauthorizedCallback: UnauthorizedHandler | null = null;
+
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler): void {
+  onUnauthorizedCallback = handler;
+}
+
+function buildUrl(path: string, query?: Record<string, string | number | boolean | undefined | null>): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const full = `${BASE_URL}${cleanPath}`;
+  if (!query) return full;
+
+  const params = new URLSearchParams();
+  Object.entries(query).forEach(([key, val]) => {
+    if (val !== undefined && val !== null && val !== '') {
+      params.set(key, String(val));
+    }
+  });
+  const qs = params.toString();
+  return qs ? `${full}?${qs}` : full;
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiError> {
+  let message = `Request failed (${res.status})`;
+  let errorCode: string | undefined;
+  const fieldErrors: Record<string, string> = {};
+
+  try {
+    const data = (await res.json()) as StandardErrorResponse;
+    errorCode = data.error_code;
+    if (typeof data.detail === 'string') {
+      message = data.detail;
+    } else if (Array.isArray(data.detail)) {
+      const messages: string[] = [];
+      for (const item of data.detail) {
+        const loc = item.loc ? item.loc[item.loc.length - 1] : undefined;
+        if (loc !== undefined && typeof loc === 'string') {
+          fieldErrors[loc] = item.msg;
+          messages.push(`${loc}: ${item.msg}`);
+        } else if (item.msg) {
+          messages.push(item.msg);
+        }
+      }
+      if (messages.length > 0) {
+        message = messages.join(' • ');
+      }
+    }
+  } catch {
+    // Fallback to HTTP status text
+    if (res.statusText) {
+      message = `${res.status} ${res.statusText}`;
+    }
+  }
+
+  return new ApiError(res.status, message, errorCode, fieldErrors);
+}
+
+export interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  query?: Record<string, string | number | boolean | undefined | null>;
+  skipAuthRedirect?: boolean;
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, query, skipAuthRedirect = false } = options;
+  const token = getStoredToken();
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, query), {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, 'Network error: unable to reach the ClassPulse API server.');
+  }
+
+  if (response.status === 401 && !skipAuthRedirect) {
+    setStoredToken(null);
+    onUnauthorizedCallback?.();
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+function extractFilename(contentDisposition: string | null, fallback: string): string {
+  if (!contentDisposition) return fallback;
+  const match = /filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i.exec(contentDisposition);
+  if (match && match[1]) {
+    return decodeURIComponent(match[1]);
+  }
+  return fallback;
+}
+
+export async function downloadBlob(
+  path: string,
+  fallbackFilename: string,
+  query?: Record<string, string | number | boolean | undefined | null>,
+): Promise<void> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, query), {
+      method: 'GET',
+      headers,
+    });
+  } catch {
+    throw new ApiError(0, 'Network error: unable to download file from ClassPulse API.');
+  }
+
+  if (response.status === 401) {
+    setStoredToken(null);
+    onUnauthorizedCallback?.();
+  }
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  const blob = await response.blob();
+  const filename = extractFilename(response.headers.get('Content-Disposition'), fallbackFilename);
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
