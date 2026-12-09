@@ -1,0 +1,31 @@
+"""Shared Pydantic schema types and literals."""
+
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import PlainSerializer
+
+MoneyDecimal = Annotated[
+    Decimal,
+    PlainSerializer(lambda v: float(Decimal(v).quantize(Decimal("0.01"))), return_type=float, when_used="json"),
+]
+
+RoleType = Literal["admin", "operator", "viewer"]
+StudentStatusType = Literal["Active", "Inactive"]
+AttendanceStatusType = Literal["Present", "Absent", "Late"]
+PaymentModeType = Literal["UPI", "Cash", "Bank Transfer"]
+ReceiptStatusType = Literal["Paid", "Partial", "Voided"]
+LedgerStatusType = Literal["Paid", "Partial", "Pending"]
+ExportFormatType = Literal["xlsx", "csv", "pdf"]
+AuditEntityType = Literal[
+    "user", "institute_settings", "batch", "student", "attendance", "fee_receipt"
+]
+AuditActionType = Literal[
+    "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID"
+]
+
+EMAIL_REGEX = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"
+NON_WHITESPACE_REGEX = r"^.*\S.*$"
+FEE_MONTH_REGEX = r"^[0-9]{4}-(0[1-9]|1[0-2])$"
+UPI_ID_REGEX = r"^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$"
+INSTITUTE_PHONE_REGEX = r"^[0-9+\-\s()]{7,20}$"

@@ -1,0 +1,461 @@
+// Strictly mirrors 02_system_contract.yaml (v1.0.0)
+
+export type UserRole = 'admin' | 'operator' | 'viewer';
+export type StudentStatus = 'Active' | 'Inactive';
+export type AttendanceStatus = 'Present' | 'Absent' | 'Late';
+export type PaymentMode = 'UPI' | 'Cash' | 'Bank Transfer';
+export type ReceiptStatus = 'Paid' | 'Partial' | 'Voided';
+export type LedgerStatus = 'Paid' | 'Partial' | 'Pending';
+export type AuditEntityType =
+  | 'user'
+  | 'institute_settings'
+  | 'batch'
+  | 'student'
+  | 'attendance'
+  | 'fee_receipt';
+export type AuditAction =
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DEACTIVATE'
+  | 'REACTIVATE'
+  | 'BULK_UPSERT'
+  | 'ALERT_SENT'
+  | 'VOID';
+export type ExportFormat = 'xlsx' | 'csv' | 'pdf';
+
+export interface StandardErrorResponse {
+  detail: string | Array<{ loc?: (string | number)[]; msg: string; type?: string }>;
+  error_code?: string;
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+// API-001 & API-002: Auth
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface AuthUser {
+  id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: AuthUser;
+}
+
+// API-003, API-004, API-005: Users
+export interface StaffUserItem {
+  id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateUserRequest {
+  full_name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+}
+
+export interface UpdateUserRequest {
+  full_name?: string;
+  role?: UserRole;
+  is_active?: boolean;
+  password?: string;
+}
+
+export interface UserMutationResponse extends StaffUserItem {
+  created_by?: string;
+  updated_by: string;
+}
+
+// API-006, API-007: Institute Settings
+export interface InstituteSettings {
+  id: string;
+  institute_name: string;
+  address: string;
+  phone: string;
+  upi_id: string;
+  updated_by?: string;
+  updated_at: string;
+}
+
+export interface UpdateInstituteSettingsRequest {
+  institute_name: string;
+  address: string;
+  phone: string;
+  upi_id: string;
+}
+
+// API-008, API-009, API-010: Batches
+export interface BatchItem {
+  id: string;
+  batch_name: string;
+  schedule_description: string | null;
+  default_monthly_fee: number;
+  is_active: boolean;
+  active_student_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BatchListResponse {
+  items: BatchItem[];
+  total: number;
+}
+
+export interface CreateBatchRequest {
+  batch_name: string;
+  schedule_description?: string;
+  default_monthly_fee: number;
+}
+
+export interface UpdateBatchRequest {
+  batch_name?: string;
+  schedule_description?: string;
+  default_monthly_fee?: number;
+  is_active?: boolean;
+}
+
+// API-011, API-012, API-013, API-014: Students
+export interface StudentItem {
+  id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  monthly_fee_amount: number;
+  billing_cycle_day: number;
+  enrollment_date: string;
+  status: StudentStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudentDetail extends StudentItem {
+  created_by: string;
+  updated_by: string;
+}
+
+export interface CreateStudentRequest {
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  monthly_fee_amount?: number;
+  billing_cycle_day: number;
+  enrollment_date: string;
+  status?: StudentStatus;
+}
+
+export interface UpdateStudentRequest {
+  full_name?: string;
+  parent_name?: string;
+  parent_whatsapp?: string;
+  batch_id?: string;
+  monthly_fee_amount?: number;
+  billing_cycle_day?: number;
+  enrollment_date?: string;
+  status?: StudentStatus;
+}
+
+// API-015, API-016, API-017, API-018: Attendance
+export interface AttendanceSheetStudent {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  attendance_id: string | null;
+  attendance_code: string | null;
+  status: AttendanceStatus;
+  is_saved: boolean;
+  alert_sent: boolean;
+}
+
+export interface AttendanceSheetResponse {
+  batch_id: string;
+  batch_name: string;
+  attendance_date: string;
+  is_editable: boolean;
+  students: AttendanceSheetStudent[];
+}
+
+export interface BulkAttendanceRecordInput {
+  student_id: string;
+  status: AttendanceStatus;
+}
+
+export interface BulkAttendanceRequest {
+  batch_id: string;
+  attendance_date: string;
+  records: BulkAttendanceRecordInput[];
+}
+
+export interface BulkAttendanceRecordOutput {
+  id: string;
+  attendance_code: string;
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  status: AttendanceStatus;
+  alert_sent: boolean;
+  marked_by: string;
+  updated_at: string;
+}
+
+export interface BulkAttendanceResponse {
+  batch_id: string;
+  attendance_date: string;
+  total_processed: number;
+  records: BulkAttendanceRecordOutput[];
+}
+
+export interface AttendanceLogItem {
+  id: string;
+  attendance_code: string;
+  attendance_date: string;
+  batch_id: string;
+  batch_name: string;
+  student_id: string;
+  student_code: string;
+  student_name: string;
+  parent_whatsapp: string;
+  status: AttendanceStatus;
+  marked_by: string;
+  marked_by_name: string;
+  alert_sent: boolean;
+  alert_sent_at: string | null;
+  updated_at: string;
+}
+
+export interface AbsentAlertResponse {
+  attendance_id: string;
+  alert_sent: boolean;
+  alert_sent_at: string;
+  whatsapp_url: string;
+}
+
+// API-019, API-020, API-021, API-022, API-027: Fees & Receipts
+export interface LedgerReceiptSummary {
+  id: string;
+  receipt_no: string;
+  amount_paid: number;
+  payment_mode: PaymentMode;
+  transaction_ref_no: string | null;
+  payment_date: string;
+  status: ReceiptStatus;
+  void_reason: string | null;
+  created_at: string;
+}
+
+export interface FeeLedgerItem {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  fee_month: string;
+  due_date: string;
+  is_overdue: boolean;
+  amount_due: number;
+  total_paid: number;
+  balance_remaining: number;
+  ledger_status: LedgerStatus;
+  receipts: LedgerReceiptSummary[];
+}
+
+export interface FeeLedgerResponse {
+  fee_month: string;
+  items: FeeLedgerItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface FeeReceiptItem {
+  id: string;
+  receipt_no: string;
+  student_id: string;
+  student_code: string;
+  student_name: string;
+  batch_id: string;
+  batch_name: string;
+  fee_month: string;
+  amount_due: number;
+  amount_paid: number;
+  payment_mode: PaymentMode;
+  transaction_ref_no: string | null;
+  payment_date: string;
+  status: ReceiptStatus;
+  remarks: string | null;
+  void_reason: string | null;
+  voided_by: string | null;
+  voided_at: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreateFeeReceiptRequest {
+  student_id: string;
+  fee_month: string;
+  amount_paid: number;
+  payment_mode: PaymentMode;
+  transaction_ref_no?: string;
+  payment_date: string;
+  remarks?: string;
+}
+
+export interface CreateFeeReceiptResponse {
+  id: string;
+  receipt_no: string;
+  student_id: string;
+  student_code: string;
+  student_name: string;
+  batch_id: string;
+  batch_name: string;
+  fee_month: string;
+  amount_due: number;
+  amount_paid: number;
+  balance_remaining: number;
+  payment_mode: PaymentMode;
+  transaction_ref_no: string | null;
+  payment_date: string;
+  status: 'Paid' | 'Partial';
+  remarks: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VoidReceiptRequest {
+  void_reason: string;
+}
+
+export interface VoidReceiptResponse {
+  id: string;
+  receipt_no: string;
+  status: 'Voided';
+  void_reason: string;
+  voided_by: string;
+  voided_at: string;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface FeeReminderLinkResponse {
+  student_id: string;
+  student_name: string;
+  fee_month: string;
+  pending_amount: number;
+  upi_id: string;
+  whatsapp_url: string;
+}
+
+// API-028: Dashboard Summary
+export interface DashboardPresentStudent {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  batch_name: string;
+  status: 'Present' | 'Late';
+}
+
+export interface DashboardAbsentStudent {
+  attendance_id: string;
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_whatsapp: string;
+  batch_name: string;
+  alert_sent: boolean;
+}
+
+export interface DashboardUnmarkedBatch {
+  batch_id: string;
+  batch_name: string;
+  active_student_count: number;
+}
+
+export interface DashboardOverdueStudent {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  fee_month: string;
+  due_date: string;
+  days_overdue: number;
+  amount_due: number;
+  amount_paid: number;
+  balance_remaining: number;
+  whatsapp_reminder_url: string | null;
+}
+
+export interface DashboardSummaryResponse {
+  total_active_students: number;
+  today_date: string;
+  today_attendance: {
+    present_count: number;
+    late_count: number;
+    absent_count: number;
+    total_marked: number;
+    attendance_percentage: number;
+    present_or_late_students: DashboardPresentStudent[];
+    absent_students: DashboardAbsentStudent[];
+    unmarked_batches: DashboardUnmarkedBatch[];
+  };
+  current_month_fees: {
+    fee_month: string;
+    total_collected: number;
+    total_pending: number;
+    collection_percentage: number;
+  };
+  overdue_students: DashboardOverdueStudent[];
+}
+
+// API-031: Audit Logs
+export interface AuditLogItem {
+  id: string;
+  actor_user_id: string;
+  actor_name: string;
+  actor_role: UserRole;
+  entity_type: AuditEntityType;
+  entity_id: string;
+  action: AuditAction;
+  reason: string | null;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+}
+
+// API-032: Health
+export interface HealthResponse {
+  status: string;
+  database: string;
+}

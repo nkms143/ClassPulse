@@ -1,0 +1,272 @@
+import React, { useEffect, useState } from 'react';
+import { AlertCircle } from 'lucide-react';
+import { ApiError } from '../api/client';
+import { feesApi } from '../api/endpoints';
+import type { CreateFeeReceiptResponse, PaymentMode } from '../types/api';
+import { FEE_MONTH_REGEX, formatINR, todayIST, YMD_REGEX } from '../utils/format';
+import { Modal } from './Modal';
+
+export interface PaymentTarget {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  batch_name: string;
+  fee_month: string;
+  amount_due: number;
+  balance_remaining: number;
+}
+
+export function RecordPaymentModal({
+  target,
+  onClose,
+  onSuccess,
+}: {
+  target: PaymentTarget | null;
+  onClose: () => void;
+  onSuccess: (receipt: CreateFeeReceiptResponse) => void;
+}) {
+  const [amountPaid, setAmountPaid] = useState('');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
+  const [transactionRefNo, setTransactionRefNo] = useState('');
+  const [paymentDate, setPaymentDate] = useState(todayIST());
+  const [remarks, setRemarks] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (target) {
+      setAmountPaid(target.balance_remaining.toFixed(2));
+      setPaymentMode('UPI');
+      setTransactionRefNo('');
+      setPaymentDate(todayIST());
+      setRemarks('');
+      setErrorMsg(null);
+    }
+  }, [target]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!target) return;
+
+    if (!FEE_MONTH_REGEX.test(target.fee_month)) {
+      setErrorMsg('Fee month must follow YYYY-MM format.');
+      return;
+    }
+
+    const parsedAmount = Number(amountPaid);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 1000000) {
+      setErrorMsg('Amount paid must be greater than ₹0 and at most ₹10,00,000.');
+      return;
+    }
+    if (parsedAmount > target.balance_remaining + 0.001) {
+      setErrorMsg(
+        `Amount paid cannot exceed remaining balance (${formatINR(target.balance_remaining)}).`,
+      );
+      return;
+    }
+    if (!YMD_REGEX.test(paymentDate) || paymentDate > todayIST()) {
+      setErrorMsg('Payment date must be a valid date not in the future.');
+      return;
+    }
+    if (transactionRefNo.trim().length > 100) {
+      setErrorMsg('Transaction Ref No cannot exceed 100 characters.');
+      return;
+    }
+    if (remarks.trim().length > 500) {
+      setErrorMsg('Remarks cannot exceed 500 characters.');
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const receipt = await feesApi.createReceipt({
+        student_id: target.student_id,
+        fee_month: target.fee_month,
+        amount_paid: Number(parsedAmount.toFixed(2)),
+        payment_mode: paymentMode,
+        transaction_ref_no: transactionRefNo.trim() || undefined,
+        payment_date: paymentDate,
+        remarks: remarks.trim() || undefined,
+      });
+      onSuccess(receipt);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg('Failed to record payment. Please try again.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      isOpen={Boolean(target)}
+      onClose={onClose}
+      title="Record Fee Payment"
+      subtitle={
+        target
+          ? `${target.full_name} (${target.student_code}) • ${target.batch_name}`
+          : undefined
+      }
+    >
+      {target && (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 grid grid-cols-3 gap-2 text-center">
+            <div>
+              <p className="text-[11px] font-medium text-slate-500 uppercase">Month</p>
+              <p className="text-sm font-semibold text-slate-900 mt-0.5">{target.fee_month}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-slate-500 uppercase">Total Due</p>
+              <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                {formatINR(target.amount_due)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-slate-500 uppercase">Remaining</p>
+              <p className="text-sm font-bold text-brand-700 mt-0.5">
+                {formatINR(target.balance_remaining)}
+              </p>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800 flex items-start gap-2"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="payment-amount"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Amount Paid (INR) <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="payment-amount"
+                type="number"
+                step="0.01"
+                min="0.01"
+                max={target.balance_remaining}
+                required
+                value={amountPaid}
+                onChange={(e) => setAmountPaid(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              />
+              <p className="text-xs text-slate-500 mt-1">
+                Partial payments allowed up to {formatINR(target.balance_remaining)}.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="payment-date"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Payment Date <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="payment-date"
+                type="date"
+                required
+                max={todayIST()}
+                value={paymentDate}
+                onChange={(e) => setPaymentDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="payment-mode"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Payment Mode <span className="text-rose-600">*</span>
+              </label>
+              <select
+                id="payment-mode"
+                value={paymentMode}
+                onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              >
+                <option value="UPI">UPI</option>
+                <option value="Cash">Cash</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="payment-ref"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Transaction Ref No
+              </label>
+              <input
+                id="payment-ref"
+                type="text"
+                maxLength={100}
+                placeholder="UPI UTR / Ref (optional)"
+                value={transactionRefNo}
+                onChange={(e) => setTransactionRefNo(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="payment-remarks"
+              className="block text-sm font-medium text-slate-700 mb-1"
+            >
+              Remarks
+            </label>
+            <textarea
+              id="payment-remarks"
+              rows={2}
+              maxLength={500}
+              placeholder="Optional notes..."
+              value={remarks}
+              onChange={(e) => setRemarks(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+            />
+          </div>
+
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+            Confirmed receipts (Paid or Partial) are immutable once saved and can only be voided by an
+            Admin with an audit reason.
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {submitting ? 'Saving Receipt...' : 'Confirm & Save Receipt'}
+            </button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}

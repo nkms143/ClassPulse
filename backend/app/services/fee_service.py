@@ -1,0 +1,637 @@
+"""Fee ledger, receipt creation, void workflow, PDF generation, and WhatsApp reminder service."""
+
+from decimal import Decimal
+from uuid import UUID
+
+from fastapi import status
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import AppException
+from app.core.utils import (
+    build_whatsapp_url,
+    is_month_overdue,
+    month_start_end,
+    normalize_whitespace,
+    now_ist,
+    today_ist,
+)
+from app.models.batch import Batch
+from app.models.fee_receipt import FeeReceipt
+from app.models.student import Student
+from app.models.user import User
+from app.schemas.fee import (
+    FeeLedgerReceiptItem,
+    FeeLedgerResponse,
+    FeeLedgerStudentItem,
+    FeeReceiptCreateRequest,
+    FeeReceiptCreateResponse,
+    FeeReceiptListItem,
+    FeeReceiptListResponse,
+    FeeReceiptVoidRequest,
+    FeeReceiptVoidResponse,
+    FeeReminderLinkResponse,
+)
+from app.services.audit_service import add_audit_log
+from app.services.pdf_service import generate_fee_receipt_pdf
+from app.services.settings_service import get_or_create_institute_settings
+
+
+async def get_monthly_fee_ledger(
+    db: AsyncSession,
+    *,
+    fee_month: str,
+    batch_id: UUID | None,
+    status_filter: str | None,
+    search: str | None,
+    page: int,
+    page_size: int,
+) -> FeeLedgerResponse:
+    """Compute monthly fee ledger per student with clamped due dates and overdue flags (API-019)."""
+    _, month_end = month_start_end(fee_month)
+    today = today_ist()
+
+    students_with_receipts_subq = (
+        select(FeeReceipt.student_id)
+        .where(FeeReceipt.fee_month == fee_month)
+        .distinct()
+    )
+
+    conditions = [
+        or_(
+            (Student.status == "Active") & (Student.enrollment_date <= month_end),
+            Student.id.in_(students_with_receipts_subq),
+        )
+    ]
+    if batch_id is not None:
+        conditions.append(Student.batch_id == batch_id)
+    if search:
+        term = f"%{search.strip()}%"
+        conditions.append(
+            or_(
+                Student.student_code.ilike(term),
+                Student.full_name.ilike(term),
+                Student.parent_name.ilike(term),
+                Student.parent_whatsapp.ilike(term),
+            )
+        )
+
+    student_rows = (
+        await db.execute(
+            select(Student, Batch.batch_name)
+            .join(Batch, Student.batch_id == Batch.id)
+            .where(*conditions)
+            .order_by(Student.student_code.asc(), Student.full_name.asc())
+        )
+    ).all()
+
+    student_ids = [stu.id for stu, _ in student_rows]
+    receipts_by_student: dict[UUID, list[FeeReceipt]] = {sid: [] for sid in student_ids}
+    if student_ids:
+        receipt_rows = (
+            await db.execute(
+                select(FeeReceipt)
+                .where(
+                    FeeReceipt.student_id.in_(student_ids),
+                    FeeReceipt.fee_month == fee_month,
+                )
+                .order_by(FeeReceipt.created_at.asc())
+            )
+        ).scalars().all()
+        for rcpt in receipt_rows:
+            receipts_by_student[rcpt.student_id].append(rcpt)
+
+    ledger_items: list[FeeLedgerStudentItem] = []
+    for stu, batch_name in student_rows:
+        stu_receipts = receipts_by_student.get(stu.id, [])
+        non_voided = [r for r in stu_receipts if r.status != "Voided"]
+        amount_due = non_voided[0].amount_due if non_voided else stu.monthly_fee_amount
+        total_paid = sum((r.amount_paid for r in non_voided), Decimal("0.00"))
+        balance_remaining = max(Decimal("0.00"), amount_due - total_paid)
+
+        if balance_remaining == Decimal("0.00"):
+            ledger_status = "Paid"
+        elif total_paid > Decimal("0.00"):
+            ledger_status = "Partial"
+        else:
+            ledger_status = "Pending"
+
+        if status_filter is not None and ledger_status != status_filter:
+            continue
+
+        overdue, due_date, _ = is_month_overdue(
+            fee_month, stu.billing_cycle_day, balance_remaining, today
+        )
+
+        ledger_items.append(
+            FeeLedgerStudentItem(
+                student_id=stu.id,
+                student_code=stu.student_code,
+                full_name=stu.full_name,
+                parent_name=stu.parent_name,
+                parent_whatsapp=stu.parent_whatsapp,
+                batch_id=stu.batch_id,
+                batch_name=batch_name,
+                fee_month=fee_month,
+                due_date=due_date,
+                is_overdue=overdue,
+                amount_due=amount_due,
+                total_paid=total_paid,
+                balance_remaining=balance_remaining,
+                ledger_status=ledger_status,
+                receipts=[
+                    FeeLedgerReceiptItem(
+                        id=r.id,
+                        receipt_no=r.receipt_no,
+                        amount_paid=r.amount_paid,
+                        payment_mode=r.payment_mode,
+                        transaction_ref_no=r.transaction_ref_no,
+                        payment_date=r.payment_date,
+                        status=r.status,
+                        void_reason=r.void_reason,
+                        created_at=r.created_at,
+                    )
+                    for r in stu_receipts
+                ],
+            )
+        )
+
+    total = len(ledger_items)
+    start_idx = (page - 1) * page_size
+    paged = ledger_items[start_idx : start_idx + page_size]
+
+    return FeeLedgerResponse(
+        fee_month=fee_month,
+        items=paged,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+async def list_fee_receipts(
+    db: AsyncSession,
+    *,
+    fee_month: str | None,
+    batch_id: UUID | None,
+    student_id: UUID | None,
+    status_filter: str | None,
+    payment_mode: str | None,
+    search: str | None,
+    page: int,
+    page_size: int,
+) -> FeeReceiptListResponse:
+    """List fee receipts with multi-filter search and pagination (API-020)."""
+    conditions = []
+    if fee_month is not None:
+        conditions.append(FeeReceipt.fee_month == fee_month)
+    if batch_id is not None:
+        conditions.append(FeeReceipt.batch_id == batch_id)
+    if student_id is not None:
+        conditions.append(FeeReceipt.student_id == student_id)
+    if status_filter is not None:
+        conditions.append(FeeReceipt.status == status_filter)
+    if payment_mode is not None:
+        conditions.append(FeeReceipt.payment_mode == payment_mode)
+    if search:
+        term = f"%{search.strip()}%"
+        conditions.append(
+            or_(
+                FeeReceipt.receipt_no.ilike(term),
+                FeeReceipt.transaction_ref_no.ilike(term),
+                Student.student_code.ilike(term),
+                Student.full_name.ilike(term),
+            )
+        )
+
+    count_stmt = (
+        select(func.count(FeeReceipt.id))
+        .join(Student, FeeReceipt.student_id == Student.id)
+        .where(*conditions)
+    )
+    total = (await db.execute(count_stmt)).scalar_one()
+
+    stmt = (
+        select(
+            FeeReceipt,
+            Student.student_code,
+            Student.full_name,
+            Batch.batch_name,
+        )
+        .join(Student, FeeReceipt.student_id == Student.id)
+        .join(Batch, FeeReceipt.batch_id == Batch.id)
+        .where(*conditions)
+        .order_by(FeeReceipt.payment_date.desc(), FeeReceipt.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = (await db.execute(stmt)).all()
+
+    items = [
+        FeeReceiptListItem(
+            id=rcpt.id,
+            receipt_no=rcpt.receipt_no,
+            student_id=rcpt.student_id,
+            student_code=student_code,
+            student_name=student_name,
+            batch_id=rcpt.batch_id,
+            batch_name=batch_name,
+            fee_month=rcpt.fee_month,
+            amount_due=rcpt.amount_due,
+            amount_paid=rcpt.amount_paid,
+            payment_mode=rcpt.payment_mode,
+            transaction_ref_no=rcpt.transaction_ref_no,
+            payment_date=rcpt.payment_date,
+            status=rcpt.status,
+            remarks=rcpt.remarks,
+            void_reason=rcpt.void_reason,
+            voided_by=rcpt.voided_by,
+            voided_at=rcpt.voided_at,
+            created_by=rcpt.created_by,
+            created_at=rcpt.created_at,
+        )
+        for rcpt, student_code, student_name, batch_name in rows
+    ]
+    return FeeReceiptListResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+async def create_fee_receipt(
+    db: AsyncSession, payload: FeeReceiptCreateRequest, actor: User
+) -> FeeReceiptCreateResponse:
+    """Record a full or partial fee payment inside an atomic transaction with SELECT FOR UPDATE (API-021)."""
+    today = today_ist()
+    if payload.payment_date > today:
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Future payment_date is not allowed.",
+            error_code="FUTURE_PAYMENT_DATE",
+        )
+
+    cleaned_ref = (
+        normalize_whitespace(payload.transaction_ref_no)
+        if payload.transaction_ref_no and payload.transaction_ref_no.strip()
+        else None
+    )
+    cleaned_remarks = (
+        normalize_whitespace(payload.remarks)
+        if payload.remarks and payload.remarks.strip()
+        else None
+    )
+
+    async with db.begin():
+        student = (
+            await db.execute(
+                select(Student).where(Student.id == payload.student_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if student is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Student not found.",
+                error_code="STUDENT_NOT_FOUND",
+            )
+
+        batch = (
+            await db.execute(select(Batch).where(Batch.id == student.batch_id))
+        ).scalar_one()
+
+        existing_valid = (
+            await db.execute(
+                select(FeeReceipt)
+                .where(
+                    FeeReceipt.student_id == student.id,
+                    FeeReceipt.fee_month == payload.fee_month,
+                    FeeReceipt.status != "Voided",
+                )
+                .order_by(FeeReceipt.created_at.asc())
+            )
+        ).scalars().all()
+
+        amount_due = (
+            existing_valid[0].amount_due if existing_valid else student.monthly_fee_amount
+        )
+        total_paid_before = sum((r.amount_paid for r in existing_valid), Decimal("0.00"))
+        remaining_before = amount_due - total_paid_before
+
+        if remaining_before <= Decimal("0.00"):
+            raise AppException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Fee for this student and fee_month is already fully paid.",
+                error_code="ALREADY_FULLY_PAID",
+            )
+
+        if payload.amount_paid > remaining_before:
+            raise AppException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="amount_paid exceeds remaining balance for (student_id, fee_month).",
+                error_code="OVERPAYMENT_EXCEEDS_BALANCE",
+            )
+
+        balance_remaining = remaining_before - payload.amount_paid
+        receipt_status = "Paid" if balance_remaining == Decimal("0.00") else "Partial"
+
+        seq_val = (await db.execute(text("SELECT nextval('receipt_no_seq')"))).scalar_one()
+        receipt_no = f"RCPT-{payload.fee_month.replace('-', '')}-{int(seq_val):05d}"
+
+        now = now_ist()
+        receipt = FeeReceipt(
+            receipt_no=receipt_no,
+            student_id=student.id,
+            batch_id=student.batch_id,
+            fee_month=payload.fee_month,
+            amount_due=amount_due,
+            amount_paid=payload.amount_paid,
+            payment_mode=payload.payment_mode,
+            transaction_ref_no=cleaned_ref,
+            payment_date=payload.payment_date,
+            status=receipt_status,
+            remarks=cleaned_remarks,
+            pdf_storage_key=None,
+            void_reason=None,
+            voided_by=None,
+            voided_at=None,
+            created_by=actor.id,
+            updated_by=actor.id,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(receipt)
+        await db.flush()
+
+        institute = await get_or_create_institute_settings(db)
+        _, storage_key = generate_fee_receipt_pdf(
+            receipt_id=receipt.id,
+            receipt_no=receipt.receipt_no,
+            institute_name=institute.institute_name,
+            institute_address=institute.address,
+            institute_phone=institute.phone,
+            institute_upi_id=institute.upi_id,
+            student_name=student.full_name,
+            student_code=student.student_code,
+            batch_name=batch.batch_name,
+            fee_month=receipt.fee_month,
+            amount_due=receipt.amount_due,
+            amount_paid=receipt.amount_paid,
+            balance_remaining=balance_remaining,
+            payment_mode=receipt.payment_mode,
+            transaction_ref_no=receipt.transaction_ref_no,
+            payment_date=receipt.payment_date.isoformat(),
+            status_value=receipt.status,
+            remarks=receipt.remarks,
+            persist_to_disk=True,
+        )
+        receipt.pdf_storage_key = storage_key
+        await db.flush()
+
+        add_audit_log(
+            db,
+            actor=actor,
+            entity_type="fee_receipt",
+            entity_id=receipt.id,
+            action="CREATE",
+            metadata={
+                "receipt_no": receipt.receipt_no,
+                "student_id": str(receipt.student_id),
+                "fee_month": receipt.fee_month,
+                "amount_paid": str(receipt.amount_paid),
+                "status": receipt.status,
+                "payment_mode": receipt.payment_mode,
+            },
+        )
+
+    return FeeReceiptCreateResponse(
+        id=receipt.id,
+        receipt_no=receipt.receipt_no,
+        student_id=receipt.student_id,
+        student_code=student.student_code,
+        student_name=student.full_name,
+        batch_id=receipt.batch_id,
+        batch_name=batch.batch_name,
+        fee_month=receipt.fee_month,
+        amount_due=receipt.amount_due,
+        amount_paid=receipt.amount_paid,
+        balance_remaining=balance_remaining,
+        payment_mode=receipt.payment_mode,
+        transaction_ref_no=receipt.transaction_ref_no,
+        payment_date=receipt.payment_date,
+        status=receipt.status,
+        remarks=receipt.remarks,
+        created_by=receipt.created_by,
+        updated_by=receipt.updated_by,
+        created_at=receipt.created_at,
+        updated_at=receipt.updated_at,
+    )
+
+
+async def void_fee_receipt(
+    db: AsyncSession, receipt_id: UUID, payload: FeeReceiptVoidRequest, actor: User
+) -> FeeReceiptVoidResponse:
+    """Admin-only atomic voiding of a confirmed Paid or Partial receipt (API-022)."""
+    reason = payload.void_reason.strip()
+    async with db.begin():
+        receipt = (
+            await db.execute(
+                select(FeeReceipt).where(FeeReceipt.id == receipt_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if receipt is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Fee receipt not found.",
+                error_code="RECEIPT_NOT_FOUND",
+            )
+
+        if receipt.status == "Voided":
+            raise AppException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Receipt is already voided.",
+                error_code="ALREADY_VOIDED",
+            )
+
+        now = now_ist()
+        receipt.status = "Voided"
+        receipt.void_reason = reason
+        receipt.voided_by = actor.id
+        receipt.voided_at = now
+        receipt.updated_by = actor.id
+        receipt.updated_at = now
+        await db.flush()
+
+        # Recompute remaining balance after voiding & refresh persisted PDF with VOID watermark
+        student = (
+            await db.execute(select(Student).where(Student.id == receipt.student_id))
+        ).scalar_one()
+        batch = (
+            await db.execute(select(Batch).where(Batch.id == receipt.batch_id))
+        ).scalar_one()
+        valid_receipts = (
+            await db.execute(
+                select(FeeReceipt).where(
+                    FeeReceipt.student_id == receipt.student_id,
+                    FeeReceipt.fee_month == receipt.fee_month,
+                    FeeReceipt.status != "Voided",
+                )
+            )
+        ).scalars().all()
+        amount_due = valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount
+        total_paid = sum((r.amount_paid for r in valid_receipts), Decimal("0.00"))
+        balance_remaining = max(Decimal("0.00"), amount_due - total_paid)
+
+        institute = await get_or_create_institute_settings(db)
+        _, storage_key = generate_fee_receipt_pdf(
+            receipt_id=receipt.id,
+            receipt_no=receipt.receipt_no,
+            institute_name=institute.institute_name,
+            institute_address=institute.address,
+            institute_phone=institute.phone,
+            institute_upi_id=institute.upi_id,
+            student_name=student.full_name,
+            student_code=student.student_code,
+            batch_name=batch.batch_name,
+            fee_month=receipt.fee_month,
+            amount_due=receipt.amount_due,
+            amount_paid=receipt.amount_paid,
+            balance_remaining=balance_remaining,
+            payment_mode=receipt.payment_mode,
+            transaction_ref_no=receipt.transaction_ref_no,
+            payment_date=receipt.payment_date.isoformat(),
+            status_value=receipt.status,
+            remarks=receipt.remarks,
+            void_reason=receipt.void_reason,
+            persist_to_disk=True,
+        )
+        receipt.pdf_storage_key = storage_key
+        await db.flush()
+
+        add_audit_log(
+            db,
+            actor=actor,
+            entity_type="fee_receipt",
+            entity_id=receipt.id,
+            action="VOID",
+            reason=reason,
+            metadata={
+                "receipt_no": receipt.receipt_no,
+                "student_id": str(receipt.student_id),
+                "fee_month": receipt.fee_month,
+                "amount_paid": str(receipt.amount_paid),
+            },
+        )
+
+    return FeeReceiptVoidResponse(
+        id=receipt.id,
+        receipt_no=receipt.receipt_no,
+        status=receipt.status,
+        void_reason=receipt.void_reason,
+        voided_by=receipt.voided_by,
+        voided_at=receipt.voided_at,
+        updated_by=receipt.updated_by,
+        updated_at=receipt.updated_at,
+    )
+
+
+async def get_fee_receipt_pdf(db: AsyncSession, receipt_id: UUID) -> tuple[bytes, str]:
+    """Generate and return PDF bytes + receipt_no for an existing fee receipt (API-026)."""
+    row = (
+        await db.execute(
+            select(FeeReceipt, Student, Batch)
+            .join(Student, FeeReceipt.student_id == Student.id)
+            .join(Batch, FeeReceipt.batch_id == Batch.id)
+            .where(FeeReceipt.id == receipt_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise AppException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Fee receipt not found.",
+            error_code="RECEIPT_NOT_FOUND",
+        )
+    receipt, student, batch = row
+
+    valid_receipts = (
+        await db.execute(
+            select(FeeReceipt).where(
+                FeeReceipt.student_id == receipt.student_id,
+                FeeReceipt.fee_month == receipt.fee_month,
+                FeeReceipt.status != "Voided",
+            )
+        )
+    ).scalars().all()
+    amount_due = valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount
+    total_paid = sum((r.amount_paid for r in valid_receipts), Decimal("0.00"))
+    balance_remaining = max(Decimal("0.00"), amount_due - total_paid)
+
+    institute = await get_or_create_institute_settings(db)
+    pdf_bytes, _ = generate_fee_receipt_pdf(
+        receipt_id=receipt.id,
+        receipt_no=receipt.receipt_no,
+        institute_name=institute.institute_name,
+        institute_address=institute.address,
+        institute_phone=institute.phone,
+        institute_upi_id=institute.upi_id,
+        student_name=student.full_name,
+        student_code=student.student_code,
+        batch_name=batch.batch_name,
+        fee_month=receipt.fee_month,
+        amount_due=receipt.amount_due,
+        amount_paid=receipt.amount_paid,
+        balance_remaining=balance_remaining,
+        payment_mode=receipt.payment_mode,
+        transaction_ref_no=receipt.transaction_ref_no,
+        payment_date=receipt.payment_date.isoformat(),
+        status_value=receipt.status,
+        remarks=receipt.remarks,
+        void_reason=receipt.void_reason,
+        persist_to_disk=True,
+    )
+    return pdf_bytes, receipt.receipt_no
+
+
+async def get_fee_reminder_link(
+    db: AsyncSession, *, student_id: UUID, fee_month: str
+) -> FeeReminderLinkResponse:
+    """Compute pending balance and construct pre-filled wa.me fee reminder link (API-027)."""
+    student = (await db.execute(select(Student).where(Student.id == student_id))).scalar_one_or_none()
+    if student is None:
+        raise AppException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Student not found.",
+            error_code="STUDENT_NOT_FOUND",
+        )
+
+    valid_receipts = (
+        await db.execute(
+            select(FeeReceipt).where(
+                FeeReceipt.student_id == student.id,
+                FeeReceipt.fee_month == fee_month,
+                FeeReceipt.status != "Voided",
+            )
+        )
+    ).scalars().all()
+    amount_due = valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount
+    total_paid = sum((r.amount_paid for r in valid_receipts), Decimal("0.00"))
+    pending_amount = max(Decimal("0.00"), amount_due - total_paid)
+
+    if pending_amount <= Decimal("0.00"):
+        raise AppException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No remaining balance due for this student and fee_month.",
+            error_code="NO_BALANCE_DUE",
+        )
+
+    institute = await get_or_create_institute_settings(db)
+    message = (
+        f"Dear {student.parent_name}, fee reminder for {student.full_name} "
+        f"({student.student_code}) for {fee_month}: Pending amount is INR {pending_amount:,.2f}. "
+        f"Please pay via UPI ID: {institute.upi_id}."
+    )
+    whatsapp_url = build_whatsapp_url(student.parent_whatsapp, message)
+
+    return FeeReminderLinkResponse(
+        student_id=student.id,
+        student_name=student.full_name,
+        fee_month=fee_month,
+        pending_amount=pending_amount,
+        upi_id=institute.upi_id,
+        whatsapp_url=whatsapp_url,
+    )

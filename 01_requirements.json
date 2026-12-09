@@ -1,0 +1,446 @@
+{
+  "project_name": "ClassPulse — Tuition Fee & Attendance Manager",
+  "version": "1.0",
+  "charter_date": "2026-12-07",
+  "project_owner": "E.Amarnath",
+  "gate_1_status": "APPROVED",
+  "gate_1_decisions": {
+    "OQ-001": "Canonical RBAC role enum in PostgreSQL and JWT claims is strictly ['admin', 'operator', 'viewer'].",
+    "OQ-002": "Batch creation/editing is admin-only; student deactivation is permitted for admin + operator; financial ledger exports are admin + viewer only (operator may export attendance reports only).",
+    "OQ-003": "Multiple partial receipts per (student_id, fee_month) are allowed up to amount_due, each with a unique Receipt No; all confirmed receipts (Paid or Partial) are immutable to operator and can only be voided by admin.",
+    "OQ-004": "Voided receipts remain in PostgreSQL with status = 'Voided', restore pending balance, are excluded from collected revenue, and render a VOID watermark on PDF receipts.",
+    "OQ-005": "Billing cycle days 29-31 clamp to the last day of shorter months; the overdue students list evaluates both current and prior unpaid months > 7 days past the clamped due date.",
+    "OQ-006": "batches table carries default_monthly_fee to auto-fill student enrollment, while students.monthly_fee_amount supports per-student overrides.",
+    "OQ-007": "operator may mark/edit attendance for today and yesterday only (older dates are admin-only; future dates rejected); one active batch per student in v1.0.",
+    "OQ-008": "Normalize Parent WhatsApp Numbers to 10-digit Indian mobile numbers and auto-prepend 91 in https://wa.me/91<number>?text=...; clicking the WhatsApp absent alert button marks alert_sent = true.",
+    "OQ-009": "Store institute_name, address, phone, and upi_id in an admin-editable institute_settings table seeded/defaulted from .env values.",
+    "OQ-010": "Today's Attendance % = (Present + Late) / Total Marked Today * 100 (0% when Total Marked Today = 0), plus a dashboard indicator listing unmarked batches today."
+  },
+  "target_stack": {
+    "backend": "Python 3.11+ / FastAPI / SQLAlchemy / Alembic",
+    "database": "PostgreSQL",
+    "frontend": "React / TypeScript / Tailwind CSS",
+    "auth": "JWT Email/Password with canonical role claims ['admin', 'operator', 'viewer']",
+    "hosting_and_storage": "Render or Google Cloud Run + Cloud Storage / local disk for generated PDF fee receipts"
+  },
+  "out_of_scope_v1": [
+    "No paid WhatsApp Business API or Meta Cloud webhook automation (use zero-cost https://wa.me/91<number>?text=<encoded_message> deep links only).",
+    "No online payment gateway integration (Razorpay/Stripe excluded; tutors record UPI/Cash/Bank Transfer payments manually).",
+    "No student or parent login portal (internal institute staff/admin tool only).",
+    "No native Android/iOS mobile app (responsive web application only)."
+  ],
+  "roles": [
+    {
+      "role_id": "admin",
+      "aliases": ["Institute Owner", "Principal"],
+      "description": "Full administrative access across the institute: manage batches, fee structures, institute_settings, staff accounts, student records, attendance (any past date up to today), approve/void confirmed Paid or Partial fee receipts, view audit logs, and export all financial and attendance reports."
+    },
+    {
+      "role_id": "operator",
+      "aliases": ["staff", "Tutor", "Front-Desk Coordinator"],
+      "description": "Day-to-day operational access: add, edit, and deactivate student profiles; mark/edit daily attendance for today and yesterday only; generate 1-click WhatsApp absent/fee-reminder links; export attendance reports only; and record fee payments. Strictly prohibited from creating/editing batches, editing/deleting/voiding any confirmed fee receipts (Paid or Partial), exporting financial fee ledgers, managing staff accounts, or accessing system audit logs."
+    },
+    {
+      "role_id": "viewer",
+      "aliases": ["auditor", "Accountant", "Partner"],
+      "description": "Strictly read-only access to executive dashboards, attendance logs, fee ledgers, generated PDF receipts, and exportable financial and attendance reports. Prohibited from creating, modifying, deleting, or voiding any records or triggering alert mutations."
+    }
+  ],
+  "functional_requirements": [
+    {
+      "id": "REQ-001",
+      "module": "Authentication & Session Management",
+      "title": "JWT Email/Password Login & Canonical Role Claims",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." },
+        "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." },
+        "viewer": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." }
+      },
+      "description": "Provide secure email and password authentication returning signed JWT access tokens containing user identity and canonical role claim from ['admin', 'operator', 'viewer']. All protected endpoints must validate the JWT signature, expiration, active user status, and role permissions.",
+      "acceptance_criteria": [
+        "Users can log in with a valid email and password to receive a signed JWT containing user_id, email, and canonical role ('admin', 'operator', or 'viewer').",
+        "Invalid credentials return HTTP 401 Unauthorized without revealing whether email or password was incorrect.",
+        "Deactivated user accounts are blocked from logging in and existing tokens are rejected on subsequent requests.",
+        "Requests to protected endpoints without a valid bearer token return HTTP 401 Unauthorized.",
+        "Passwords are never stored in plaintext and passwords/JWT tokens are never written to application logs."
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "module": "Staff & User Account Management",
+      "title": "Admin Management of Staff & Auditor Accounts",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": true, "delete": true, "notes": "Full CRUD (soft-deactivate preferred over hard delete to preserve audit trail references)." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
+      },
+      "description": "Allow admin users to create, view, update roles/details, reset passwords, and activate/deactivate operator and viewer accounts.",
+      "acceptance_criteria": [
+        "Admin can create a new user with Full Name, Email (unique, case-insensitive), Password, and Role ('admin', 'operator', or 'viewer').",
+        "Duplicate email registration is rejected with HTTP 409 Conflict.",
+        "Admin can update a user's role or deactivate/reactivate their account.",
+        "Non-admin users attempting any staff account endpoint receive HTTP 403 Forbidden.",
+        "Every user account mutation records created_by, updated_by, created_at, and updated_at."
+      ]
+    },
+    {
+      "id": "REQ-003",
+      "module": "Module 1: Student & Batch Master",
+      "title": "Batch / Class Master, Default Fee & Institute Settings Management",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": true, "delete": true, "notes": "Admin-only creation, editing, and archiving of batches and institute_settings." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Can read active batches and institute_settings for student enrollment, attendance marking, and reminders; cannot create/edit/delete batches." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to batch definitions." }
+      },
+      "description": "Manage tuition batches/classes (e.g., 'Grade 10 Maths - Morning') carrying default_monthly_fee to auto-fill student enrollment, and manage admin-editable institute_settings (institute_name, address, phone, upi_id) seeded with .env defaults.",
+      "acceptance_criteria": [
+        "Admin can create, edit, and archive/deactivate batches with unique Batch Name, schedule/description, and default_monthly_fee (INR > 0).",
+        "Duplicate batch names (case-insensitive) are rejected with HTTP 409 Conflict.",
+        "institute_settings table stores institute_name, address, phone, and upi_id, initialized with .env defaults and editable via admin-only endpoints/UI.",
+        "Operator and viewer can read batches, but receive HTTP 403 Forbidden on batch or institute_settings create/update/delete attempts."
+      ]
+    },
+    {
+      "id": "REQ-004",
+      "module": "Module 1: Student & Batch Master",
+      "title": "Student Profile Creation, Single-Batch Assignment & Duplicate Prevention",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Create, read, update, and deactivate student profiles; hard deletion restricted to preserve financial/attendance history." },
+        "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Add, edit, and deactivate student profiles and assign a single active batch." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to student directory and profiles." }
+      },
+      "description": "Register and manage student profiles with auto-generated Student ID, Full Name, Parent Name, normalized 10-digit Indian Parent WhatsApp Number, single active Batch assignment (auto-filling monthly_fee_amount from batches.default_monthly_fee with per-student override support), Billing Cycle Day (1-31), Enrollment Date, and Status (Active/Inactive), enforcing uniqueness on Full Name + Parent WhatsApp Number.",
+      "acceptance_criteria": [
+        "System auto-generates a unique human-readable Student ID upon creation.",
+        "Each student belongs to exactly one active Batch in v1.0; selecting a batch in the UI auto-fills monthly_fee_amount from batches.default_monthly_fee while permitting manual per-student override.",
+        "Parent WhatsApp Number is normalized to a canonical 10-digit Indian mobile number (stripping spaces, dashes, leading 0 or +91/91 prefix) and validated as 10 digits.",
+        "Required fields validated: Full Name, Parent Name, 10-digit Parent WhatsApp Number, Batch ID, monthly_fee_amount (INR > 0), Billing Cycle Day (1-31), Enrollment Date, Status (Active/Inactive).",
+        "Creating or updating a student with an exact duplicate normalized (Full Name + 10-digit Parent WhatsApp Number) combination is rejected at both application and database unique-constraint levels with HTTP 409 Conflict.",
+        "Every create and update operation records created_by, updated_by, created_at, and updated_at.",
+        "Viewer role receives HTTP 403 Forbidden if attempting to create or update student records."
+      ]
+    },
+    {
+      "id": "REQ-005",
+      "module": "Module 1: Student & Batch Master",
+      "title": "Student Search, Filter & Deactivation",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Search, filter, and activate/deactivate students." },
+        "operator": { "create": false, "read": true, "update": true, "delete": false, "notes": "Search, filter, edit, and deactivate/reactivate student profiles." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Search and filter student directory read-only." }
+      },
+      "description": "Provide fast search and filtering across students by Batch/Class, Status (Active/Inactive), Student Name, or Parent WhatsApp Number, plus status toggling by admin or operator to deactivate/reactivate students without losing historical records.",
+      "acceptance_criteria": [
+        "Users can filter students by Batch/Class and Status (Active/Inactive) and search by partial Student ID, Full Name, Parent Name, or 10-digit Parent WhatsApp Number.",
+        "Both admin and operator can deactivate/reactivate a student; deactivating sets Status to Inactive while preserving all historical attendance logs and fee ledger entries.",
+        "Inactive students are excluded from default daily attendance sheets and active student counts."
+      ]
+    },
+    {
+      "id": "REQ-006",
+      "module": "Module 2: Daily Attendance & WhatsApp Alert Generator",
+      "title": "Bulk Daily Attendance Marking per Batch with Date-Window RBAC",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Bulk-mark and edit daily attendance for today or any past date (future dates rejected)." },
+        "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Bulk-mark and edit daily attendance for today and yesterday only (older dates and future dates rejected)." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to attendance logs." }
+      },
+      "description": "Enable tutors to select a Batch and Date, view all Active students in that batch defaulted to 'Present', toggle individual students to 'Absent' or 'Late', and save the entire batch attendance in a single atomic transaction designed to complete in under 60 seconds, enforcing operator date restrictions (today and yesterday only).",
+      "acceptance_criteria": [
+        "Selecting a batch and date loads all Active students in that batch with default status 'Present' (or pre-loads existing saved statuses if already marked for that date).",
+        "Each student status can be toggled between Present, Absent, and Late with touch-friendly mobile controls and desktop keyboard shortcuts.",
+        "Operator requests to mark or edit attendance for dates older than yesterday (date < today - 1 day) are rejected with HTTP 403 Forbidden; admin may mark/edit today or any past date.",
+        "Future attendance dates (date > today) are rejected for all roles with HTTP 422 Unprocessable Entity.",
+        "Database enforces a unique constraint on (student_id, attendance_date); bulk save executes inside an atomic PostgreSQL transaction recording Attendance ID, Date, Batch, Student ID, Status, Marked By, alert_sent, created_by, updated_by, created_at, and updated_at.",
+        "Viewer role attempting to submit or modify attendance receives HTTP 403 Forbidden."
+      ]
+    },
+    {
+      "id": "REQ-007",
+      "module": "Module 2: Daily Attendance & WhatsApp Alert Generator",
+      "title": "Attendance Log Viewing & Filtering",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "View and filter all attendance logs." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "View and filter all attendance logs." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to attendance logs." }
+      },
+      "description": "Provide searchable, filterable attendance history by date range, batch, student, status (Present/Absent/Late), and alert_sent flag.",
+      "acceptance_criteria": [
+        "Users can filter attendance records by Date/Date Range, Batch, Student, and Attendance Status.",
+        "Each row displays Attendance ID, Date, Batch Name, Student Name/ID, Status, Marked By, and alert_sent flag.",
+        "On mobile viewports (360px-430px), attendance lists render as responsive cards with zero horizontal page overflow."
+      ]
+    },
+    {
+      "id": "REQ-008",
+      "module": "Module 2: Daily Attendance & WhatsApp Alert Generator",
+      "title": "1-Click WhatsApp Absent Alert Link Generator",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Generate https://wa.me/91<number> absent alert links and mark alert_sent = true." },
+        "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Generate https://wa.me/91<number> absent alert links and mark alert_sent = true." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role cannot trigger alerts or mutate alert_sent." }
+      },
+      "description": "Generate pre-filled zero-cost https://wa.me/91<10_digit_number>?text=<encoded_message> deep links for students marked Absent so tutors can notify parents in 1 click without Meta Cloud API, and mark alert_sent = true when clicked.",
+      "acceptance_criteria": [
+        "For any student marked Absent on a given date, the system constructs https://wa.me/91<10_digit_parent_number>?text=<url_encoded_message> containing student name, batch name, and date of absence.",
+        "Clicking the 1-click WhatsApp alert button calls the backend to mark alert_sent = true along with updated_by and updated_at (and opens the wa.me link).",
+        "No paid WhatsApp Business API or external Meta webhook calls are made.",
+        "Viewer role attempting to trigger alert_sent updates receives HTTP 403 Forbidden."
+      ]
+    },
+    {
+      "id": "REQ-009",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "Fee Payment Recording (Full & Multiple Partials) & Anti-Duplicate Validation",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": false, "delete": false, "notes": "Record fee payments; all confirmed Paid or Partial receipts are immutable to edit/delete and can only be voided via REQ-010." },
+        "operator": { "create": true, "read": true, "update": false, "delete": false, "notes": "Record fee payments; strictly prohibited from editing, deleting, or voiding any confirmed Paid or Partial receipts." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee ledgers and receipts." }
+      },
+      "description": "Record monthly fee payments for a student and Fee Month & Year (YYYY-MM), supporting multiple Partial receipts up to Amount Due (each with a unique Receipt No), Payment Mode (UPI/Cash/Bank Transfer), Transaction Ref No, Payment Date, Status (Paid/Partial/Pending/Voided), and Remarks, while preventing overpayments and duplicate full payments.",
+      "acceptance_criteria": [
+        "System generates a unique Receipt No for every recorded payment transaction (including each partial installment).",
+        "Multiple Partial receipts are allowed for the same (student_id, fee_month) provided sum(valid non-voided amount_paid) + new_amount_paid <= amount_due.",
+        "Amount Paid must be strictly greater than 0 and cannot exceed the remaining balance due (amount_due minus sum of non-voided payments for that student and fee_month).",
+        "When cumulative valid payments equal amount_due, the monthly ledger status becomes Paid (remaining balance = 0), and any further payment attempt for that (student_id, fee_month) is rejected with HTTP 409 Conflict.",
+        "Payment Mode must be one of UPI, Cash, or Bank Transfer; Fee Month & Year must follow YYYY-MM format.",
+        "Ledger balance verification and receipt creation execute in an atomic PostgreSQL transaction with row-level locking (SELECT FOR UPDATE) to prevent race-condition overpayments.",
+        "Every recorded payment automatically logs created_by, updated_by, created_at, and updated_at."
+      ]
+    },
+    {
+      "id": "REQ-010",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "Immutable Confirmed Receipts (Paid & Partial) & Admin-Only Void Workflow",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Can void any confirmed Paid or Partial fee receipt only with a mandatory reason; cannot hard-delete or silently edit financial records." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Strictly prohibited from editing, deleting, or voiding any confirmed Paid or Partial fee receipts (HTTP 403)." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee receipts including Voided status and void reason." }
+      },
+      "description": "Enforce strict immutability on all confirmed fee receipts (both Paid and Partial) so operators cannot edit, delete, or void them, while allowing only admin users to void a receipt with a mandatory audit reason.",
+      "acceptance_criteria": [
+        "Once any fee receipt is saved (Status = Paid or Partial), any PUT/PATCH/DELETE request by operator or viewer is rejected with HTTP 403 Forbidden.",
+        "Admin users cannot silently edit or hard-delete a confirmed Paid or Partial receipt; they must use the explicit void action with a non-empty mandatory void_reason.",
+        "Voiding a receipt executes atomically, retains the row in the database with status = 'Voided', records void_reason, voided_by, voided_at (and updated_by/updated_at), and restores the student's pending balance for that Fee Month & Year.",
+        "Voided receipts are excluded from collected revenue totals while remaining visible in ledger history and audit trails."
+      ]
+    },
+    {
+      "id": "REQ-011",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "Downloadable PDF Fee Receipt Generation with VOID Watermark",
+      "allowed_roles": {
+        "admin": { "create": true, "read": true, "update": false, "delete": false, "notes": "Generate and download PDF fee receipts." },
+        "operator": { "create": true, "read": true, "update": false, "delete": false, "notes": "Generate and download PDF fee receipts." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Download/view existing PDF fee receipts read-only." }
+      },
+      "description": "Generate and serve downloadable PDF fee receipts stored on local disk or Cloud Storage containing Receipt No, institute_settings details (institute_name, address, phone, upi_id), Student Name & ID, Batch Name, Fee Month & Year, Amount Due, Amount Paid, Balance Remaining, Payment Mode, Transaction Ref No, Payment Date, Status, and Remarks—rendering a prominent VOID watermark if the receipt is voided.",
+      "acceptance_criteria": [
+        "PDF receipt includes institute_name, address, phone, upi_id from institute_settings along with all student and payment fields.",
+        "Authorized users (admin, operator, viewer) can download the PDF receipt with Content-Type application/pdf.",
+        "PDF storage works cleanly with configured local disk or Cloud Storage path without exposing arbitrary filesystem paths (path-traversal safe).",
+        "If a receipt has status = 'Voided', downloading its PDF renders a prominent 'VOID' watermark and displays the void_reason."
+      ]
+    },
+    {
+      "id": "REQ-012",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "1-Click WhatsApp Fee Reminder Link Generator",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Generate pre-filled https://wa.me/91<number> fee reminder deep links." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Generate pre-filled https://wa.me/91<number> fee reminder deep links." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role does not trigger reminder links." }
+      },
+      "description": "Generate pre-filled https://wa.me/91<10_digit_number>?text=<encoded_message> WhatsApp fee reminder links for students with Pending or Partial fee balances, embedding student name, fee month, pending INR amount, and configured institute_settings.upi_id.",
+      "acceptance_criteria": [
+        "System calculates exact pending amount (Amount Due minus sum of valid non-voided Amount Paid) for the student and fee month.",
+        "Generated link follows https://wa.me/91<10_digit_parent_number>?text=<url_encoded_message> containing student name, Fee Month & Year, pending INR amount, and institute_settings.upi_id.",
+        "Fee reminder links are only generated for students with remaining balance > 0."
+      ]
+    },
+    {
+      "id": "REQ-013",
+      "module": "Module 4: Dashboard & Reports",
+      "title": "Executive Dashboard Metrics, Unmarked Batches & Overdue Students List",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Full dashboard access." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "View operational dashboard metrics and overdue students for follow-up." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to dashboard metrics and overdue list." }
+      },
+      "description": "Display real-time institute KPIs: Total Active Students, Today's Attendance % = (Present + Late) / Total Marked Today * 100 (with Present/Late vs. Absent lists and an indicator of unmarked batches today), Current Month Fee Collected vs. Pending Dues (INR), and Overdue Students List evaluating both current and prior unpaid months >7 days past each student's clamped Billing Cycle Day.",
+      "acceptance_criteria": [
+        "Total Active Students accurately reflects count of students with Status = Active.",
+        "Today's Attendance % computes (Present + Late) / Total Marked Today * 100 (returning 0 when Total Marked Today is 0) and surfaces drill-down lists of Present/Late vs. Absent students plus a clear indicator listing active batches not yet marked today.",
+        "Current Month Fee Collected vs. Pending Dues displays accurate INR sums excluding Voided receipts.",
+        "Overdue Students List evaluates both the current month and prior months (from student Enrollment Date onward) where remaining balance > 0 and current_date > clamped_due_date + 7 days (clamping Billing Cycle Day 29-31 to the month's last day), with 1-tap WhatsApp fee reminder links for admin/operator."
+      ]
+    },
+    {
+      "id": "REQ-014",
+      "module": "Module 4: Dashboard & Reports",
+      "title": "Export Monthly Collection & Attendance Reports (Role-Scoped)",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Export both monthly financial fee ledgers and monthly attendance reports (Excel/CSV/PDF)." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "May export monthly attendance reports ONLY; financial fee ledger exports are denied (HTTP 403)." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only export of both monthly financial fee ledgers and monthly attendance reports." }
+      },
+      "description": "Provide downloadable monthly reports filtered by Fee Month & Year and optional Batch: Monthly Fee Collection Ledger (Excel .xlsx / CSV / PDF) restricted to admin and viewer, and Monthly Attendance Report (Excel .xlsx / CSV / PDF) accessible to admin, operator, and viewer.",
+      "acceptance_criteria": [
+        "Users can filter exports by Fee Month & Year (YYYY-MM) and optionally by Batch.",
+        "Monthly Fee Ledger export (admin and viewer only) includes Receipt No, Student ID, Student Name, Batch, Fee Month, Amount Due, Amount Paid, Balance, Payment Mode, Transaction Ref No, Payment Date, Status, and Void Reason (if Voided).",
+        "Operator role requesting Monthly Fee Ledger export receives HTTP 403 Forbidden.",
+        "Monthly Attendance Report export (admin, operator, and viewer) includes Student ID, Student Name, Batch, Total Sessions, Present Count, Late Count, Absent Count, and Attendance %.",
+        "Exported Excel/CSV cells neutralize formula injection characters (=, +, -, @) for security."
+      ]
+    },
+    {
+      "id": "REQ-015",
+      "module": "Audit Trail & Governance",
+      "title": "Mandatory Audit Trail Logging & Admin Audit Log Viewer",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "View system audit logs." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied to audit log viewer (HTTP 403); actions are still audited automatically." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied to system audit log viewer (HTTP 403)." }
+      },
+      "description": "Automatically record created_by, updated_by, created_at, and updated_at timestamps across all core records, and log every create, update, and void action in an immutable audit log viewable only by admin.",
+      "acceptance_criteria": [
+        "All core tables (users, institute_settings, batches, students, attendance, fee_receipts) enforce created_at and updated_at audit columns and created_by/updated_by user references at the PostgreSQL schema level.",
+        "Every create, update, and void mutation writes an immutable audit trail entry capturing actor user_id, role, entity_type, entity_id, action, timestamp, and relevant metadata/reason.",
+        "Admin can filter and inspect audit logs by entity type, actor, action, and date range.",
+        "Operator and viewer receive HTTP 403 Forbidden when requesting audit log endpoints."
+      ]
+    },
+    {
+      "id": "REQ-016",
+      "module": "UI/UX & Cross-Platform Responsiveness",
+      "title": "Responsive Mobile-First & Desktop Adaptive Interface",
+      "allowed_roles": {
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Full responsive UI access." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Full responsive UI access for allowed modules." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only responsive UI access with mutation controls hidden/disabled." }
+      },
+      "description": "Deliver a responsive React + Tailwind CSS web UI adhering to both desktop (>=1280px) and mobile (360px-430px) viewport standards without horizontal page overflow.",
+      "acceptance_criteria": [
+        "Desktop (>=1280px) renders sidebar navigation, multi-column data tables, and keyboard shortcuts for rapid attendance marking and navigation.",
+        "Mobile (360px-430px) renders collapsible or bottom navigation, touch-friendly controls (>=44px tap targets), card-based student/attendance/ledger lists, and 1-tap WhatsApp action buttons.",
+        "Zero horizontal page overflow occurs across all screens at both 360px and 1280px viewports.",
+        "UI conditionally hides or disables write/void/batch-edit/financial-export actions not permitted for the logged-in user's role while backend enforces RBAC independently."
+      ]
+    }
+  ],
+  "edge_cases": [
+    {
+      "id": "EDGE-001",
+      "category": "Duplicate Entries",
+      "title": "Duplicate Student Registration with Phone/Whitespace Variations",
+      "scenario": "A staff member attempts to create a student with the same Full Name and Parent WhatsApp Number as an existing student, using different casing, extra spaces, or prefix variations (e.g., '9876543210' vs '+91 98765-43210' or '09876543210').",
+      "expected_behavior": "Backend normalizes Full Name (trimmed, collapsed whitespace, case-insensitive) and Parent WhatsApp Number to canonical 10-digit Indian digits before checking uniqueness and enforcing a database unique constraint. Duplicate submission is rejected with HTTP 409 Conflict."
+    },
+    {
+      "id": "EDGE-002",
+      "category": "Duplicate Entries",
+      "title": "Duplicate Daily Attendance Submission",
+      "scenario": "An operator submits attendance for a batch twice on the same date, or retries a timed-out request for the same (student_id, attendance_date).",
+      "expected_behavior": "PostgreSQL unique constraint on (student_id, attendance_date) prevents duplicate rows. Bulk attendance endpoint updates existing records cleanly within the allowed date window without creating duplicate rows."
+    },
+    {
+      "id": "EDGE-003",
+      "category": "Duplicate Entries",
+      "title": "Duplicate Full Fee Payment for Same Student and Month",
+      "scenario": "An operator attempts to record a fee payment for a student and Fee Month & Year (e.g., 2026-12) whose valid non-voided payments already equal amount_due (remaining balance = 0).",
+      "expected_behavior": "Backend verifies remaining balance within the transaction and rejects the request with HTTP 409 Conflict stating the fee for that month is already fully paid."
+    },
+    {
+      "id": "EDGE-004",
+      "category": "Concurrent Updates",
+      "title": "Concurrent Partial Fee Payments Exceeding Amount Due",
+      "scenario": "Two coordinators simultaneously submit partial payments of INR 1,500 each for a student whose Monthly Fee Amount is INR 2,000 for 2026-12.",
+      "expected_behavior": "Database transaction acquires a row-level lock (SELECT FOR UPDATE on the student record) so the first request commits INR 1,500 (remaining balance INR 500) and the second request fails validation with HTTP 400/409 because INR 1,500 exceeds the remaining balance of INR 500."
+    },
+    {
+      "id": "EDGE-005",
+      "category": "Concurrent Updates",
+      "title": "Concurrent Bulk Attendance Marking by Two Tutors",
+      "scenario": "Two tutors open the same batch attendance sheet at 09:00 AM and submit conflicting statuses for the same student simultaneously.",
+      "expected_behavior": "Atomic transaction with unique constraint on (student_id, attendance_date) prevents duplicate rows; deterministic upsert updates the single record while logging updated_by and updated_at in the audit trail."
+    },
+    {
+      "id": "EDGE-006",
+      "category": "Concurrent Updates",
+      "title": "Concurrent Void vs. Receipt PDF Download or Subsequent Payment",
+      "scenario": "Admin voids a fee receipt while an operator is attempting to download the PDF or record a follow-up payment for the same month.",
+      "expected_behavior": "Void operation commits atomically setting status = 'Voided' and restoring pending balance; subsequent PDF downloads render the VOID watermark and subsequent payment checks calculate against the restored post-void balance."
+    },
+    {
+      "id": "EDGE-007",
+      "category": "Unauthorized Role Requests",
+      "title": "Operator Attempting to Edit, Delete, or Void Confirmed Paid or Partial Receipts",
+      "scenario": "An operator sends a PUT, PATCH, DELETE, or POST /void request against any confirmed fee receipt (Status = Paid or Status = Partial).",
+      "expected_behavior": "Backend RBAC dependency rejects the request immediately with HTTP 403 Forbidden without altering the receipt."
+    },
+    {
+      "id": "EDGE-008",
+      "category": "Unauthorized Role Requests",
+      "title": "Viewer Attempting Any Write or Alert Action",
+      "scenario": "A viewer sends a POST/PUT/PATCH/DELETE request to create/deactivate a student, mark attendance, set alert_sent = true, or record a fee payment.",
+      "expected_behavior": "Backend enforces role check and returns HTTP 403 Forbidden for all mutating endpoints."
+    },
+    {
+      "id": "EDGE-009",
+      "category": "Unauthorized Role Requests",
+      "title": "Operator Attempting Admin/Viewer-Only Endpoints (Batches, Staff, Audit Logs, Financial Exports, Older Attendance)",
+      "scenario": "An operator sends requests to create/edit batches, manage staff users, update institute_settings, view audit logs, export the monthly financial fee ledger, or mark/edit attendance older than yesterday.",
+      "expected_behavior": "Backend rejects each unauthorized action with HTTP 403 Forbidden (while still permitting operator to export monthly attendance reports and mark/edit today/yesterday attendance)."
+    },
+    {
+      "id": "EDGE-010",
+      "category": "Unauthorized Role Requests",
+      "title": "Tampered, Expired, or Deactivated User JWT",
+      "scenario": "A client sends an expired JWT, a JWT with a manually modified role claim, or a valid JWT belonging to a user deactivated by Admin.",
+      "expected_behavior": "Signature verification and DB user active-status check reject the request with HTTP 401 Unauthorized."
+    },
+    {
+      "id": "EDGE-011",
+      "category": "Boundary Values",
+      "title": "Zero, Negative, or Over-Balance Fee Amount Paid",
+      "scenario": "User submits Amount Paid = 0, Amount Paid = -500, or Amount Paid = 2500.01 when remaining balance is 2500.00.",
+      "expected_behavior": "Pydantic and database CHECK constraints reject Amount Paid <= 0 or > remaining balance with HTTP 422 Unprocessable Entity / HTTP 400 Bad Request."
+    },
+    {
+      "id": "EDGE-012",
+      "category": "Boundary Values",
+      "title": "Billing Cycle Day 29-31 Clamping & Multi-Month Overdue Boundary",
+      "scenario": "A student enrolled in 2026-01 has Billing Cycle Day = 31, owes fees for both 2026-02 (non-leap year, 28 days) and 2026-03, and overdue check runs on March 7 vs. March 8.",
+      "expected_behavior": "2026-02 due date clamps to 2026-02-28; on 2026-03-07 (7 days past Feb 28) 2026-02 is NOT overdue, and on 2026-03-08 (>7 days past Feb 28) 2026-02 IS flagged in the Overdue Students List alongside any overdue current-month balances."
+    },
+    {
+      "id": "EDGE-013",
+      "category": "Boundary Values",
+      "title": "Invalid Fee Month & Year, Future Attendance Date, or Inactive Student",
+      "scenario": "User submits Fee Month & Year = '2026-13' or '12-2026', attempts to mark attendance for tomorrow, or attempts to mark attendance for an Inactive student.",
+      "expected_behavior": "Validation rejects malformed YYYY-MM strings, future attendance dates, and Inactive student attendance submissions with HTTP 422/400."
+    },
+    {
+      "id": "EDGE-014",
+      "category": "Boundary Values",
+      "title": "Empty Mandatory Void Reason or Whitespace-Only Strings",
+      "scenario": "Admin attempts to void a Paid or Partial receipt with void_reason = '' or '   '.",
+      "expected_behavior": "Trimmed string validation rejects empty/whitespace-only void reasons with HTTP 422 Unprocessable Entity."
+    },
+    {
+      "id": "EDGE-015",
+      "category": "Boundary Values",
+      "title": "Invalid Indian WhatsApp Number & Special Characters in Deep Link",
+      "scenario": "User enters a 9-digit or 11-digit invalid phone number, or student name/month text contains '&', '?', '%', or spaces when generating https://wa.me/91<number>?text=<encoded_message>.",
+      "expected_behavior": "Student registration validates normalized 10-digit Indian phone numbers (rejecting invalid lengths with HTTP 422), and link generation prepends '91' and strictly URL-encodes the message text."
+    },
+    {
+      "id": "EDGE-016",
+      "category": "Boundary Values",
+      "title": "Zero Marked Today Dashboard Division-by-Zero, Empty Batch & Mobile Overflow",
+      "scenario": "No attendance has been marked yet today (Total Marked Today = 0), a batch has 0 active students, or a 100-student batch/ledger is viewed at 360px mobile width.",
+      "expected_behavior": "Today's Attendance % safely returns 0% (no division-by-zero error) while listing all active batches in the unmarked-batches indicator; empty batch shows an empty state with disabled submit; 100-student lists render cleanly at 360px without horizontal overflow."
+    }
+  ],
+  "open_questions_for_human": []
+}

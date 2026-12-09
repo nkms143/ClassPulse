@@ -1,0 +1,51 @@
+"""Batch / Class master routes (API-008..API-010, REQ-003)."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.dependencies import require_roles
+from app.models.user import User
+from app.schemas.batch import (
+    BatchCreateRequest,
+    BatchCreateResponse,
+    BatchListResponse,
+    BatchUpdateRequest,
+    BatchUpdateResponse,
+)
+from app.services.batch_service import create_batch, list_batches, update_batch
+
+router = APIRouter(prefix="/batches", tags=["Batches"])
+
+
+@router.get("", response_model=BatchListResponse, status_code=status.HTTP_200_OK)
+async def get_batches(
+    is_active: bool | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+) -> BatchListResponse:
+    """List tuition batches with active student counts (REQ-003, REQ-004, REQ-006, API-008)."""
+    return await list_batches(db, is_active=is_active)
+
+
+@router.post("", response_model=BatchCreateResponse, status_code=status.HTTP_201_CREATED)
+async def post_batch(
+    payload: BatchCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+) -> BatchCreateResponse:
+    """Create a new tuition batch (admin-only) (REQ-003, REQ-015, API-009)."""
+    return await create_batch(db, payload, current_user)
+
+
+@router.patch("/{batch_id}", response_model=BatchUpdateResponse, status_code=status.HTTP_200_OK)
+async def patch_batch(
+    batch_id: UUID,
+    payload: BatchUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+) -> BatchUpdateResponse:
+    """Update or archive a tuition batch (admin-only) (REQ-003, REQ-015, API-010)."""
+    return await update_batch(db, batch_id, payload, current_user)

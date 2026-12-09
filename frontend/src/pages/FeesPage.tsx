@@ -1,0 +1,874 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  Ban,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  IndianRupee,
+  MessageCircle,
+  Receipt,
+  Search,
+} from 'lucide-react';
+import { ApiError } from '../api/client';
+import { batchesApi, feesApi } from '../api/endpoints';
+import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
+import { useToast } from '../components/Toast';
+import {
+  EmptyState,
+  ErrorBanner,
+  LoadingSkeleton,
+  PaginationBar,
+  StatusBadge,
+} from '../components/ViewStates';
+import { VoidReceiptModal, type VoidTarget } from '../components/VoidReceiptModal';
+import { useAuth } from '../context/AuthContext';
+import type {
+  BatchItem,
+  FeeLedgerItem,
+  FeeReceiptItem,
+  LedgerStatus,
+  PaymentMode,
+  ReceiptStatus,
+} from '../types/api';
+import {
+  currentMonthIST,
+  formatDateDisplay,
+  formatINR,
+  formatWhatsAppDisplay,
+} from '../utils/format';
+
+export function FeesPage() {
+  const { hasRole } = useAuth();
+  const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const canRecordPayment = hasRole('admin', 'operator');
+  const canSendReminder = hasRole('admin', 'operator');
+  const isAdmin = hasRole('admin');
+
+  const initialTab = searchParams.get('tab') === 'receipts' ? 'receipts' : 'ledger';
+  const [activeTab, setActiveTab] = useState<'ledger' | 'receipts'>(initialTab);
+
+  const [batches, setBatches] = useState<BatchItem[]>([]);
+
+  // Ledger state
+  const [ledgerMonth, setLedgerMonth] = useState(currentMonthIST());
+  const [ledgerBatchId, setLedgerBatchId] = useState('');
+  const [ledgerStatus, setLedgerStatus] = useState<'' | LedgerStatus>('');
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [debouncedLedgerSearch, setDebouncedLedgerSearch] = useState('');
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerItems, setLedgerItems] = useState<FeeLedgerItem[]>([]);
+  const [ledgerTotal, setLedgerTotal] = useState(0);
+  const [ledgerLoading, setLedgerLoading] = useState(true);
+  const [ledgerError, setLedgerError] = useState<unknown>(null);
+  const [expandedStudents, setExpandedStudents] = useState<Record<string, boolean>>({});
+
+  // Receipts state
+  const [rcptMonth, setRcptMonth] = useState('');
+  const [rcptBatchId, setRcptBatchId] = useState('');
+  const [rcptStatus, setRcptStatus] = useState<'' | ReceiptStatus>('');
+  const [rcptMode, setRcptMode] = useState<'' | PaymentMode>('');
+  const [rcptSearch, setRcptSearch] = useState('');
+  const [debouncedRcptSearch, setDebouncedRcptSearch] = useState('');
+  const [rcptPage, setRcptPage] = useState(1);
+  const [receipts, setReceipts] = useState<FeeReceiptItem[]>([]);
+  const [receiptsTotal, setReceiptsTotal] = useState(0);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [receiptsError, setReceiptsError] = useState<unknown>(null);
+
+  // Modals & action loading
+  const [paymentTarget, setPaymentTarget] = useState<PaymentTarget | null>(null);
+  const [voidTarget, setVoidTarget] = useState<VoidTarget | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [remindingStudentId, setRemindingStudentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedLedgerSearch(ledgerSearch.trim());
+      setLedgerPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [ledgerSearch]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedRcptSearch(rcptSearch.trim());
+      setRcptPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [rcptSearch]);
+
+  useEffect(() => {
+    batchesApi
+      .list()
+      .then((res) => setBatches(res.items))
+      .catch(() => {});
+  }, []);
+
+  const loadLedger = useCallback(async () => {
+    if (!ledgerMonth) return;
+    setLedgerLoading(true);
+    setLedgerError(null);
+    try {
+      const res = await feesApi.getLedger({
+        fee_month: ledgerMonth,
+        batch_id: ledgerBatchId || undefined,
+        status: ledgerStatus || undefined,
+        search: debouncedLedgerSearch || undefined,
+        page: ledgerPage,
+        page_size: 20,
+      });
+      setLedgerItems(res.items);
+      setLedgerTotal(res.total);
+    } catch (err) {
+      setLedgerError(err);
+    } finally {
+      setLedgerLoading(false);
+    }
+  }, [ledgerMonth, ledgerBatchId, ledgerStatus, debouncedLedgerSearch, ledgerPage]);
+
+  const loadReceipts = useCallback(async () => {
+    setReceiptsLoading(true);
+    setReceiptsError(null);
+    try {
+      const res = await feesApi.listReceipts({
+        fee_month: rcptMonth || undefined,
+        batch_id: rcptBatchId || undefined,
+        status: rcptStatus || undefined,
+        payment_mode: rcptMode || undefined,
+        search: debouncedRcptSearch || undefined,
+        page: rcptPage,
+        page_size: 20,
+      });
+      setReceipts(res.items);
+      setReceiptsTotal(res.total);
+    } catch (err) {
+      setReceiptsError(err);
+    } finally {
+      setReceiptsLoading(false);
+    }
+  }, [rcptMonth, rcptBatchId, rcptStatus, rcptMode, debouncedRcptSearch, rcptPage]);
+
+  useEffect(() => {
+    if (activeTab === 'ledger') {
+      void loadLedger();
+    } else {
+      void loadReceipts();
+    }
+  }, [activeTab, loadLedger, loadReceipts]);
+
+  const switchTab = (tab: 'ledger' | 'receipts') => {
+    setActiveTab(tab);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleDownloadPdf = async (receiptId: string, receiptNo: string) => {
+    setDownloadingId(receiptId);
+    try {
+      await feesApi.downloadReceiptPdf(receiptId, receiptNo);
+      showToast(`Downloaded ${receiptNo}.pdf`, 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to download PDF.', 'error');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleWhatsAppReminder = async (studentId: string, feeMonth: string) => {
+    setRemindingStudentId(studentId);
+    try {
+      const res = await feesApi.getReminderLink({ student_id: studentId, fee_month: feeMonth });
+      window.open(res.whatsapp_url, '_blank', 'noopener,noreferrer');
+      showToast(`Opened WhatsApp reminder for ${res.student_name}.`, 'success');
+    } catch (err) {
+      showToast(
+        err instanceof ApiError ? err.message : 'Unable to generate fee reminder link.',
+        'error',
+      );
+    } finally {
+      setRemindingStudentId(null);
+    }
+  };
+
+  const toggleExpanded = (studentId: string) => {
+    setExpandedStudents((prev) => ({ ...prev, [studentId]: !prev[studentId] }));
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Tabs */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Fee Ledger &amp; Receipts</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Track monthly dues, partial installments, PDF receipts, and WhatsApp fee reminders
+          </p>
+        </div>
+
+        <div className="flex rounded-xl bg-slate-200/70 p-1 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => switchTab('ledger')}
+            className={`rounded-lg px-4 min-h-[44px] text-sm font-semibold transition-colors ${
+              activeTab === 'ledger'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Monthly Ledger
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('receipts')}
+            className={`rounded-lg px-4 min-h-[44px] text-sm font-semibold transition-colors ${
+              activeTab === 'receipts'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Receipts History
+          </button>
+        </div>
+      </div>
+
+      {activeTab === 'ledger' ? (
+        <div className="space-y-4">
+          {/* Ledger Filters */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label htmlFor="ledger-month" className="block text-xs font-medium text-slate-600 mb-1">
+                Fee Month
+              </label>
+              <input
+                id="ledger-month"
+                type="month"
+                value={ledgerMonth}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setLedgerMonth(e.target.value);
+                    setLedgerPage(1);
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="ledger-batch" className="block text-xs font-medium text-slate-600 mb-1">
+                Batch
+              </label>
+              <select
+                id="ledger-batch"
+                value={ledgerBatchId}
+                onChange={(e) => {
+                  setLedgerBatchId(e.target.value);
+                  setLedgerPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+              >
+                <option value="">All Batches</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.batch_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="ledger-status" className="block text-xs font-medium text-slate-600 mb-1">
+                Ledger Status
+              </label>
+              <select
+                id="ledger-status"
+                value={ledgerStatus}
+                onChange={(e) => {
+                  setLedgerStatus(e.target.value as '' | LedgerStatus);
+                  setLedgerPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+              >
+                <option value="">All Statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="Partial">Partial</option>
+                <option value="Paid">Paid</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="ledger-search" className="block text-xs font-medium text-slate-600 mb-1">
+                Search Student
+              </label>
+              <div className="relative">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="ledger-search"
+                  type="text"
+                  value={ledgerSearch}
+                  onChange={(e) => setLedgerSearch(e.target.value)}
+                  placeholder="Name, ID, or Phone..."
+                  className="w-full rounded-xl border border-slate-300 pl-9 pr-3 min-h-[44px] text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {ledgerLoading && <LoadingSkeleton rows={6} cards={0} />}
+          {!ledgerLoading && ledgerError != null && (
+            <ErrorBanner
+              error={ledgerError}
+              title="Unable to load monthly fee ledger"
+              onRetry={loadLedger}
+            />
+          )}
+
+          {!ledgerLoading && !ledgerError && (
+            <>
+              {ledgerItems.length === 0 ? (
+                <EmptyState
+                  icon={IndianRupee}
+                  title="No fee ledger entries found"
+                  description="Try selecting a different fee month or clearing your batch/status filters."
+                  actionLabel="Clear Filters"
+                  onAction={() => {
+                    setLedgerBatchId('');
+                    setLedgerStatus('');
+                    setLedgerSearch('');
+                    setDebouncedLedgerSearch('');
+                    setLedgerPage(1);
+                  }}
+                />
+              ) : (
+                <div className="space-y-3">
+                  {ledgerItems.map((row) => {
+                    const isExpanded = Boolean(expandedStudents[row.student_id]);
+                    return (
+                      <div
+                        key={row.student_id}
+                        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-semibold text-slate-900">{row.full_name}</p>
+                              <span className="text-xs font-mono text-slate-500">
+                                {row.student_code}
+                              </span>
+                              <StatusBadge value={row.ledger_status} />
+                              {row.is_overdue && <StatusBadge value="Overdue" />}
+                            </div>
+                            <p className="text-xs text-slate-500">
+                              {row.batch_name} • Due: {formatDateDisplay(row.due_date)} • Parent:{' '}
+                              {row.parent_name} ({formatWhatsAppDisplay(row.parent_whatsapp)})
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-3 bg-slate-50 rounded-xl px-3.5 py-2 text-center lg:min-w-[320px]">
+                            <div>
+                              <p className="text-[10px] uppercase text-slate-500 font-semibold">
+                                Due
+                              </p>
+                              <p className="text-sm font-semibold text-slate-900">
+                                {formatINR(row.amount_due)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] uppercase text-slate-500 font-semibold">
+                                Paid
+                              </p>
+                              <p className="text-sm font-semibold text-emerald-700">
+                                {formatINR(row.total_paid)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[10px] uppercase text-slate-500 font-semibold">
+                                Balance
+                              </p>
+                              <p
+                                className={`text-sm font-bold ${
+                                  row.balance_remaining > 0 ? 'text-rose-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {formatINR(row.balance_remaining)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canRecordPayment && row.balance_remaining > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPaymentTarget({
+                                    student_id: row.student_id,
+                                    student_code: row.student_code,
+                                    full_name: row.full_name,
+                                    batch_name: row.batch_name,
+                                    fee_month: row.fee_month,
+                                    amount_due: row.amount_due,
+                                    balance_remaining: row.balance_remaining,
+                                  })
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-brand-700"
+                              >
+                                <IndianRupee className="h-4 w-4" />
+                                Record Payment
+                              </button>
+                            )}
+
+                            {canSendReminder && row.balance_remaining > 0 && (
+                              <button
+                                type="button"
+                                disabled={remindingStudentId === row.student_id}
+                                onClick={() =>
+                                  void handleWhatsAppReminder(row.student_id, row.fee_month)
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                                Remind
+                              </button>
+                            )}
+
+                            {row.receipts.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => toggleExpanded(row.student_id)}
+                                className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <Receipt className="h-4 w-4" />
+                                Receipts ({row.receipts.length})
+                                {isExpanded ? (
+                                  <ChevronUp className="h-4 w-4" />
+                                ) : (
+                                  <ChevronDown className="h-4 w-4" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && row.receipts.length > 0 && (
+                          <div className="border-t border-slate-200 pt-3 space-y-2">
+                            {row.receipts.map((rcpt) => (
+                              <div
+                                key={rcpt.id}
+                                className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                              >
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-xs font-semibold text-slate-900">
+                                      {rcpt.receipt_no}
+                                    </span>
+                                    <StatusBadge value={rcpt.status} />
+                                    <span className="text-sm font-bold text-slate-900">
+                                      {formatINR(rcpt.amount_paid)}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-slate-600">
+                                    {rcpt.payment_mode}
+                                    {rcpt.transaction_ref_no
+                                      ? ` (Ref: ${rcpt.transaction_ref_no})`
+                                      : ''}{' '}
+                                    • {formatDateDisplay(rcpt.payment_date)}
+                                  </p>
+                                  {rcpt.void_reason && (
+                                    <p className="text-xs text-rose-700">
+                                      Void reason: {rcpt.void_reason}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={downloadingId === rcpt.id}
+                                    onClick={() => void handleDownloadPdf(rcpt.id, rcpt.receipt_no)}
+                                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    PDF
+                                  </button>
+                                  {isAdmin && rcpt.status !== 'Voided' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setVoidTarget({
+                                          id: rcpt.id,
+                                          receipt_no: rcpt.receipt_no,
+                                          student_name: row.full_name,
+                                          fee_month: row.fee_month,
+                                          amount_paid: rcpt.amount_paid,
+                                        })
+                                      }
+                                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-3 min-h-[40px] text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                                    >
+                                      <Ban className="h-3.5 w-3.5" />
+                                      Void
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div className="rounded-2xl border border-slate-200 bg-white px-4 pb-4 shadow-sm">
+                    <PaginationBar
+                      page={ledgerPage}
+                      pageSize={20}
+                      total={ledgerTotal}
+                      onPageChange={setLedgerPage}
+                    />
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Receipts Filters */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label htmlFor="rcpt-month" className="block text-xs font-medium text-slate-600 mb-1">
+                Fee Month (optional)
+              </label>
+              <input
+                id="rcpt-month"
+                type="month"
+                value={rcptMonth}
+                onChange={(e) => {
+                  setRcptMonth(e.target.value);
+                  setRcptPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="rcpt-batch" className="block text-xs font-medium text-slate-600 mb-1">
+                Batch
+              </label>
+              <select
+                id="rcpt-batch"
+                value={rcptBatchId}
+                onChange={(e) => {
+                  setRcptBatchId(e.target.value);
+                  setRcptPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+              >
+                <option value="">All Batches</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.batch_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="rcpt-status" className="block text-xs font-medium text-slate-600 mb-1">
+                Receipt Status
+              </label>
+              <select
+                id="rcpt-status"
+                value={rcptStatus}
+                onChange={(e) => {
+                  setRcptStatus(e.target.value as '' | ReceiptStatus);
+                  setRcptPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+              >
+                <option value="">All Statuses</option>
+                <option value="Paid">Paid</option>
+                <option value="Partial">Partial</option>
+                <option value="Voided">Voided</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="rcpt-mode" className="block text-xs font-medium text-slate-600 mb-1">
+                Payment Mode
+              </label>
+              <select
+                id="rcpt-mode"
+                value={rcptMode}
+                onChange={(e) => {
+                  setRcptMode(e.target.value as '' | PaymentMode);
+                  setRcptPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+              >
+                <option value="">All Modes</option>
+                <option value="UPI">UPI</option>
+                <option value="Cash">Cash</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="rcpt-search" className="block text-xs font-medium text-slate-600 mb-1">
+                Search Receipt / Student
+              </label>
+              <div className="relative">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="rcpt-search"
+                  type="text"
+                  value={rcptSearch}
+                  onChange={(e) => setRcptSearch(e.target.value)}
+                  placeholder="Receipt No, Name, Ref..."
+                  className="w-full rounded-xl border border-slate-300 pl-9 pr-3 min-h-[44px] text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {receiptsLoading && <LoadingSkeleton rows={6} cards={0} />}
+          {!receiptsLoading && receiptsError != null && (
+            <ErrorBanner
+              error={receiptsError}
+              title="Unable to load fee receipts"
+              onRetry={loadReceipts}
+            />
+          )}
+
+          {!receiptsLoading && !receiptsError && (
+            <>
+              {receipts.length === 0 ? (
+                <EmptyState
+                  icon={Receipt}
+                  title="No fee receipts found"
+                  description="No receipts matched your filter criteria."
+                  actionLabel="Reset Filters"
+                  onAction={() => {
+                    setRcptMonth('');
+                    setRcptBatchId('');
+                    setRcptStatus('');
+                    setRcptMode('');
+                    setRcptSearch('');
+                    setDebouncedRcptSearch('');
+                    setRcptPage(1);
+                  }}
+                />
+              ) : (
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  {/* Desktop Table */}
+                  <div className="hidden lg:block overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <tr>
+                          <th className="py-2.5 pr-3">Receipt No</th>
+                          <th className="py-2.5 px-3">Student</th>
+                          <th className="py-2.5 px-3">Month</th>
+                          <th className="py-2.5 px-3 text-right">Amount Paid</th>
+                          <th className="py-2.5 px-3">Mode / Date</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 pl-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {receipts.map((r) => (
+                          <tr key={r.id} className="hover:bg-slate-50/70">
+                            <td className="py-3 pr-3 font-mono text-xs font-semibold text-slate-900">
+                              {r.receipt_no}
+                            </td>
+                            <td className="py-3 px-3">
+                              <p className="font-medium text-slate-900">{r.student_name}</p>
+                              <p className="text-xs text-slate-500">
+                                {r.student_code} • {r.batch_name}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 font-medium text-slate-800">{r.fee_month}</td>
+                            <td className="py-3 px-3 text-right">
+                              <p className="font-bold text-slate-900">{formatINR(r.amount_paid)}</p>
+                              <p className="text-xs text-slate-500">
+                                of {formatINR(r.amount_due)}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3">
+                              <p className="text-slate-800">{r.payment_mode}</p>
+                              <p className="text-xs text-slate-500">
+                                {formatDateDisplay(r.payment_date)}
+                                {r.transaction_ref_no ? ` • ${r.transaction_ref_no}` : ''}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3">
+                              <StatusBadge value={r.status} />
+                              {r.void_reason && (
+                                <p className="text-xs text-rose-700 mt-1 max-w-xs break-words">
+                                  {r.void_reason}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-3 pl-3 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={downloadingId === r.id}
+                                  onClick={() => void handleDownloadPdf(r.id, r.receipt_no)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 min-h-[38px] text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  PDF
+                                </button>
+                                {isAdmin && r.status !== 'Voided' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVoidTarget({
+                                        id: r.id,
+                                        receipt_no: r.receipt_no,
+                                        student_name: r.student_name,
+                                        fee_month: r.fee_month,
+                                        amount_paid: r.amount_paid,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-3 min-h-[38px] text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                                  >
+                                    <Ban className="h-3.5 w-3.5" />
+                                    Void
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Cards */}
+                  <div className="lg:hidden space-y-3">
+                    {receipts.map((r) => (
+                      <div
+                        key={r.id}
+                        className="rounded-xl border border-slate-200 p-4 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-bold text-slate-900">
+                              {r.receipt_no}
+                            </p>
+                            <p className="font-semibold text-slate-900 truncate mt-0.5">
+                              {r.student_name}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {r.student_code} • {r.batch_name}
+                            </p>
+                          </div>
+                          <StatusBadge value={r.status} />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
+                          <div>
+                            <span className="text-slate-400">Paid: </span>
+                            <span className="font-bold text-slate-900">
+                              {formatINR(r.amount_paid)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Month: </span>
+                            <span className="font-medium text-slate-800">{r.fee_month}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Mode: </span>
+                            <span>{r.payment_mode}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400">Date: </span>
+                            <span>{formatDateDisplay(r.payment_date)}</span>
+                          </div>
+                        </div>
+
+                        {r.void_reason && (
+                          <p className="text-xs text-rose-700 bg-rose-50 rounded-lg px-2.5 py-1.5">
+                            Void Reason: {r.void_reason}
+                          </p>
+                        )}
+
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={downloadingId === r.id}
+                            onClick={() => void handleDownloadPdf(r.id, r.receipt_no)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-xs font-semibold text-slate-700"
+                          >
+                            <Download className="h-4 w-4" />
+                            Download PDF
+                          </button>
+                          {isAdmin && r.status !== 'Voided' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVoidTarget({
+                                  id: r.id,
+                                  receipt_no: r.receipt_no,
+                                  student_name: r.student_name,
+                                  fee_month: r.fee_month,
+                                  amount_paid: r.amount_paid,
+                                })
+                              }
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 min-h-[44px] text-xs font-semibold text-rose-700"
+                            >
+                              <Ban className="h-4 w-4" />
+                              Void Receipt
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <PaginationBar
+                    page={rcptPage}
+                    pageSize={20}
+                    total={receiptsTotal}
+                    onPageChange={setRcptPage}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      <RecordPaymentModal
+        target={paymentTarget}
+        onClose={() => setPaymentTarget(null)}
+        onSuccess={(receipt) => {
+          setPaymentTarget(null);
+          showToast(`Receipt ${receipt.receipt_no} created (${receipt.status}).`, 'success');
+          if (activeTab === 'ledger') {
+            void loadLedger();
+          } else {
+            void loadReceipts();
+          }
+        }}
+      />
+
+      <VoidReceiptModal
+        target={voidTarget}
+        onClose={() => setVoidTarget(null)}
+        onSuccess={(res) => {
+          setVoidTarget(null);
+          showToast(`Receipt ${res.receipt_no} has been voided.`, 'success');
+          if (activeTab === 'ledger') {
+            void loadLedger();
+          } else {
+            void loadReceipts();
+          }
+        }}
+      />
+    </div>
+  );
+}

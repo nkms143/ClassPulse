@@ -1,0 +1,227 @@
+import { apiRequest, downloadBlob } from './client';
+import type {
+  AbsentAlertResponse,
+  AttendanceLogItem,
+  AttendanceSheetResponse,
+  AttendanceStatus,
+  AuditAction,
+  AuditEntityType,
+  AuditLogItem,
+  AuthUser,
+  BatchItem,
+  BatchListResponse,
+  BulkAttendanceRequest,
+  BulkAttendanceResponse,
+  CreateBatchRequest,
+  CreateFeeReceiptRequest,
+  CreateFeeReceiptResponse,
+  CreateStudentRequest,
+  CreateUserRequest,
+  DashboardSummaryResponse,
+  ExportFormat,
+  FeeLedgerResponse,
+  FeeReceiptItem,
+  FeeReminderLinkResponse,
+  HealthResponse,
+  InstituteSettings,
+  LedgerStatus,
+  LoginRequest,
+  LoginResponse,
+  PaginatedResponse,
+  PaymentMode,
+  ReceiptStatus,
+  StaffUserItem,
+  StudentDetail,
+  StudentItem,
+  StudentStatus,
+  UpdateBatchRequest,
+  UpdateInstituteSettingsRequest,
+  UpdateStudentRequest,
+  UpdateUserRequest,
+  UserMutationResponse,
+  UserRole,
+  VoidReceiptRequest,
+  VoidReceiptResponse,
+} from '../types/api';
+
+// API-001 & API-002: Auth
+export const authApi = {
+  login: (payload: LoginRequest) =>
+    apiRequest<LoginResponse>('/api/v1/auth/login', {
+      method: 'POST',
+      body: payload,
+      skipAuthRedirect: true,
+    }),
+  me: () => apiRequest<AuthUser>('/api/v1/auth/me'),
+};
+
+// API-003, API-004, API-005: Users
+export const usersApi = {
+  list: (params?: {
+    role?: UserRole;
+    is_active?: boolean;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<PaginatedResponse<StaffUserItem>>('/api/v1/users', { query: params }),
+  create: (payload: CreateUserRequest) =>
+    apiRequest<UserMutationResponse>('/api/v1/users', {
+      method: 'POST',
+      body: payload,
+    }),
+  update: (userId: string, payload: UpdateUserRequest) =>
+    apiRequest<UserMutationResponse>(`/api/v1/users/${userId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+};
+
+// API-006, API-007: Institute Settings
+export const settingsApi = {
+  getInstitute: () => apiRequest<InstituteSettings>('/api/v1/settings/institute'),
+  updateInstitute: (payload: UpdateInstituteSettingsRequest) =>
+    apiRequest<InstituteSettings>('/api/v1/settings/institute', {
+      method: 'PUT',
+      body: payload,
+    }),
+};
+
+// API-008, API-009, API-010: Batches
+export const batchesApi = {
+  list: (params?: { is_active?: boolean }) =>
+    apiRequest<BatchListResponse>('/api/v1/batches', { query: params }),
+  create: (payload: CreateBatchRequest) =>
+    apiRequest<BatchItem>('/api/v1/batches', {
+      method: 'POST',
+      body: payload,
+    }),
+  update: (batchId: string, payload: UpdateBatchRequest) =>
+    apiRequest<BatchItem>(`/api/v1/batches/${batchId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+};
+
+// API-011..014: Students
+export const studentsApi = {
+  list: (params?: {
+    batch_id?: string;
+    status?: StudentStatus;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<PaginatedResponse<StudentItem>>('/api/v1/students', { query: params }),
+  get: (studentId: string) => apiRequest<StudentDetail>(`/api/v1/students/${studentId}`),
+  create: (payload: CreateStudentRequest) =>
+    apiRequest<StudentDetail>('/api/v1/students', {
+      method: 'POST',
+      body: payload,
+    }),
+  update: (studentId: string, payload: UpdateStudentRequest) =>
+    apiRequest<StudentItem>(`/api/v1/students/${studentId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+};
+
+// API-015..018: Attendance
+export const attendanceApi = {
+  getSheet: (params: { batch_id: string; attendance_date: string }) =>
+    apiRequest<AttendanceSheetResponse>('/api/v1/attendance/sheet', { query: params }),
+  bulkSave: (payload: BulkAttendanceRequest) =>
+    apiRequest<BulkAttendanceResponse>('/api/v1/attendance/bulk', {
+      method: 'PUT',
+      body: payload,
+    }),
+  listLogs: (params?: {
+    date_from?: string;
+    date_to?: string;
+    batch_id?: string;
+    student_id?: string;
+    status?: AttendanceStatus;
+    alert_sent?: boolean;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<PaginatedResponse<AttendanceLogItem>>('/api/v1/attendance', { query: params }),
+  sendAbsentAlert: (attendanceId: string) =>
+    apiRequest<AbsentAlertResponse>(`/api/v1/attendance/${attendanceId}/absent-alert`, {
+      method: 'POST',
+      body: {},
+    }),
+};
+
+// API-019..027: Fees & Receipts
+export const feesApi = {
+  getLedger: (params: {
+    fee_month: string;
+    batch_id?: string;
+    status?: LedgerStatus;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<FeeLedgerResponse>('/api/v1/fees/ledger', { query: params }),
+  listReceipts: (params?: {
+    fee_month?: string;
+    batch_id?: string;
+    student_id?: string;
+    status?: ReceiptStatus;
+    payment_mode?: PaymentMode;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<PaginatedResponse<FeeReceiptItem>>('/api/v1/fees/receipts', { query: params }),
+  createReceipt: (payload: CreateFeeReceiptRequest) =>
+    apiRequest<CreateFeeReceiptResponse>('/api/v1/fees/receipts', {
+      method: 'POST',
+      body: payload,
+    }),
+  voidReceipt: (receiptId: string, payload: VoidReceiptRequest) =>
+    apiRequest<VoidReceiptResponse>(`/api/v1/fees/receipts/${receiptId}/void`, {
+      method: 'POST',
+      body: payload,
+    }),
+  downloadReceiptPdf: (receiptId: string, receiptNo: string) =>
+    downloadBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
+  getReminderLink: (params: { student_id: string; fee_month: string }) =>
+    apiRequest<FeeReminderLinkResponse>('/api/v1/fees/reminder-link', { query: params }),
+};
+
+// API-028: Dashboard
+export const dashboardApi = {
+  getSummary: (params?: { fee_month?: string }) =>
+    apiRequest<DashboardSummaryResponse>('/api/v1/dashboard/summary', { query: params }),
+};
+
+// API-029 & API-030: Reports
+export const reportsApi = {
+  exportFees: (params: { fee_month: string; batch_id?: string; format: ExportFormat }) =>
+    downloadBlob(
+      '/api/v1/reports/fees/export',
+      `fee_ledger_${params.fee_month}.${params.format}`,
+      params,
+    ),
+  exportAttendance: (params: { fee_month: string; batch_id?: string; format: ExportFormat }) =>
+    downloadBlob(
+      '/api/v1/reports/attendance/export',
+      `attendance_report_${params.fee_month}.${params.format}`,
+      params,
+    ),
+};
+
+// API-031: Audit Logs
+export const auditLogsApi = {
+  list: (params?: {
+    entity_type?: AuditEntityType;
+    actor_user_id?: string;
+    action?: AuditAction;
+    date_from?: string;
+    date_to?: string;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<PaginatedResponse<AuditLogItem>>('/api/v1/audit-logs', { query: params }),
+};
+
+// API-032: Health
+export const healthApi = {
+  check: () => apiRequest<HealthResponse>('/api/v1/health', { skipAuthRedirect: true }),
+};
