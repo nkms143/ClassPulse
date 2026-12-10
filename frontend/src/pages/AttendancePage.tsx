@@ -7,13 +7,16 @@ import {
   Clock,
   Info,
   Keyboard,
+  Lock,
   MessageCircle,
   Search,
+  Unlock,
   Users,
   X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { attendanceApi, batchesApi, studentsApi } from '../api/endpoints';
+import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import {
   EmptyState,
@@ -65,6 +68,9 @@ export function AttendancePage() {
   const [sheetError, setSheetError] = useState<unknown>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const [isRegisterLocked, setIsRegisterLocked] = useState(false);
+  const [hasUnlockedManually, setHasUnlockedManually] = useState(false);
+  const [unlockConfirmOpen, setUnlockConfirmOpen] = useState(false);
   const [sheetSearch, setSheetSearch] = useState('');
   const [alertLoadingId, setAlertLoadingId] = useState<string | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -161,8 +167,11 @@ export function AttendancePage() {
 
   const loadSheet = useCallback(async () => {
     setSaveError(null);
+    setHasUnlockedManually(false);
+    setUnlockConfirmOpen(false);
     if (!selectedBatchId || !attendanceDate || isFutureDate || isBeforeBatchStart) {
       setSheet(null);
+      setIsRegisterLocked(false);
       return;
     }
     setSheetLoading(true);
@@ -178,8 +187,12 @@ export function AttendancePage() {
         initialDraft[s.student_id] = s.status;
       }
       setDraftStatuses(initialDraft);
+      const allLoadedSaved =
+        data.students.length > 0 && data.students.every((s) => s.is_saved);
+      setIsRegisterLocked(allLoadedSaved);
     } catch (err) {
       setSheetError(err);
+      setIsRegisterLocked(false);
     } finally {
       setSheetLoading(false);
     }
@@ -247,6 +260,23 @@ export function AttendancePage() {
     [batchActiveStudents, attendanceDate],
   );
 
+  const allEligibleSaved = useMemo(
+    () =>
+      eligibleSheetStudents.length > 0 &&
+      eligibleSheetStudents.every((s) => s.is_saved),
+    [eligibleSheetStudents],
+  );
+
+  useEffect(() => {
+    if (!sheet) {
+      setIsRegisterLocked(false);
+      return;
+    }
+    if (!hasUnlockedManually) {
+      setIsRegisterLocked(allEligibleSaved);
+    }
+  }, [sheet, allEligibleSaved, hasUnlockedManually]);
+
   const canEditSheet = Boolean(
     canMutate &&
       sheet &&
@@ -257,13 +287,15 @@ export function AttendancePage() {
       eligibleSheetStudents.length > 0,
   );
 
+  const isEditingAllowed = Boolean(canEditSheet && !isRegisterLocked);
+
   const setStudentStatus = (studentId: string, status: AttendanceStatus) => {
-    if (!canEditSheet) return;
+    if (!isEditingAllowed) return;
     setDraftStatuses((prev) => ({ ...prev, [studentId]: status }));
   };
 
   const markAllPresent = () => {
-    if (!canEditSheet || !sheet) return;
+    if (!isEditingAllowed || !sheet) return;
     const next: Record<string, AttendanceStatus> = {};
     for (const s of eligibleSheetStudents) {
       next[s.student_id] = 'Present';
@@ -271,8 +303,27 @@ export function AttendancePage() {
     setDraftStatuses(next);
   };
 
+  const handleConfirmUnlock = () => {
+    setHasUnlockedManually(true);
+    setIsRegisterLocked(false);
+    setUnlockConfirmOpen(false);
+  };
+
+  const handleCancelUnlock = () => {
+    if (sheet) {
+      const resetDraft: Record<string, AttendanceStatus> = {};
+      for (const s of sheet.students) {
+        resetDraft[s.student_id] = s.status;
+      }
+      setDraftStatuses(resetDraft);
+    }
+    setSaveError(null);
+    setHasUnlockedManually(false);
+    setIsRegisterLocked(allEligibleSaved);
+  };
+
   const handleBulkSave = useCallback(async () => {
-    if (!sheet || !canEditSheet || saving) return;
+    if (!sheet || !isEditingAllowed || saving) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -289,6 +340,8 @@ export function AttendancePage() {
         `Saved attendance for ${res.total_processed} student${res.total_processed === 1 ? '' : 's'}.`,
         'success',
       );
+      setHasUnlockedManually(false);
+      setIsRegisterLocked(true);
       await loadSheet();
     } catch (err) {
       setSaveError(err);
@@ -299,11 +352,11 @@ export function AttendancePage() {
     } finally {
       setSaving(false);
     }
-  }, [sheet, canEditSheet, saving, eligibleSheetStudents, draftStatuses, showToast, loadSheet]);
+  }, [sheet, isEditingAllowed, saving, eligibleSheetStudents, draftStatuses, showToast, loadSheet]);
 
-  // Ctrl+S / Cmd+S shortcut on desktop
+  // Ctrl+S / Cmd+S shortcut on desktop (disabled when locked)
   useEffect(() => {
-    if (activeTab !== 'mark') return;
+    if (activeTab !== 'mark' || !isEditingAllowed) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -312,7 +365,7 @@ export function AttendancePage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, handleBulkSave]);
+  }, [activeTab, isEditingAllowed, handleBulkSave]);
 
   const handleAbsentAlert = async (attendanceId: string) => {
     setAlertLoadingId(attendanceId);
@@ -379,7 +432,7 @@ export function AttendancePage() {
       rowRefs.current[idx - 1]?.focus();
       return;
     }
-    if (!canEditSheet) return;
+    if (!isEditingAllowed) return;
     if (key === 'p') {
       e.preventDefault();
       setStudentStatus(student.student_id, 'Present');
@@ -603,6 +656,12 @@ export function AttendancePage() {
                           <span className="text-xs font-semibold text-slate-700 mr-1">
                             {sheet.batch_name} • {formatDisplayDate(sheet.attendance_date)}
                           </span>
+                          {isRegisterLocked && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 text-slate-700 border border-slate-300 px-2.5 py-0.5 text-xs font-semibold">
+                              <Lock className="h-3 w-3 shrink-0" />
+                              Attendance Locked (Saved)
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 text-emerald-800 px-3 py-1 text-xs font-semibold">
                             Present: {counts.Present}
                           </span>
@@ -618,16 +677,39 @@ export function AttendancePage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="hidden xl:inline-flex items-center gap-1.5 text-xs text-slate-500 mr-2">
-                            <Keyboard className="h-4 w-4" />
-                            Focus row: <kbd className="px-1.5 py-0.5 rounded bg-slate-200">P</kbd>{' '}
-                            <kbd className="px-1.5 py-0.5 rounded bg-slate-200">A</kbd>{' '}
-                            <kbd className="px-1.5 py-0.5 rounded bg-slate-200">L</kbd> • Save:{' '}
-                            <kbd className="px-1.5 py-0.5 rounded bg-slate-200">Ctrl+S</kbd>
-                          </span>
+                          {isEditingAllowed && (
+                            <span className="hidden xl:inline-flex items-center gap-1.5 text-xs text-slate-500 mr-2">
+                              <Keyboard className="h-4 w-4" />
+                              Focus row: <kbd className="px-1.5 py-0.5 rounded bg-slate-200">P</kbd>{' '}
+                              <kbd className="px-1.5 py-0.5 rounded bg-slate-200">A</kbd>{' '}
+                              <kbd className="px-1.5 py-0.5 rounded bg-slate-200">L</kbd> • Save:{' '}
+                              <kbd className="px-1.5 py-0.5 rounded bg-slate-200">Ctrl+S</kbd>
+                            </span>
+                          )}
 
-                          {canEditSheet && (
+                          {canEditSheet && isRegisterLocked && (
+                            <button
+                              type="button"
+                              onClick={() => setUnlockConfirmOpen(true)}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 min-h-[44px] text-xs sm:text-sm font-semibold text-amber-900 hover:bg-amber-100"
+                            >
+                              <Unlock className="h-4 w-4" />
+                              Unlock to Edit
+                            </button>
+                          )}
+
+                          {isEditingAllowed && (
                             <>
+                              {hasUnlockedManually && allEligibleSaved && (
+                                <button
+                                  type="button"
+                                  onClick={handleCancelUnlock}
+                                  disabled={saving}
+                                  className="rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-100"
+                                >
+                                  Cancel
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={markAllPresent}
@@ -641,7 +723,11 @@ export function AttendancePage() {
                                 disabled={saving}
                                 className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
                               >
-                                {saving ? 'Saving...' : 'Save Attendance'}
+                                {saving
+                                  ? 'Saving...'
+                                  : hasUnlockedManually && allEligibleSaved
+                                    ? 'Save Changes'
+                                    : 'Save Attendance'}
                               </button>
                             </>
                           )}
@@ -713,13 +799,15 @@ export function AttendancePage() {
                                       <button
                                         key={value}
                                         type="button"
-                                        disabled={!canEditSheet}
+                                        disabled={!isEditingAllowed}
                                         onClick={() => setStudentStatus(student.student_id, value)}
                                         aria-pressed={isSelected}
-                                        className={`inline-flex items-center justify-center gap-1 rounded-xl border px-3 min-h-[44px] text-xs sm:text-sm font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                                        className={`inline-flex items-center justify-center gap-1 rounded-xl border px-3 min-h-[44px] text-xs sm:text-sm font-semibold transition-colors disabled:cursor-not-allowed ${
                                           isSelected
-                                            ? activeClass
-                                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                            ? `${activeClass} ${!isEditingAllowed ? 'shadow-sm' : ''}`
+                                            : isEditingAllowed
+                                              ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                              : 'border-slate-200 bg-slate-50 text-slate-400 opacity-45'
                                         }`}
                                       >
                                         <Icon className="h-4 w-4 shrink-0" />
@@ -753,15 +841,29 @@ export function AttendancePage() {
                         })}
                       </div>
 
-                      {canEditSheet && (
-                        <div className="p-4 border-t border-slate-200 bg-slate-50/70 flex justify-end">
+                      {isEditingAllowed && (
+                        <div className="p-4 border-t border-slate-200 bg-slate-50/70 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                          {hasUnlockedManually && allEligibleSaved && (
+                            <button
+                              type="button"
+                              onClick={handleCancelUnlock}
+                              disabled={saving}
+                              className="w-full sm:w-auto rounded-xl border border-slate-300 bg-white px-5 min-h-[44px] text-sm font-medium text-slate-700 hover:bg-slate-100"
+                            >
+                              Cancel
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleBulkSave()}
                             disabled={saving}
                             className="w-full sm:w-auto rounded-xl bg-brand-600 px-6 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
                           >
-                            {saving ? 'Saving...' : 'Save Batch Attendance'}
+                            {saving
+                              ? 'Saving...'
+                              : hasUnlockedManually && allEligibleSaved
+                                ? 'Save Changes'
+                                : 'Save Batch Attendance'}
                           </button>
                         </div>
                       )}
@@ -1042,6 +1144,38 @@ export function AttendancePage() {
           )}
         </div>
       )}
+      <Modal
+        isOpen={unlockConfirmOpen}
+        onClose={() => setUnlockConfirmOpen(false)}
+        title="Unlock Saved Attendance"
+        subtitle={
+          sheet
+            ? `${sheet.batch_name} • ${formatDisplayDate(sheet.attendance_date)}`
+            : undefined
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-700">
+            Attendance for this date is already saved. Unlock to modify records?
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setUnlockConfirmOpen(false)}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Keep Locked
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmUnlock}
+              className="rounded-xl bg-amber-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-amber-700"
+            >
+              Unlock Register
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
