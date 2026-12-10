@@ -186,7 +186,11 @@ export function DashboardPage() {
                   />
                 </div>
                 <p className="text-xs text-slate-600">
-                  Pending: <span className="font-semibold text-slate-900">{formatINR(summary.current_month_fees.total_pending)}</span> ({summary.current_month_fees.collection_percentage.toFixed(1)}% collected)
+                  Pending ({formatFeeMonth(feeMonth)}):{' '}
+                  <span className="font-semibold text-slate-900">
+                    {formatINR(summary.current_month_fees.total_pending)}
+                  </span>{' '}
+                  ({summary.current_month_fees.collection_percentage.toFixed(1)}% collected)
                 </p>
               </div>
             </div>
@@ -200,12 +204,39 @@ export function DashboardPage() {
                   <AlertTriangle className="h-5 w-5" />
                 </div>
               </div>
-              <p className="mt-3 text-3xl font-bold text-rose-700">
-                {summary.overdue_students.length}
-              </p>
-              <p className="mt-2 text-xs text-slate-600">
-                Unpaid &gt; 7 days past clamped billing cycle day
-              </p>
+              {(() => {
+                const overdueAmount =
+                  summary.overdue_amount ??
+                  summary.overdue_students.reduce(
+                    (sum, item) => sum + Number(item.balance_remaining || 0),
+                    0,
+                  );
+                const priorMonthsOverdue = summary.overdue_students
+                  .filter((item) => item.fee_month !== summary.current_month_fees.fee_month)
+                  .reduce((sum, item) => sum + Number(item.balance_remaining || 0), 0);
+                const allTimePendingAmount =
+                  summary.all_time_pending_amount ??
+                  Number(summary.current_month_fees.total_pending || 0) + priorMonthsOverdue;
+                return (
+                  <>
+                    <div className="mt-3 flex items-baseline justify-between gap-2 flex-wrap">
+                      <p className="text-2xl sm:text-3xl font-bold text-rose-700">
+                        {formatINR(overdueAmount)}
+                      </p>
+                      <StatusBadge
+                        value="Overdue"
+                        label={`${summary.overdue_students.length} overdue`}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-slate-600">
+                      All-Time Pending:{' '}
+                      <span className="font-semibold text-slate-900">
+                        {formatINR(allTimePendingAmount)}
+                      </span>
+                    </p>
+                  </>
+                );
+              })()}
             </div>
           </div>
 

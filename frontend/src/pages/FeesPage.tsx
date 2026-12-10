@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   Ban,
   ChevronDown,
   ChevronUp,
+  Clock,
   Download,
   IndianRupee,
   MessageCircle,
@@ -11,7 +13,7 @@ import {
   Search,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { batchesApi, feesApi } from '../api/endpoints';
+import { batchesApi, feesApi, settingsApi, studentsApi } from '../api/endpoints';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -27,14 +29,20 @@ import type {
   BatchItem,
   FeeLedgerItem,
   FeeReceiptItem,
+  InstituteSettings,
   LedgerStatus,
   PaymentMode,
   ReceiptStatus,
+  StudentItem,
 } from '../types/api';
 import {
+  buildArrearsFeeReminderMessage,
+  buildWhatsAppDirectUrl,
+  enumeratePriorMonths,
   formatDisplayDate,
   formatFeeMonth,
   formatWhatsAppReminderUrl,
+  type PriorUnpaidMonth,
 } from '../utils/dateFormat';
 import {
   currentMonthIST,
@@ -55,6 +63,7 @@ export function FeesPage() {
   const [activeTab, setActiveTab] = useState<'ledger' | 'receipts'>(initialTab);
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [instituteSettings, setInstituteSettings] = useState<InstituteSettings | null>(null);
 
   // Ledger state
   const [ledgerMonth, setLedgerMonth] = useState(currentMonthIST());
@@ -68,6 +77,11 @@ export function FeesPage() {
   const [ledgerLoading, setLedgerLoading] = useState(true);
   const [ledgerError, setLedgerError] = useState<unknown>(null);
   const [expandedStudents, setExpandedStudents] = useState<Record<string, boolean>>({});
+  const [priorDuesByStudent, setPriorDuesByStudent] = useState<
+    Record<string, { months: PriorUnpaidMonth[]; priorDueTotal: number }>
+  >({});
+  const [highlightedStudentId, setHighlightedStudentId] = useState<string | null>(null);
+  const ledgerRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Receipts state
   const [rcptMonth, setRcptMonth] = useState('');
@@ -108,6 +122,10 @@ export function FeesPage() {
     batchesApi
       .list()
       .then((res) => setBatches(res.items))
+      .catch(() => {});
+    settingsApi
+      .getInstitute()
+      .then((s) => setInstituteSettings(s))
       .catch(() => {});
   }, []);
 
@@ -163,6 +181,149 @@ export function FeesPage() {
     }
   }, [activeTab, loadLedger, loadReceipts]);
 
+  // Frontend lookup of prior unpaid/partial months per displayed active student
+  useEffect(() => {
+    if (activeTab !== 'ledger' || ledgerLoading || ledgerItems.length === 0 || !ledgerMonth) {
+      if (ledgerItems.length === 0) {
+        setPriorDuesByStudent({});
+      }
+      return;
+    }
+
+    let cancelled = false;
+
+    const fetchPriorDues = async () => {
+      try {
+        const firstStudents = await studentsApi.list({
+          batch_id: ledgerBatchId || undefined,
+          status: 'Active',
+          page: 1,
+          page_size: 100,
+        });
+        let allActiveStudents: StudentItem[] = firstStudents.items;
+        const totalStudentPages = Math.ceil(firstStudents.total / 100);
+        if (totalStudentPages > 1) {
+          const restPages = await Promise.all(
+            Array.from({ length: totalStudentPages - 1 }, (_, i) =>
+              studentsApi.list({
+                batch_id: ledgerBatchId || undefined,
+                status: 'Active',
+                page: i + 2,
+                page_size: 100,
+              }),
+            ),
+          );
+          for (const pageRes of restPages) {
+            allActiveStudents = allActiveStudents.concat(pageRes.items);
+          }
+        }
+
+        if (cancelled) return;
+
+        const displayedStudentIds = new Set(ledgerItems.map((item) => item.student_id));
+        const enrollmentMonthByStudent = new Map<string, string>();
+        const priorMonthsSet = new Set<string>();
+
+        for (const st of allActiveStudents) {
+          if (!displayedStudentIds.has(st.id)) continue;
+          const enrollmentMonth = st.enrollment_date.slice(0, 7);
+          if (enrollmentMonth < ledgerMonth) {
+            enrollmentMonthByStudent.set(st.id, enrollmentMonth);
+            for (const m of enumeratePriorMonths(enrollmentMonth, ledgerMonth)) {
+              priorMonthsSet.add(m);
+            }
+          }
+        }
+
+        const priorMonthsToFetch = Array.from(priorMonthsSet).sort();
+        if (priorMonthsToFetch.length === 0) {
+          if (!cancelled) setPriorDuesByStudent({});
+          return;
+        }
+
+        const ledgerResponses = await Promise.all(
+          priorMonthsToFetch.map(async (month) => {
+            const firstPage = await feesApi.getLedger({
+              fee_month: month,
+              batch_id: ledgerBatchId || undefined,
+              page: 1,
+              page_size: 100,
+            });
+            let items = firstPage.items;
+            const pages = Math.ceil(firstPage.total / 100);
+            if (pages > 1) {
+              const extraPages = await Promise.all(
+                Array.from({ length: pages - 1 }, (_, i) =>
+                  feesApi.getLedger({
+                    fee_month: month,
+                    batch_id: ledgerBatchId || undefined,
+                    page: i + 2,
+                    page_size: 100,
+                  }),
+                ),
+              );
+              for (const extra of extraPages) {
+                items = items.concat(extra.items);
+              }
+            }
+            return { month, items };
+          }),
+        );
+
+        if (cancelled) return;
+
+        const nextMap: Record<string, { months: PriorUnpaidMonth[]; priorDueTotal: number }> = {};
+
+        for (const { month, items } of ledgerResponses) {
+          for (const entry of items) {
+            const studentEnrMonth = enrollmentMonthByStudent.get(entry.student_id);
+            if (!studentEnrMonth || month < studentEnrMonth) continue;
+            const balance = Number(entry.balance_remaining || 0);
+            if (balance <= 0 || entry.ledger_status === 'Paid') continue;
+
+            if (!nextMap[entry.student_id]) {
+              nextMap[entry.student_id] = { months: [], priorDueTotal: 0 };
+            }
+            nextMap[entry.student_id].months.push({
+              month,
+              monthLabel: formatFeeMonth(month),
+              balance,
+            });
+            nextMap[entry.student_id].priorDueTotal += balance;
+          }
+        }
+
+        for (const sid of Object.keys(nextMap)) {
+          nextMap[sid].months.sort((a, b) => a.month.localeCompare(b.month));
+          nextMap[sid].priorDueTotal = Number(nextMap[sid].priorDueTotal.toFixed(2));
+        }
+
+        setPriorDuesByStudent(nextMap);
+      } catch {
+        // Non-blocking lookup: preserve current month ledger cleanly if prior lookup fails
+      }
+    };
+
+    void fetchPriorDues();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, ledgerLoading, ledgerItems, ledgerMonth, ledgerBatchId]);
+
+  // Smoothly scroll to and highlight student after clicking "Pay Older Dues"
+  useEffect(() => {
+    if (!highlightedStudentId || ledgerLoading) return;
+    const targetEl = ledgerRowRefs.current[highlightedStudentId];
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    const timer = setTimeout(() => {
+      setHighlightedStudentId(null);
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [highlightedStudentId, ledgerLoading, ledgerItems]);
+
   const switchTab = (tab: 'ledger' | 'receipts') => {
     setActiveTab(tab);
     const next = new URLSearchParams(searchParams);
@@ -182,13 +343,34 @@ export function FeesPage() {
     }
   };
 
-  const handleWhatsAppReminder = async (studentId: string, feeMonth: string) => {
-    setRemindingStudentId(studentId);
+  const handleWhatsAppReminder = async (row: FeeLedgerItem) => {
+    const priorInfo = priorDuesByStudent[row.student_id];
+    const priorDueTotal = priorInfo?.priorDueTotal ?? 0;
+
+    setRemindingStudentId(row.student_id);
     try {
-      const res = await feesApi.getReminderLink({ student_id: studentId, fee_month: feeMonth });
-      const formattedUrl = formatWhatsAppReminderUrl(res.whatsapp_url, res.fee_month);
-      window.open(formattedUrl, '_blank', 'noopener,noreferrer');
-      showToast(`Opened WhatsApp reminder for ${res.student_name}.`, 'success');
+      if (priorDueTotal > 0 && priorInfo && priorInfo.months.length > 0) {
+        const message = buildArrearsFeeReminderMessage({
+          parentName: row.parent_name,
+          studentName: row.full_name,
+          feeMonth: row.fee_month,
+          currentBalance: Number(row.balance_remaining || 0),
+          priorMonths: priorInfo.months,
+          priorDueTotal,
+          instituteName: instituteSettings?.institute_name,
+        });
+        const directUrl = buildWhatsAppDirectUrl(row.parent_whatsapp, message);
+        window.open(directUrl, '_blank', 'noopener,noreferrer');
+        showToast(`Opened WhatsApp arrears reminder for ${row.full_name}.`, 'success');
+      } else {
+        const res = await feesApi.getReminderLink({
+          student_id: row.student_id,
+          fee_month: row.fee_month,
+        });
+        const formattedUrl = formatWhatsAppReminderUrl(res.whatsapp_url, res.fee_month);
+        window.open(formattedUrl, '_blank', 'noopener,noreferrer');
+        showToast(`Opened WhatsApp reminder for ${res.student_name}.`, 'success');
+      }
     } catch (err) {
       showToast(
         err instanceof ApiError ? err.message : 'Unable to generate fee reminder link.',
@@ -197,6 +379,15 @@ export function FeesPage() {
     } finally {
       setRemindingStudentId(null);
     }
+  };
+
+  const handlePayOlderDues = (studentId: string, earliestMonth: string) => {
+    setHighlightedStudentId(studentId);
+    if (ledgerStatus === 'Paid') {
+      setLedgerStatus('');
+    }
+    setLedgerPage(1);
+    setLedgerMonth(earliestMonth);
   };
 
   const toggleExpanded = (studentId: string) => {
@@ -351,10 +542,23 @@ export function FeesPage() {
                 <div className="space-y-3">
                   {ledgerItems.map((row) => {
                     const isExpanded = Boolean(expandedStudents[row.student_id]);
+                    const priorInfo = priorDuesByStudent[row.student_id];
+                    const priorDueTotal = priorInfo?.priorDueTotal ?? 0;
+                    const priorMonthsSummary =
+                      priorInfo?.months.map((m) => m.monthLabel).join(', ') ?? '';
+                    const isHighlighted = highlightedStudentId === row.student_id;
+
                     return (
                       <div
                         key={row.student_id}
-                        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
+                        ref={(el) => {
+                          ledgerRowRefs.current[row.student_id] = el;
+                        }}
+                        className={`rounded-2xl border bg-white p-4 shadow-sm space-y-3 transition-all ${
+                          isHighlighted
+                            ? 'border-amber-400 ring-2 ring-amber-400/70 bg-amber-50/30'
+                            : 'border-slate-200'
+                        }`}
                       >
                         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                           <div className="min-w-0 space-y-1">
@@ -365,6 +569,12 @@ export function FeesPage() {
                               </span>
                               <StatusBadge value={row.ledger_status} />
                               {row.is_overdue && <StatusBadge value="Overdue" />}
+                              {priorDueTotal > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-800">
+                                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                                  Prior Overdue: {formatINR(priorDueTotal)} ({priorMonthsSummary})
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-500">
                               {row.batch_name} • {formatFeeMonth(row.fee_month)} • Due:{' '}
@@ -426,13 +636,24 @@ export function FeesPage() {
                               </button>
                             )}
 
-                            {canSendReminder && row.balance_remaining > 0 && (
+                            {canRecordPayment && priorDueTotal > 0 && priorInfo?.months[0] && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handlePayOlderDues(row.student_id, priorInfo.months[0].month)
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 min-h-[44px] text-xs sm:text-sm font-semibold text-amber-900 hover:bg-amber-100"
+                              >
+                                <Clock className="h-4 w-4 shrink-0" />
+                                Pay Older Dues
+                              </button>
+                            )}
+
+                            {canSendReminder && (row.balance_remaining > 0 || priorDueTotal > 0) && (
                               <button
                                 type="button"
                                 disabled={remindingStudentId === row.student_id}
-                                onClick={() =>
-                                  void handleWhatsAppReminder(row.student_id, row.fee_month)
-                                }
+                                onClick={() => void handleWhatsAppReminder(row)}
                                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                               >
                                 <MessageCircle className="h-4 w-4" />

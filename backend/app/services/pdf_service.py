@@ -17,6 +17,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 
 from app.core.config import get_settings
+from app.core.utils import format_display_date, format_fee_month
 
 
 def safe_receipt_pdf_path(receipt_id: UUID) -> Path:
@@ -87,8 +88,8 @@ def generate_fee_receipt_pdf(
         ("Student Name", student_name),
         ("Student ID", student_code),
         ("Batch", batch_name),
-        ("Fee Month & Year", fee_month),
-        ("Payment Date", payment_date),
+        ("Fee Month & Year", format_fee_month(fee_month)),
+        ("Payment Date", format_display_date(payment_date)),
         ("Payment Mode", payment_mode),
         ("Transaction Ref No", transaction_ref_no or "-"),
         ("Receipt Status", status_value),

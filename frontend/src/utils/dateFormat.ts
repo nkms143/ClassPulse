@@ -1,6 +1,12 @@
 const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})/;
 const FEE_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
+export interface PriorUnpaidMonth {
+  month: string;
+  monthLabel: string;
+  balance: number;
+}
+
 /**
  * Formats an ISO date string ("YYYY-MM-DD" or ISO-8601 datetime) as "DD-MM-YYYY"
  * using pure string parsing so there is never a UTC timezone day-shift.
@@ -32,7 +38,56 @@ export function formatFeeMonth(feeMonth: string): string {
 }
 
 /**
- * Builds a human-readable WhatsApp fee reminder message with formatted fee month.
+ * Enumerates YYYY-MM strings starting from startMonth (inclusive) up to endMonthExclusive (exclusive).
+ * Capped safely at 36 prior months to prevent runaway lookups on malformed dates.
+ */
+export function enumeratePriorMonths(
+  startMonth: string,
+  endMonthExclusive: string,
+  maxMonths = 36,
+): string[] {
+  const startMatch = FEE_MONTH_RE.exec(startMonth.trim());
+  const endMatch = FEE_MONTH_RE.exec(endMonthExclusive.trim());
+  if (!startMatch || !endMatch) return [];
+
+  let year = Number(startMatch[1]);
+  let month = Number(startMatch[2]);
+  const endYear = Number(endMatch[1]);
+  const endMonth = Number(endMatch[2]);
+
+  if (year > endYear || (year === endYear && month >= endMonth)) {
+    return [];
+  }
+
+  const totalMonthsDiff = (endYear - year) * 12 + (endMonth - month);
+  if (totalMonthsDiff > maxMonths) {
+    const startOffset = totalMonthsDiff - maxMonths;
+    const totalStart = year * 12 + (month - 1) + startOffset;
+    year = Math.floor(totalStart / 12);
+    month = (totalStart % 12) + 1;
+  }
+
+  const result: string[] = [];
+  while (year < endYear || (year === endYear && month < endMonth)) {
+    result.push(`${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`);
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return result;
+}
+
+function formatPlainAmountINR(amount: number): string {
+  return amount.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+/**
+ * Builds a human-readable single-month WhatsApp fee reminder message.
  */
 export function buildFeeReminderMessage(params: {
   parentName: string;
@@ -44,11 +99,43 @@ export function buildFeeReminderMessage(params: {
 }): string {
   const formattedMonth = formatFeeMonth(params.feeMonth);
   const codeSuffix = params.studentCode ? ` (${params.studentCode})` : '';
-  const formattedAmount = params.pendingAmount.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const formattedAmount = formatPlainAmountINR(params.pendingAmount);
   return `Dear ${params.parentName}, fee reminder for ${params.studentName}${codeSuffix} for ${formattedMonth}: Pending amount is INR ${formattedAmount}. Please pay via UPI ID: ${params.upiId}.`;
+}
+
+/**
+ * Builds an arrears-aware WhatsApp fee reminder message including current month pending,
+ * prior overdue month(s)/amount, and combined total pending.
+ */
+export function buildArrearsFeeReminderMessage(params: {
+  parentName: string;
+  studentName: string;
+  feeMonth: string;
+  currentBalance: number;
+  priorMonths: PriorUnpaidMonth[];
+  priorDueTotal: number;
+  instituteName?: string;
+}): string {
+  const currentMonthLabel = formatFeeMonth(params.feeMonth);
+  const priorMonthsLabel = params.priorMonths.map((m) => m.monthLabel).join(', ');
+  const totalPending = params.currentBalance + params.priorDueTotal;
+  const suffix = params.instituteName ? ` - ${params.instituteName}` : '';
+
+  return (
+    `Dear ${params.parentName}, fee reminder for ${params.studentName}: ` +
+    `${currentMonthLabel} pending ₹${formatPlainAmountINR(params.currentBalance)}, ` +
+    `plus prior overdue for ${priorMonthsLabel} of ₹${formatPlainAmountINR(params.priorDueTotal)}. ` +
+    `Total amount pending: ₹${formatPlainAmountINR(totalPending)}. ` +
+    `Kindly arrange payment at your earliest convenience.${suffix}`
+  );
+}
+
+/**
+ * Constructs a https://wa.me/91<10-digit>?text=... deep link.
+ */
+export function buildWhatsAppDirectUrl(parentWhatsapp: string, message: string): string {
+  const digits = parentWhatsapp.replace(/\D/g, '').slice(-10);
+  return `https://wa.me/91${digits}?text=${encodeURIComponent(message)}`;
 }
 
 /**

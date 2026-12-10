@@ -139,3 +139,16 @@ def ist_day_bounds_to_utc(day: date) -> tuple[datetime, datetime]:
     start_ist = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=IST)
     end_ist = start_ist + timedelta(days=1)
     return start_ist.astimezone(ZoneInfo("UTC")), end_ist.astimezone(ZoneInfo("UTC"))
+
+
+def format_fee_month(ym: str) -> str:
+    """Format 'YYYY-MM' (e.g. '2026-12') as human-readable 'December - 2026'."""
+    return datetime.strptime(ym, "%Y-%m").strftime("%B - %Y")
+
+
+def format_display_date(iso_date: date | str) -> str:
+    """Format a date or 'YYYY-MM-DD' string (e.g. '2026-12-10') as '10-12-2026'."""
+    if isinstance(iso_date, str):
+        parsed = datetime.strptime(iso_date, "%Y-%m-%d").date()
+        return parsed.strftime("%d-%m-%Y")
+    return iso_date.strftime("%d-%m-%Y")

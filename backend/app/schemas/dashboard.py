@@ -88,3 +88,5 @@ class DashboardSummaryResponse(BaseModel):
     today_attendance: TodayAttendanceSummary
     current_month_fees: CurrentMonthFeesSummary
     overdue_students: list[OverdueStudentItem]
+    overdue_amount: MoneyDecimal
+    all_time_pending_amount: MoneyDecimal

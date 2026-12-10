@@ -1,14 +1,24 @@
 """Tests for PDF receipt generation (with VOID watermark) and CSV/XLSX formula safety."""
 
 import io
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
-from app.services.export_service import _to_csv_bytes, _to_xlsx_bytes
+from app.core.utils import format_display_date, format_fee_month
+from app.services.export_service import (
+    _to_csv_bytes,
+    _to_xlsx_bytes,
+    export_monthly_attendance_report,
+    export_monthly_fee_ledger,
+)
 from app.services.pdf_service import generate_fee_receipt_pdf, safe_receipt_pdf_path
 
 
@@ -43,6 +53,8 @@ def test_pdf_receipt_paid_and_void_watermark(temp_pdf_dir: Path) -> None:
     assert "ClassPulse Academy" in paid_text
     assert "academy@upi" in paid_text
     assert "RCPT-202612-00001" in paid_text
+    assert "December - 2026" in paid_text
+    assert "09-12-2026" in paid_text
     assert "VOID" not in paid_text
 
     # Now render voided state
@@ -95,3 +107,62 @@ def test_csv_and_xlsx_neutralize_formula_injection() -> None:
     ws = wb.active
     assert ws.cell(row=2, column=1).value == "'=HYPERLINK(\"http://evil\")"
     assert ws.cell(row=2, column=2).value == "'+SUM(1,2)"
+
+
+@pytest.mark.asyncio
+async def test_export_reports_render_human_readable_month_and_dates() -> None:
+    """Fee ledger and attendance exports format month as 'Month - YYYY' and dates as 'DD-MM-YYYY'."""
+    assert format_fee_month("2026-12") == "December - 2026"
+    assert format_display_date(date(2026, 12, 10)) == "10-12-2026"
+    assert format_display_date("2026-12-10") == "10-12-2026"
+
+    rcpt = SimpleNamespace(
+        id=uuid4(),
+        receipt_no="RCPT-202612-00001",
+        student_id=uuid4(),
+        batch_id=uuid4(),
+        fee_month="2026-12",
+        amount_due=Decimal("2000.00"),
+        amount_paid=Decimal("1000.00"),
+        payment_mode="UPI",
+        transaction_ref_no="UTR999",
+        payment_date=date(2026, 12, 10),
+        status="Partial",
+        void_reason=None,
+    )
+
+    fee_db = AsyncMock()
+    fee_res = MagicMock()
+    fee_res.all.return_value = [(rcpt, "CP-2026-0001", "Aarav Sharma", "Maths")]
+    fee_db.execute.return_value = fee_res
+
+    pdf_bytes, _, filename = await export_monthly_fee_ledger(
+        fee_db, fee_month="2026-12", batch_id=None, export_format="pdf"
+    )
+    assert filename == "fee_ledger_2026-12.pdf"
+    fee_pdf_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
+    assert "Monthly Fee Collection Ledger" in fee_pdf_text
+    assert "December - 2026" in fee_pdf_text
+    assert "10-12-2026" in fee_pdf_text
+
+    csv_bytes, _, _ = await export_monthly_fee_ledger(
+        fee_db, fee_month="2026-12", batch_id=None, export_format="csv"
+    )
+    csv_text = csv_bytes.decode("utf-8")
+    assert "December - 2026" in csv_text
+    assert "10-12-2026" in csv_text
+
+    att_db = AsyncMock()
+    att_res_empty = MagicMock()
+    att_res_empty.scalars.return_value.all.return_value = []
+    att_res_students = MagicMock()
+    att_res_students.all.return_value = []
+    att_db.execute.side_effect = [att_res_empty, att_res_students]
+
+    att_pdf, _, att_filename = await export_monthly_attendance_report(
+        att_db, fee_month="2026-12", batch_id=None, export_format="pdf"
+    )
+    assert att_filename == "attendance_report_2026-12.pdf"
+    att_pdf_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(att_pdf)).pages)
+    assert "Monthly Attendance Summary" in att_pdf_text
+    assert "December - 2026" in att_pdf_text

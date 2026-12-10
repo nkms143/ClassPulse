@@ -487,6 +487,8 @@ export interface DashboardSummaryResponse {
     collection_percentage: number;
   };
   overdue_students: DashboardOverdueStudent[];
+  overdue_amount?: number;
+  all_time_pending_amount?: number;
 }
 
 // API-031: Audit Logs

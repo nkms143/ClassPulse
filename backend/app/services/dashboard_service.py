@@ -190,16 +190,20 @@ async def get_dashboard_summary(
         receipts_by_stu_month[(r.student_id, r.fee_month)].append(r)
 
     overdue_students: list[OverdueStudentItem] = []
+    overdue_amount = Decimal("0.00")
+    all_time_pending_amount = Decimal("0.00")
     for stu, batch_name in active_students_rows:
         for m_str in iter_months_inclusive(stu.enrollment_date, current_ist_month):
             rcpts = receipts_by_stu_month.get((stu.id, m_str), [])
             amt_due = rcpts[0].amount_due if rcpts else stu.monthly_fee_amount
             amt_paid = sum((r.amount_paid for r in rcpts), Decimal("0.00"))
             bal = max(Decimal("0.00"), amt_due - amt_paid)
+            all_time_pending_amount += bal
             overdue, due_date, days_overdue = is_month_overdue(
                 m_str, stu.billing_cycle_day, bal, today
             )
             if overdue:
+                overdue_amount += bal
                 if actor.role == "viewer":
                     wa_url = None
                 else:
@@ -251,4 +255,6 @@ async def get_dashboard_summary(
             collection_percentage=collection_pct,
         ),
         overdue_students=overdue_students,
+        overdue_amount=overdue_amount.quantize(Decimal("0.01")),
+        all_time_pending_amount=all_time_pending_amount.quantize(Decimal("0.01")),
     )

@@ -14,7 +14,12 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.core.utils import month_start_end, neutralize_formula
+from app.core.utils import (
+    format_display_date,
+    format_fee_month,
+    month_start_end,
+    neutralize_formula,
+)
 from app.models.attendance import Attendance
 from app.models.batch import Batch
 from app.models.fee_receipt import FeeReceipt
@@ -117,28 +122,29 @@ async def export_monthly_fee_ledger(
                 student_code,
                 student_name,
                 batch_name,
-                rcpt.fee_month,
+                format_fee_month(rcpt.fee_month),
                 float(rcpt.amount_due),
                 float(rcpt.amount_paid),
                 float(balance),
                 rcpt.payment_mode,
                 rcpt.transaction_ref_no or "",
-                rcpt.payment_date.isoformat(),
+                format_display_date(rcpt.payment_date),
                 rcpt.status,
                 rcpt.void_reason or "",
             ]
         )
 
+    formatted_month = format_fee_month(fee_month)
     filename = f"fee_ledger_{fee_month}.{export_format}"
     content_type = CONTENT_TYPES[export_format]
 
     if export_format == "csv":
         content = _to_csv_bytes(headers, data_rows)
     elif export_format == "xlsx":
-        content = _to_xlsx_bytes(f"Fee Ledger {fee_month}", headers, data_rows)
+        content = _to_xlsx_bytes(f"Fee Ledger {formatted_month}", headers, data_rows)
     else:
         content = generate_table_report_pdf(
-            title=f"Monthly Fee Collection Ledger — {fee_month}",
+            title=f"Monthly Fee Collection Ledger — {formatted_month}",
             subtitle=f"Total Receipt Rows: {len(data_rows)}",
             headers=headers,
             rows=data_rows,
@@ -236,16 +242,17 @@ async def export_monthly_attendance_report(
             ]
         )
 
+    formatted_month = format_fee_month(fee_month)
     filename = f"attendance_report_{fee_month}.{export_format}"
     content_type = CONTENT_TYPES[export_format]
 
     if export_format == "csv":
         content = _to_csv_bytes(headers, data_rows)
     elif export_format == "xlsx":
-        content = _to_xlsx_bytes(f"Attendance {fee_month}", headers, data_rows)
+        content = _to_xlsx_bytes(f"Attendance {formatted_month}", headers, data_rows)
     else:
         content = generate_table_report_pdf(
-            title=f"Monthly Attendance Summary — {fee_month}",
+            title=f"Monthly Attendance Summary — {formatted_month}",
             subtitle=f"Total Students: {len(data_rows)}",
             headers=headers,
             rows=data_rows,
