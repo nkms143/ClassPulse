@@ -26,8 +26,8 @@ import type {
   StudentItem,
   StudentStatus,
 } from '../types/api';
+import { formatDisplayDate } from '../utils/dateFormat';
 import {
-  formatDateDisplay,
   formatDateTimeIST,
   formatINR,
   formatWhatsAppDisplay,
@@ -396,7 +396,10 @@ export function StudentsPage() {
                       <tr key={s.id} className="hover:bg-slate-50/70">
                         <td className="py-3 pr-3">
                           <p className="font-semibold text-slate-900">{s.full_name}</p>
-                          <p className="text-xs font-mono text-slate-500">{s.student_code}</p>
+                          <p className="text-xs text-slate-500">
+                            <span className="font-mono">{s.student_code}</span> • Enrolled{' '}
+                            {formatDisplayDate(s.enrollment_date)}
+                          </p>
                         </td>
                         <td className="py-3 px-3">
                           <p className="text-slate-800">{s.parent_name}</p>
@@ -468,7 +471,10 @@ export function StudentsPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="font-semibold text-slate-900 truncate">{s.full_name}</p>
-                        <p className="text-xs font-mono text-slate-500">{s.student_code}</p>
+                        <p className="text-xs text-slate-500">
+                          <span className="font-mono">{s.student_code}</span> • Enrolled{' '}
+                          {formatDisplayDate(s.enrollment_date)}
+                        </p>
                       </div>
                       <StatusBadge value={s.status} />
                     </div>
@@ -803,7 +809,7 @@ export function StudentsPage() {
                 <div>
                   <p className="text-xs text-slate-500">Enrollment Date</p>
                   <p className="font-medium text-slate-900 mt-0.5">
-                    {formatDateDisplay(detailStudent.enrollment_date)}
+                    {formatDisplayDate(detailStudent.enrollment_date)}
                   </p>
                 </div>
                 <div>

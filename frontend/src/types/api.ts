@@ -122,6 +122,7 @@ export interface BatchItem {
   batch_name: string;
   schedule_description: string | null;
   default_monthly_fee: number;
+  start_date?: string | null;
   is_active: boolean;
   active_student_count: number;
   created_at: string;

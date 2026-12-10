@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Info,
   Keyboard,
   MessageCircle,
   Search,
@@ -12,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { attendanceApi, batchesApi } from '../api/endpoints';
+import { attendanceApi, batchesApi, studentsApi } from '../api/endpoints';
 import { useToast } from '../components/Toast';
 import {
   EmptyState,
@@ -28,9 +29,10 @@ import type {
   AttendanceSheetStudent,
   AttendanceStatus,
   BatchItem,
+  StudentItem,
 } from '../types/api';
+import { formatDisplayDate } from '../utils/dateFormat';
 import {
-  formatDateDisplay,
   formatDateTimeIST,
   formatWhatsAppDisplay,
   todayIST,
@@ -57,9 +59,11 @@ export function AttendancePage() {
     searchParams.get('date') ?? todayIST(),
   );
   const [sheet, setSheet] = useState<AttendanceSheetResponse | null>(null);
+  const [batchActiveStudents, setBatchActiveStudents] = useState<StudentItem[]>([]);
   const [draftStatuses, setDraftStatuses] = useState<Record<string, AttendanceStatus>>({});
   const [sheetLoading, setSheetLoading] = useState(false);
   const [sheetError, setSheetError] = useState<unknown>(null);
+  const [saveError, setSaveError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const [sheetSearch, setSheetSearch] = useState('');
   const [alertLoadingId, setAlertLoadingId] = useState<string | null>(null);
@@ -100,12 +104,64 @@ export function AttendancePage() {
 
   const todayStr = todayIST();
   const yesterdayStr = yesterdayIST();
+  const selectedBatch = useMemo(
+    () => batches.find((b) => b.id === selectedBatchId) ?? null,
+    [batches, selectedBatchId],
+  );
   const isFutureDate = attendanceDate > todayStr;
+  const isBeforeBatchStart = Boolean(
+    selectedBatch?.start_date && attendanceDate < selectedBatch.start_date,
+  );
   const isOperatorRestrictedDate =
     user?.role === 'operator' && attendanceDate < yesterdayStr;
 
+  const effectiveMinDate = useMemo(() => {
+    const batchStart = selectedBatch?.start_date ?? undefined;
+    if (user?.role === 'operator') {
+      if (batchStart && batchStart > yesterdayStr) return batchStart;
+      return yesterdayStr;
+    }
+    return batchStart;
+  }, [selectedBatch, user?.role, yesterdayStr]);
+
+  const loadBatchStudents = useCallback(async () => {
+    if (!selectedBatchId) {
+      setBatchActiveStudents([]);
+      return;
+    }
+    try {
+      const firstPage = await studentsApi.list({
+        batch_id: selectedBatchId,
+        status: 'Active',
+        page: 1,
+        page_size: 100,
+      });
+      let all = firstPage.items;
+      const totalPages = Math.ceil(firstPage.total / 100);
+      for (let p = 2; p <= totalPages; p += 1) {
+        const nextPage = await studentsApi.list({
+          batch_id: selectedBatchId,
+          status: 'Active',
+          page: p,
+          page_size: 100,
+        });
+        all = all.concat(nextPage.items);
+      }
+      setBatchActiveStudents(all);
+    } catch {
+      setBatchActiveStudents([]);
+    }
+  }, [selectedBatchId]);
+
+  useEffect(() => {
+    if (activeTab === 'mark') {
+      void loadBatchStudents();
+    }
+  }, [activeTab, loadBatchStudents]);
+
   const loadSheet = useCallback(async () => {
-    if (!selectedBatchId || !attendanceDate || isFutureDate) {
+    setSaveError(null);
+    if (!selectedBatchId || !attendanceDate || isFutureDate || isBeforeBatchStart) {
       setSheet(null);
       return;
     }
@@ -127,7 +183,7 @@ export function AttendancePage() {
     } finally {
       setSheetLoading(false);
     }
-  }, [selectedBatchId, attendanceDate, isFutureDate]);
+  }, [selectedBatchId, attendanceDate, isFutureDate, isBeforeBatchStart]);
 
   useEffect(() => {
     if (activeTab === 'mark') {
@@ -170,13 +226,35 @@ export function AttendancePage() {
     setSearchParams(next, { replace: true });
   };
 
+  const enrollmentByStudentId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of batchActiveStudents) {
+      map.set(s.id, s.enrollment_date);
+    }
+    return map;
+  }, [batchActiveStudents]);
+
+  const eligibleSheetStudents = useMemo(() => {
+    if (!sheet) return [];
+    return sheet.students.filter((s) => {
+      const enrollmentDate = enrollmentByStudentId.get(s.student_id);
+      return !enrollmentDate || enrollmentDate <= attendanceDate;
+    });
+  }, [sheet, enrollmentByStudentId, attendanceDate]);
+
+  const excludedNewStudentsCount = useMemo(
+    () => batchActiveStudents.filter((s) => s.enrollment_date > attendanceDate).length,
+    [batchActiveStudents, attendanceDate],
+  );
+
   const canEditSheet = Boolean(
     canMutate &&
       sheet &&
       sheet.is_editable &&
       !isFutureDate &&
+      !isBeforeBatchStart &&
       !isOperatorRestrictedDate &&
-      sheet.students.length > 0,
+      eligibleSheetStudents.length > 0,
   );
 
   const setStudentStatus = (studentId: string, status: AttendanceStatus) => {
@@ -187,7 +265,7 @@ export function AttendancePage() {
   const markAllPresent = () => {
     if (!canEditSheet || !sheet) return;
     const next: Record<string, AttendanceStatus> = {};
-    for (const s of sheet.students) {
+    for (const s of eligibleSheetStudents) {
       next[s.student_id] = 'Present';
     }
     setDraftStatuses(next);
@@ -196,11 +274,12 @@ export function AttendancePage() {
   const handleBulkSave = useCallback(async () => {
     if (!sheet || !canEditSheet || saving) return;
     setSaving(true);
+    setSaveError(null);
     try {
       const payload = {
         batch_id: sheet.batch_id,
         attendance_date: sheet.attendance_date,
-        records: sheet.students.map((s) => ({
+        records: eligibleSheetStudents.map((s) => ({
           student_id: s.student_id,
           status: draftStatuses[s.student_id] ?? s.status,
         })),
@@ -212,6 +291,7 @@ export function AttendancePage() {
       );
       await loadSheet();
     } catch (err) {
+      setSaveError(err);
       showToast(
         err instanceof ApiError ? err.message : 'Failed to save attendance.',
         'error',
@@ -219,7 +299,7 @@ export function AttendancePage() {
     } finally {
       setSaving(false);
     }
-  }, [sheet, canEditSheet, saving, draftStatuses, showToast, loadSheet]);
+  }, [sheet, canEditSheet, saving, eligibleSheetStudents, draftStatuses, showToast, loadSheet]);
 
   // Ctrl+S / Cmd+S shortcut on desktop
   useEffect(() => {
@@ -264,26 +344,24 @@ export function AttendancePage() {
   };
 
   const filteredSheetStudents = useMemo(() => {
-    if (!sheet) return [];
     const q = sheetSearch.trim().toLowerCase();
-    if (!q) return sheet.students;
-    return sheet.students.filter(
+    if (!q) return eligibleSheetStudents;
+    return eligibleSheetStudents.filter(
       (s) =>
         s.full_name.toLowerCase().includes(q) ||
         s.student_code.toLowerCase().includes(q) ||
         s.parent_name.toLowerCase().includes(q),
     );
-  }, [sheet, sheetSearch]);
+  }, [eligibleSheetStudents, sheetSearch]);
 
   const counts = useMemo(() => {
     const summary = { Present: 0, Absent: 0, Late: 0 };
-    if (!sheet) return summary;
-    for (const s of sheet.students) {
+    for (const s of eligibleSheetStudents) {
       const st = draftStatuses[s.student_id] ?? s.status;
       summary[st] += 1;
     }
     return summary;
-  }, [sheet, draftStatuses]);
+  }, [eligibleSheetStudents, draftStatuses]);
 
   const handleRowKeyDown = (
     e: React.KeyboardEvent<HTMLDivElement>,
@@ -403,7 +481,7 @@ export function AttendancePage() {
                     id="att-date"
                     type="date"
                     max={todayStr}
-                    min={user?.role === 'operator' ? yesterdayStr : undefined}
+                    min={effectiveMinDate}
                     value={attendanceDate}
                     onChange={(e) => {
                       if (e.target.value) setAttendanceDate(e.target.value);
@@ -439,29 +517,65 @@ export function AttendancePage() {
                   role="alert"
                   className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
                 >
-                  Future attendance dates (after {formatDateDisplay(todayStr)}) are not allowed.
+                  Future attendance dates (after {formatDisplayDate(todayStr)}) are not allowed.
                 </div>
               )}
 
-              {!isFutureDate && isOperatorRestrictedDate && (
+              {!isFutureDate && isBeforeBatchStart && selectedBatch?.start_date && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"
+                >
+                  Attendance date ({formatDisplayDate(attendanceDate)}) cannot be earlier than the
+                  batch start date ({formatDisplayDate(selectedBatch.start_date)}).
+                </div>
+              )}
+
+              {!isFutureDate && !isBeforeBatchStart && isOperatorRestrictedDate && (
                 <div
                   role="alert"
                   className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
                 >
                   Operators may only mark or edit attendance for <strong>Today</strong> (
-                  {formatDateDisplay(todayStr)}) and <strong>Yesterday</strong> (
-                  {formatDateDisplay(yesterdayStr)}). Contact an Admin to modify older records.
+                  {formatDisplayDate(todayStr)}) and <strong>Yesterday</strong> (
+                  {formatDisplayDate(yesterdayStr)}). Contact an Admin to modify older records.
                 </div>
               )}
 
-              {!isFutureDate && user?.role === 'viewer' && (
+              {!isFutureDate && !isBeforeBatchStart && user?.role === 'viewer' && (
                 <div className="rounded-xl border border-slate-200 bg-slate-100 px-4 py-3 text-sm text-slate-700">
                   Read-only viewer mode: attendance status toggles and saving are disabled.
                 </div>
               )}
 
-              {!isFutureDate && sheetLoading && <LoadingSkeleton rows={6} cards={0} />}
-              {!isFutureDate && !sheetLoading && sheetError != null && (
+              {!isFutureDate && !isBeforeBatchStart && excludedNewStudentsCount > 0 && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-sky-200 bg-sky-50/80 px-4 py-3 text-xs sm:text-sm text-sky-900 flex items-start gap-2.5"
+                >
+                  <Info className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" />
+                  <span>
+                    {excludedNewStudentsCount} newly enrolled student
+                    {excludedNewStudentsCount === 1 ? ' is' : 's are'} excluded for{' '}
+                    <strong>{formatDisplayDate(attendanceDate)}</strong> because{' '}
+                    {excludedNewStudentsCount === 1 ? 'their' : 'their'} enrollment date is after
+                    this selected date.
+                  </span>
+                </div>
+              )}
+
+              {saveError != null && (
+                <ErrorBanner
+                  error={saveError}
+                  title="Attendance validation error"
+                  onRetry={() => setSaveError(null)}
+                />
+              )}
+
+              {!isFutureDate && !isBeforeBatchStart && sheetLoading && (
+                <LoadingSkeleton rows={6} cards={0} />
+              )}
+              {!isFutureDate && !isBeforeBatchStart && !sheetLoading && sheetError != null && (
                 <ErrorBanner
                   error={sheetError}
                   title="Unable to load attendance sheet"
@@ -469,19 +583,26 @@ export function AttendancePage() {
                 />
               )}
 
-              {!isFutureDate && !sheetLoading && !sheetError && sheet && (
+              {!isFutureDate && !isBeforeBatchStart && !sheetLoading && !sheetError && sheet && (
                 <>
-                  {sheet.students.length === 0 ? (
+                  {eligibleSheetStudents.length === 0 ? (
                     <EmptyState
                       icon={Users}
-                      title="No active students in this batch"
-                      description="Assign active students to this batch in the Students Directory to mark attendance."
+                      title="No eligible active students for this date"
+                      description={
+                        excludedNewStudentsCount > 0
+                          ? `All ${excludedNewStudentsCount} active student(s) in this batch enrolled after ${formatDisplayDate(attendanceDate)}.`
+                          : 'Assign active students to this batch in the Students Directory to mark attendance.'
+                      }
                     />
                   ) : (
                     <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
                       {/* Sheet Summary & Controls */}
                       <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-slate-700 mr-1">
+                            {sheet.batch_name} • {formatDisplayDate(sheet.attendance_date)}
+                          </span>
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 text-emerald-800 px-3 py-1 text-xs font-semibold">
                             Present: {counts.Present}
                           </span>
@@ -492,7 +613,7 @@ export function AttendancePage() {
                             Absent: {counts.Absent}
                           </span>
                           <span className="text-xs text-slate-500 ml-1">
-                            ({sheet.students.length} total)
+                            ({eligibleSheetStudents.length} eligible)
                           </span>
                         </div>
 
@@ -797,7 +918,7 @@ export function AttendancePage() {
                               {row.attendance_code}
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap">
-                              {formatDateDisplay(row.attendance_date)}
+                              {formatDisplayDate(row.attendance_date)}
                             </td>
                             <td className="py-3 px-3">
                               <p className="font-medium text-slate-900">{row.student_name}</p>
@@ -871,7 +992,7 @@ export function AttendancePage() {
                           <div>
                             <span className="text-slate-400">Date: </span>
                             <span className="font-medium text-slate-800">
-                              {formatDateDisplay(row.attendance_date)}
+                              {formatDisplayDate(row.attendance_date)}
                             </span>
                           </div>
                           <div>

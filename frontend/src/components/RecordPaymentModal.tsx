@@ -3,6 +3,7 @@ import { AlertCircle } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { feesApi } from '../api/endpoints';
 import type { CreateFeeReceiptResponse, PaymentMode } from '../types/api';
+import { formatFeeMonth } from '../utils/dateFormat';
 import { FEE_MONTH_REGEX, formatINR, todayIST, YMD_REGEX } from '../utils/format';
 import { Modal } from './Modal';
 
@@ -117,7 +118,9 @@ export function RecordPaymentModal({
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 grid grid-cols-3 gap-2 text-center">
             <div>
               <p className="text-[11px] font-medium text-slate-500 uppercase">Month</p>
-              <p className="text-sm font-semibold text-slate-900 mt-0.5">{target.fee_month}</p>
+              <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                {formatFeeMonth(target.fee_month)}
+              </p>
             </div>
             <div>
               <p className="text-[11px] font-medium text-slate-500 uppercase">Total Due</p>

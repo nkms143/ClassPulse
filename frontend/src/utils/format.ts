@@ -1,3 +1,5 @@
+import { formatDisplayDate, formatFeeMonth } from './dateFormat';
+
 const IST_TIMEZONE = 'Asia/Kolkata';
 
 /**
@@ -67,34 +69,19 @@ export function formatDateTimeIST(iso: string | null | undefined): string {
 }
 
 /**
- * Formats YYYY-MM-DD into a clean Indian display date (e.g. 09 Dec 2026).
+ * Formats YYYY-MM-DD into a clean Indian display date (DD-MM-YYYY).
  */
 export function formatDateDisplay(ymd: string | null | undefined): string {
   if (!ymd) return '—';
-  const [y, m, d] = ymd.split('-').map(Number);
-  if (!y || !m || !d) return ymd;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'UTC',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(dt);
+  return formatDisplayDate(ymd);
 }
 
 /**
- * Formats YYYY-MM into Month Year (e.g. Dec 2026).
+ * Formats YYYY-MM into Month - YYYY (e.g. December - 2026).
  */
 export function formatMonthDisplay(ym: string | null | undefined): string {
   if (!ym) return '—';
-  const [y, m] = ym.split('-').map(Number);
-  if (!y || !m) return ym;
-  const dt = new Date(Date.UTC(y, m - 1, 1));
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'UTC',
-    month: 'short',
-    year: 'numeric',
-  }).format(dt);
+  return formatFeeMonth(ym);
 }
 
 /**

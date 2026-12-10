@@ -23,10 +23,13 @@ import {
 import { useAuth } from '../context/AuthContext';
 import type { DashboardSummaryResponse } from '../types/api';
 import {
+  formatDisplayDate,
+  formatFeeMonth,
+  formatWhatsAppReminderUrl,
+} from '../utils/dateFormat';
+import {
   currentMonthIST,
-  formatDateDisplay,
   formatINR,
-  formatMonthDisplay,
   formatWhatsAppDisplay,
 } from '../utils/format';
 
@@ -98,7 +101,7 @@ export function DashboardPage() {
 
         <div className="flex items-center gap-2">
           <label htmlFor="dash-month" className="text-sm font-medium text-slate-700 shrink-0">
-            Fee Month:
+            Fee Month ({formatFeeMonth(feeMonth)}):
           </label>
           <input
             id="dash-month"
@@ -157,14 +160,14 @@ export function DashboardPage() {
                 {summary.today_attendance.present_count} Present •{' '}
                 {summary.today_attendance.late_count} Late •{' '}
                 {summary.today_attendance.absent_count} Absent ({summary.today_attendance.total_marked}{' '}
-                marked on {formatDateDisplay(summary.today_date)})
+                marked on {formatDisplayDate(summary.today_date)})
               </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Collected ({formatMonthDisplay(summary.current_month_fees.fee_month)})
+                  Collected ({formatFeeMonth(summary.current_month_fees.fee_month)})
                 </p>
                 <div className="h-9 w-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
                   <IndianRupee className="h-5 w-5" />
@@ -212,7 +215,7 @@ export function DashboardPage() {
               <div className="flex items-center gap-2">
                 <Clock className="h-5 w-5 text-amber-600 shrink-0" />
                 <h2 className="text-base font-semibold text-slate-900">
-                  Unmarked Batches Today ({formatDateDisplay(summary.today_date)})
+                  Unmarked Batches Today ({formatDisplayDate(summary.today_date)})
                 </h2>
               </div>
               <span className="text-xs font-medium text-slate-500">
@@ -466,9 +469,11 @@ export function DashboardPage() {
                             </p>
                           </td>
                           <td className="py-3 px-3 text-slate-700">{item.batch_name}</td>
-                          <td className="py-3 px-3 font-medium text-slate-800">{item.fee_month}</td>
+                          <td className="py-3 px-3 font-medium text-slate-800">
+                            {formatFeeMonth(item.fee_month)}
+                          </td>
                           <td className="py-3 px-3 text-slate-700">
-                            {formatDateDisplay(item.due_date)}
+                            {formatDisplayDate(item.due_date)}
                           </td>
                           <td className="py-3 px-3">
                             <StatusBadge value="Overdue" label={`${item.days_overdue} days`} />
@@ -486,7 +491,10 @@ export function DashboardPage() {
                               <div className="inline-flex items-center gap-2">
                                 {item.whatsapp_reminder_url && (
                                   <a
-                                    href={item.whatsapp_reminder_url}
+                                    href={formatWhatsAppReminderUrl(
+                                      item.whatsapp_reminder_url,
+                                      item.fee_month,
+                                    )}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 min-h-[40px] text-xs font-semibold text-white hover:bg-emerald-700"
@@ -541,12 +549,14 @@ export function DashboardPage() {
                       <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
                         <div>
                           <span className="text-slate-500">Fee Month: </span>
-                          <span className="font-semibold text-slate-900">{item.fee_month}</span>
+                          <span className="font-semibold text-slate-900">
+                            {formatFeeMonth(item.fee_month)}
+                          </span>
                         </div>
                         <div>
                           <span className="text-slate-500">Due: </span>
                           <span className="font-semibold text-slate-900">
-                            {formatDateDisplay(item.due_date)}
+                            {formatDisplayDate(item.due_date)}
                           </span>
                         </div>
                         <div>
@@ -567,7 +577,10 @@ export function DashboardPage() {
                         <div className="grid grid-cols-2 gap-2">
                           {item.whatsapp_reminder_url ? (
                             <a
-                              href={item.whatsapp_reminder_url}
+                              href={formatWhatsAppReminderUrl(
+                                item.whatsapp_reminder_url,
+                                item.fee_month,
+                              )}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-emerald-700"

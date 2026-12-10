@@ -57,13 +57,21 @@ async def get_attendance_sheet(
     elif actor.role == "operator" and attendance_date < (today - timedelta(days=1)):
         is_editable = False
 
-    students = (
-        await db.execute(
-            select(Student)
-            .where(Student.batch_id == batch_id, Student.status == "Active")
-            .order_by(Student.student_code.asc(), Student.full_name.asc())
-        )
-    ).scalars().all()
+    batch_start_date = getattr(batch, "start_date", None)
+    if batch_start_date is not None and attendance_date < batch_start_date:
+        students = []
+    else:
+        students = (
+            await db.execute(
+                select(Student)
+                .where(
+                    Student.batch_id == batch_id,
+                    Student.status == "Active",
+                    Student.enrollment_date <= attendance_date,
+                )
+                .order_by(Student.student_code.asc(), Student.full_name.asc())
+            )
+        ).scalars().all()
 
     existing_rows = (
         await db.execute(
@@ -148,6 +156,14 @@ async def bulk_upsert_attendance(
                 error_code="STUDENT_NOT_FOUND",
             )
 
+        batch_start_date = getattr(batch, "start_date", None)
+        if batch_start_date is not None and payload.attendance_date < batch_start_date:
+            raise AppException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Attendance date cannot be earlier than student enrollment date",
+                error_code="ATTENDANCE_BEFORE_ENROLLMENT",
+            )
+
         for st in students:
             if st.batch_id != payload.batch_id:
                 raise AppException(
@@ -160,6 +176,13 @@ async def bulk_upsert_attendance(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Student {st.student_code} is Inactive and cannot be marked.",
                     error_code="INACTIVE_STUDENT",
+                )
+            enrollment_date = getattr(st, "enrollment_date", None)
+            if enrollment_date is not None and payload.attendance_date < enrollment_date:
+                raise AppException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Attendance date cannot be earlier than student enrollment date",
+                    error_code="ATTENDANCE_BEFORE_ENROLLMENT",
                 )
 
         now = now_ist()

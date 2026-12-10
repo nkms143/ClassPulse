@@ -6,6 +6,7 @@ import { useToast } from '../components/Toast';
 import { ErrorBanner, LoadingSkeleton } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
 import type { BatchItem, ExportFormat } from '../types/api';
+import { formatFeeMonth } from '../utils/dateFormat';
 import { currentMonthIST, FEE_MONTH_REGEX } from '../utils/format';
 
 export function ReportsPage() {
@@ -89,7 +90,8 @@ export function ReportsPage() {
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="rep-month" className="block text-sm font-medium text-slate-700 mb-1">
-                Month &amp; Year (YYYY-MM) <span className="text-rose-600">*</span>
+                Month &amp; Year ({formatFeeMonth(feeMonth)}){' '}
+                <span className="text-rose-600">*</span>
               </label>
               <input
                 id="rep-month"

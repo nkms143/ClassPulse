@@ -32,8 +32,12 @@ import type {
   ReceiptStatus,
 } from '../types/api';
 import {
+  formatDisplayDate,
+  formatFeeMonth,
+  formatWhatsAppReminderUrl,
+} from '../utils/dateFormat';
+import {
   currentMonthIST,
-  formatDateDisplay,
   formatINR,
   formatWhatsAppDisplay,
 } from '../utils/format';
@@ -182,7 +186,8 @@ export function FeesPage() {
     setRemindingStudentId(studentId);
     try {
       const res = await feesApi.getReminderLink({ student_id: studentId, fee_month: feeMonth });
-      window.open(res.whatsapp_url, '_blank', 'noopener,noreferrer');
+      const formattedUrl = formatWhatsAppReminderUrl(res.whatsapp_url, res.fee_month);
+      window.open(formattedUrl, '_blank', 'noopener,noreferrer');
       showToast(`Opened WhatsApp reminder for ${res.student_name}.`, 'success');
     } catch (err) {
       showToast(
@@ -241,7 +246,7 @@ export function FeesPage() {
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label htmlFor="ledger-month" className="block text-xs font-medium text-slate-600 mb-1">
-                Fee Month
+                Fee Month ({formatFeeMonth(ledgerMonth)})
               </label>
               <input
                 id="ledger-month"
@@ -362,8 +367,9 @@ export function FeesPage() {
                               {row.is_overdue && <StatusBadge value="Overdue" />}
                             </div>
                             <p className="text-xs text-slate-500">
-                              {row.batch_name} • Due: {formatDateDisplay(row.due_date)} • Parent:{' '}
-                              {row.parent_name} ({formatWhatsAppDisplay(row.parent_whatsapp)})
+                              {row.batch_name} • {formatFeeMonth(row.fee_month)} • Due:{' '}
+                              {formatDisplayDate(row.due_date)} • Parent: {row.parent_name} (
+                              {formatWhatsAppDisplay(row.parent_whatsapp)})
                             </p>
                           </div>
 
@@ -474,7 +480,7 @@ export function FeesPage() {
                                     {rcpt.transaction_ref_no
                                       ? ` (Ref: ${rcpt.transaction_ref_no})`
                                       : ''}{' '}
-                                    • {formatDateDisplay(rcpt.payment_date)}
+                                    • {formatDisplayDate(rcpt.payment_date)}
                                   </p>
                                   {rcpt.void_reason && (
                                     <p className="text-xs text-rose-700">
@@ -539,7 +545,7 @@ export function FeesPage() {
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label htmlFor="rcpt-month" className="block text-xs font-medium text-slate-600 mb-1">
-                Fee Month (optional)
+                Fee Month ({rcptMonth ? formatFeeMonth(rcptMonth) : 'All'})
               </label>
               <input
                 id="rcpt-month"
@@ -688,7 +694,9 @@ export function FeesPage() {
                                 {r.student_code} • {r.batch_name}
                               </p>
                             </td>
-                            <td className="py-3 px-3 font-medium text-slate-800">{r.fee_month}</td>
+                            <td className="py-3 px-3 font-medium text-slate-800">
+                              {formatFeeMonth(r.fee_month)}
+                            </td>
                             <td className="py-3 px-3 text-right">
                               <p className="font-bold text-slate-900">{formatINR(r.amount_paid)}</p>
                               <p className="text-xs text-slate-500">
@@ -698,7 +706,7 @@ export function FeesPage() {
                             <td className="py-3 px-3">
                               <p className="text-slate-800">{r.payment_mode}</p>
                               <p className="text-xs text-slate-500">
-                                {formatDateDisplay(r.payment_date)}
+                                {formatDisplayDate(r.payment_date)}
                                 {r.transaction_ref_no ? ` • ${r.transaction_ref_no}` : ''}
                               </p>
                             </td>
@@ -778,7 +786,9 @@ export function FeesPage() {
                           </div>
                           <div>
                             <span className="text-slate-400">Month: </span>
-                            <span className="font-medium text-slate-800">{r.fee_month}</span>
+                            <span className="font-medium text-slate-800">
+                              {formatFeeMonth(r.fee_month)}
+                            </span>
                           </div>
                           <div>
                             <span className="text-slate-400">Mode: </span>
@@ -786,7 +796,7 @@ export function FeesPage() {
                           </div>
                           <div>
                             <span className="text-slate-400">Date: </span>
-                            <span>{formatDateDisplay(r.payment_date)}</span>
+                            <span>{formatDisplayDate(r.payment_date)}</span>
                           </div>
                         </div>
 
