@@ -14,7 +14,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 
 from app.core.config import get_settings
 
@@ -110,7 +110,7 @@ def generate_fee_receipt_pdf(
             c.setFillColor(colors.HexColor("#DC2626"))
         else:
             c.setFillColor(colors.HexColor("#0F172A"))
-        c.drawString(75 * mm, y, str(val)[:85])
+        c.drawString(75 * mm, y, val[:85])
 
         c.setStrokeColor(colors.HexColor("#F1F5F9"))
         c.line(20 * mm, y - 3 * mm, width - 20 * mm, y - 3 * mm)
@@ -188,11 +188,22 @@ def generate_table_report_pdf(
         Spacer(1, 6 * mm),
     ]
 
-    cell_style = styles["BodyText"]
-    cell_style.fontSize = 8
-    cell_style.leading = 10
+    base_body = styles["BodyText"]
+    cell_style = ParagraphStyle(
+        "TableCell",
+        parent=base_body,
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    header_style = ParagraphStyle(
+        "TableHeader",
+        parent=cell_style,
+        fontName="Helvetica-Bold",
+        textColor=colors.white,
+    )
 
-    table_data = [[Paragraph(f"<b>{escape(str(h))}</b>", cell_style) for h in headers]]
+    table_data = [[Paragraph(f"<b>{escape(h)}</b>", header_style) for h in headers]]
     for row in rows:
         table_data.append(
             [
