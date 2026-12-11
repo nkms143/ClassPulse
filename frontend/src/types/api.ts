@@ -25,7 +25,8 @@ export type AuditAction =
   | 'VOID'
   | 'INSTITUTE_PROVISIONED'
   | 'INSTITUTE_SELF_REGISTERED'
-  | 'INSTITUTE_STATUS_UPDATED'
+  | 'INSTITUTE_ACTIVATED'
+  | 'INSTITUTE_SUSPENDED'
   | 'TRIAL_EXTENDED';
 export type ExportFormat = 'xlsx' | 'csv' | 'pdf';
 

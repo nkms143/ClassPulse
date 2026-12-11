@@ -1,26 +1,26 @@
 {
   "audit_status": "PASS",
-  "audit_date": "2026-12-09",
+  "audit_date": "2026-12-11",
+  "contract_version": "2.0.0",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 35,
-  "tests_passed": 35,
+  "tests_executed": 73,
+  "tests_passed": 73,
   "tests_failed": 0,
   "frontend_build_status": "PASS",
   "parity_summary": {
-    "database_models_vs_contract": "PASS (all 7 tables, columns, nullability, FKs, checks, and indexes match)",
-    "alembic_migration_vs_contract": "PASS (0001_initial_schema.py defines all 7 tables and 3 sequences)",
-    "openapi_routes_and_schemas_vs_contract": "PASS (all 32 endpoints, methods, status codes, and nested keys match)",
-    "pydantic_whitespace_trimming_vs_db_checks": "PASS (QA-002 resolved: strip_if_str pre-validators added across User, Batch, Student, and InstituteSettings request schemas)",
-    "pdf_export_special_characters": "PASS (QA-001 resolved: xml.sax.saxutils.escape applied in generate_table_report_pdf)",
-    "typescript_interfaces_vs_contract": "PASS (QA-003 resolved: UserUpdateResponse, BatchCreateResponse, BatchUpdateResponse, and StudentUpdateResponse aligned with contract in types/api.ts and api/endpoints.ts)",
-    "rbac_and_ui_visibility": "PASS (verified across admin, operator, viewer on backend & frontend)",
-    "transactions_and_rollbacks": "PASS (multi-step failure rolls back cleanly without partial records; duplicate inserts return HTTP 409)"
+    "database_models_vs_contract": "PASS (all 8 tables: institutes, users, batches, students, attendance, fee_receipts, audit_logs, registration_otps — columns, nullability, FKs with ON DELETE RESTRICT, checks, and indexes match v2.0.0)",
+    "alembic_migration_vs_contract": "PASS (0001_initial_schema.py + 0002_multitenant_v2.py define all 8 tables, 3 global sequences, composite per-institute unique indexes, and super_admin seed)",
+    "openapi_routes_and_schemas_vs_contract": "PASS (all 38 endpoints API-001 through API-038, methods, status codes, request fields, and nested response keys match 02_system_contract.yaml v2.0.0)",
+    "typescript_interfaces_vs_contract": "PASS (QA-004 resolved: AuditAction union in frontend/src/types/api.ts updated to 'INSTITUTE_ACTIVATED' | 'INSTITUTE_SUSPENDED' matching 02_system_contract.yaml API-031)",
+    "requirements_and_edge_cases_coverage": "PASS (REQ-001 through REQ-022 and EDGE-001 through EDGE-022 verified across backend and frontend)",
+    "transactions_and_rollbacks": "PASS (Flow A, Flow B, fee receipts, and bulk attendance roll back cleanly on failure; duplicate inserts return HTTP 409)"
   },
   "resolved_defects": [
     "QA-001",
     "QA-002",
-    "QA-003"
+    "QA-003",
+    "QA-004"
   ],
   "defects": []
 }

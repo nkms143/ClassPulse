@@ -18,6 +18,7 @@ import { formatDateTimeIST } from '../utils/format';
 
 const ENTITY_TYPES: AuditEntityType[] = [
   'user',
+  'institute',
   'institute_settings',
   'batch',
   'student',
@@ -33,6 +34,11 @@ const AUDIT_ACTIONS: AuditAction[] = [
   'BULK_UPSERT',
   'ALERT_SENT',
   'VOID',
+  'INSTITUTE_PROVISIONED',
+  'INSTITUTE_SELF_REGISTERED',
+  'INSTITUTE_ACTIVATED',
+  'INSTITUTE_SUSPENDED',
+  'TRIAL_EXTENDED',
 ];
 
 export function AuditLogsPage() {
