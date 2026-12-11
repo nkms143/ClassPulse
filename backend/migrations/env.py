@@ -12,7 +12,8 @@ from app.models import (  # noqa: F401
     AuditLog,
     Batch,
     FeeReceipt,
-    InstituteSettings,
+    Institute,
+    RegistrationOtp,
     Student,
     User,
 )
