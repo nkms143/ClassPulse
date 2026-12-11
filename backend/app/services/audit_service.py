@@ -1,4 +1,4 @@
-"""Immutable append-only audit trail service (REQ-015)."""
+"""Immutable append-only audit trail service (REQ-015, REQ-017)."""
 
 from datetime import date
 from typing import Any
@@ -22,12 +22,18 @@ def add_audit_log(
     entity_type: str,
     entity_id: UUID,
     action: str,
+    institute_id: UUID | None = None,
     reason: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> AuditLog:
     """Append an immutable audit log entry within the active database transaction."""
+    resolved_institute_id = institute_id if institute_id is not None else actor.institute_id
+    if resolved_institute_id is None:
+        raise ValueError("institute_id is required when writing audit_logs")
+
     now = now_ist()
     entry = AuditLog(
+        institute_id=resolved_institute_id,
         actor_user_id=actor.id,
         actor_role=actor.role,
         entity_type=entity_type,
@@ -47,6 +53,7 @@ def add_audit_log(
 async def list_audit_logs(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     entity_type: str | None,
     actor_user_id: UUID | None,
     action: str | None,
@@ -55,7 +62,7 @@ async def list_audit_logs(
     page: int,
     page_size: int,
 ) -> AuditLogListResponse:
-    """Query paginated audit logs for admin viewer (API-031)."""
+    """Query paginated audit logs scoped to current_user.institute_id (API-031)."""
     if date_from is not None and date_to is not None and date_from > date_to:
         raise AppException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -63,7 +70,7 @@ async def list_audit_logs(
             error_code="INVALID_DATE_RANGE",
         )
 
-    conditions = []
+    conditions = [AuditLog.institute_id == institute_id]
     if entity_type is not None:
         conditions.append(AuditLog.entity_type == entity_type)
     if actor_user_id is not None:

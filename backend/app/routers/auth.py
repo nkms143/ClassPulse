@@ -1,4 +1,4 @@
-"""Authentication routes (API-001, API-002, REQ-001)."""
+"""Authentication & Flow B self-service registration routes (API-001, API-002, API-033, API-034)."""
 
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,8 +8,21 @@ from app.core.dependencies import require_roles
 from app.core.exceptions import AppException
 from app.core.rate_limit import login_rate_limiter
 from app.models.user import User
-from app.schemas.auth import AuthMeResponse, LoginRequest, LoginResponse
-from app.services.auth_service import authenticate_user
+from app.schemas.auth import (
+    AuthMeResponse,
+    LoginRequest,
+    LoginResponse,
+    RegisterInstituteSendOtpRequest,
+    RegisterInstituteSendOtpResponse,
+    RegisterInstituteVerifyRequest,
+    RegisterInstituteVerifyResponse,
+)
+from app.services.auth_service import (
+    authenticate_user,
+    get_auth_me,
+    send_registration_otp,
+    verify_and_register_institute,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -20,7 +33,7 @@ async def login(
     payload: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Authenticate user via email/password and return signed JWT access token (REQ-001, API-001)."""
+    """Authenticate user via email/password and return signed JWT access token (REQ-001, REQ-021, API-001)."""
     client_ip = request.client.host if request.client else "unknown"
     limited, retry_after = login_rate_limiter.is_rate_limited(client_ip, payload.email)
     if limited:
@@ -44,7 +57,34 @@ async def login(
 
 @router.get("/me", response_model=AuthMeResponse, status_code=status.HTTP_200_OK)
 async def get_me(
-    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("super_admin", "admin", "operator", "viewer")),
 ) -> AuthMeResponse:
-    """Return currently authenticated user profile and canonical role (REQ-001, API-002)."""
-    return AuthMeResponse.model_validate(current_user)
+    """Return currently authenticated user profile and institute lifecycle status (REQ-001, REQ-017, REQ-021, API-002)."""
+    return await get_auth_me(db, current_user)
+
+
+@router.post(
+    "/register-institute/send-otp",
+    response_model=RegisterInstituteSendOtpResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def post_register_institute_send_otp(
+    payload: RegisterInstituteSendOtpRequest,
+    db: AsyncSession = Depends(get_db),
+) -> RegisterInstituteSendOtpResponse:
+    """Flow B Step 1: Send 6-digit verification OTP to prospective institute owner (REQ-020, API-033)."""
+    return await send_registration_otp(db, payload)
+
+
+@router.post(
+    "/register-institute/verify",
+    response_model=RegisterInstituteVerifyResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_register_institute_verify(
+    payload: RegisterInstituteVerifyRequest,
+    db: AsyncSession = Depends(get_db),
+) -> RegisterInstituteVerifyResponse:
+    """Flow B Step 2: Verify OTP and atomically create 14-day Trial institute + admin (REQ-020, API-034)."""
+    return await verify_and_register_institute(db, payload)

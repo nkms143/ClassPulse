@@ -25,6 +25,7 @@ def _make_user(role: str) -> User:
     uid = uuid4()
     return User(
         id=uid,
+        institute_id=None if role == "super_admin" else uuid4(),
         full_name=f"Conc {role.title()}",
         email=f"conc.{role}.{uid.hex[:6]}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -55,11 +56,13 @@ async def test_concurrent_partial_payments_acquire_student_row_lock() -> None:
     )
     inst = SimpleNamespace(
         id=uuid4(),
-        singleton_key="default",
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -140,7 +143,7 @@ async def test_concurrent_partial_payments_acquire_student_row_lock() -> None:
                 return _Result(val=stu)
             if "FROM batches" in sql:
                 return _Result(val=batch)
-            if "FROM institute_settings" in sql:
+            if "FROM institutes" in sql:
                 return _Result(val=inst)
             if "nextval('receipt_no_seq')" in sql:
                 seq_counter += 1
@@ -155,7 +158,11 @@ async def test_concurrent_partial_payments_acquire_student_row_lock() -> None:
 
     app.dependency_overrides[get_db] = override_db
     token, _ = create_access_token(
-        user_id=op.id, email=op.email, full_name=op.full_name, role="operator"
+        user_id=op.id,
+        email=op.email,
+        full_name=op.full_name,
+        role="operator",
+        institute_id=op.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
     payload = {
@@ -197,11 +204,13 @@ async def test_vuln_001_concurrent_void_and_payment_must_serialize_on_student_lo
     )
     inst = SimpleNamespace(
         id=uuid4(),
-        singleton_key="default",
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -353,7 +362,7 @@ async def test_vuln_001_concurrent_void_and_payment_must_serialize_on_student_lo
                 return _Result(rows=visible)
             if "FROM batches" in sql:
                 return _Result(val=batch)
-            if "FROM institute_settings" in sql:
+            if "FROM institutes" in sql:
                 return _Result(val=inst)
             if "nextval('receipt_no_seq')" in sql:
                 return _Result(val=2)

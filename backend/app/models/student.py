@@ -31,6 +31,11 @@ class Student(Base):
         primary_key=True,
         server_default=text("gen_random_uuid()"),
     )
+    institute_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     student_code: Mapped[str] = mapped_column(String(30), nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     normalized_full_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -78,11 +83,13 @@ class Student(Base):
         CheckConstraint("status IN ('Active', 'Inactive')", name="ck_students_status"),
         Index("uq_students_student_code", "student_code", unique=True),
         Index(
-            "uq_students_normalized_name_whatsapp",
+            "uq_students_institute_name_whatsapp",
+            "institute_id",
             "normalized_full_name",
             "parent_whatsapp",
             unique=True,
         ),
         Index("idx_students_batch_status", "batch_id", "status"),
         Index("idx_students_status", "status"),
+        Index("idx_students_institute_status", "institute_id", "status"),
     )

@@ -24,10 +24,10 @@ router = APIRouter(prefix="/batches", tags=["Batches"])
 async def get_batches(
     is_active: bool | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> BatchListResponse:
-    """List tuition batches with active student counts (REQ-003, REQ-004, REQ-006, API-008)."""
-    return await list_batches(db, is_active=is_active)
+    """List tuition batches with active student counts (REQ-003, REQ-017, API-008)."""
+    return await list_batches(db, institute_id=current_user.institute_id, is_active=is_active)
 
 
 @router.post("", response_model=BatchCreateResponse, status_code=status.HTTP_201_CREATED)

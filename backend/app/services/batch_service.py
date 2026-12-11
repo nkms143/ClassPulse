@@ -23,11 +23,13 @@ from app.schemas.batch import (
 from app.services.audit_service import add_audit_log
 
 
-async def list_batches(db: AsyncSession, *, is_active: bool | None) -> BatchListResponse:
-    """List batches along with each batch's active student count (API-008)."""
+async def list_batches(
+    db: AsyncSession, *, institute_id: UUID, is_active: bool | None
+) -> BatchListResponse:
+    """List batches scoped to current_user.institute_id with active student count (API-008)."""
     active_count_subq = (
         select(Student.batch_id, func.count(Student.id).label("active_count"))
-        .where(Student.status == "Active")
+        .where(Student.institute_id == institute_id, Student.status == "Active")
         .group_by(Student.batch_id)
         .subquery()
     )
@@ -38,6 +40,7 @@ async def list_batches(db: AsyncSession, *, is_active: bool | None) -> BatchList
             func.coalesce(active_count_subq.c.active_count, 0).label("active_student_count"),
         )
         .outerjoin(active_count_subq, Batch.id == active_count_subq.c.batch_id)
+        .where(Batch.institute_id == institute_id)
         .order_by(Batch.is_active.desc(), Batch.batch_name.asc())
     )
     if is_active is not None:
@@ -77,8 +80,9 @@ async def create_batch(
             existing = (
                 await db.execute(
                     select(Batch.id).where(
+                        Batch.institute_id == actor.institute_id,
                         func.lower(func.regexp_replace(func.btrim(Batch.batch_name), r"\s+", " ", "g"))
-                        == norm_name
+                        == norm_name,
                     )
                 )
             ).scalar_one_or_none()
@@ -91,6 +95,7 @@ async def create_batch(
 
             now = now_ist()
             batch = Batch(
+                institute_id=actor.institute_id,
                 batch_name=cleaned_name,
                 schedule_description=cleaned_sched,
                 default_monthly_fee=payload.default_monthly_fee,
@@ -131,7 +136,11 @@ async def update_batch(
     try:
         async with db.begin():
             batch = (
-                await db.execute(select(Batch).where(Batch.id == batch_id).with_for_update())
+                await db.execute(
+                    select(Batch)
+                    .where(Batch.id == batch_id, Batch.institute_id == actor.institute_id)
+                    .with_for_update()
+                )
             ).scalar_one_or_none()
             if batch is None:
                 raise AppException(
@@ -144,7 +153,9 @@ async def update_batch(
                 active_students = (
                     await db.execute(
                         select(func.count(Student.id)).where(
-                            Student.batch_id == batch_id, Student.status == "Active"
+                            Student.batch_id == batch_id,
+                            Student.institute_id == actor.institute_id,
+                            Student.status == "Active",
                         )
                     )
                 ).scalar_one()
@@ -164,6 +175,7 @@ async def update_batch(
                 conflict = (
                     await db.execute(
                         select(Batch.id).where(
+                            Batch.institute_id == actor.institute_id,
                             Batch.id != batch_id,
                             func.lower(
                                 func.regexp_replace(func.btrim(Batch.batch_name), r"\s+", " ", "g")

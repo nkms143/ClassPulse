@@ -43,7 +43,11 @@ async def get_attendance_sheet(
             error_code="FUTURE_ATTENDANCE_DATE",
         )
 
-    batch = (await db.execute(select(Batch).where(Batch.id == batch_id))).scalar_one_or_none()
+    batch = (
+        await db.execute(
+            select(Batch).where(Batch.id == batch_id, Batch.institute_id == actor.institute_id)
+        )
+    ).scalar_one_or_none()
     if batch is None:
         raise AppException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -65,6 +69,7 @@ async def get_attendance_sheet(
             await db.execute(
                 select(Student)
                 .where(
+                    Student.institute_id == actor.institute_id,
                     Student.batch_id == batch_id,
                     Student.status == "Active",
                     Student.enrollment_date <= attendance_date,
@@ -76,6 +81,7 @@ async def get_attendance_sheet(
     existing_rows = (
         await db.execute(
             select(Attendance).where(
+                Attendance.institute_id == actor.institute_id,
                 Attendance.batch_id == batch_id,
                 Attendance.attendance_date == attendance_date,
             )
@@ -133,7 +139,11 @@ async def bulk_upsert_attendance(
 
     async with db.begin():
         batch = (
-            await db.execute(select(Batch).where(Batch.id == payload.batch_id))
+            await db.execute(
+                select(Batch).where(
+                    Batch.id == payload.batch_id, Batch.institute_id == actor.institute_id
+                )
+            )
         ).scalar_one_or_none()
         if batch is None:
             raise AppException(
@@ -145,7 +155,12 @@ async def bulk_upsert_attendance(
         sorted_records = sorted(payload.records, key=lambda rec: str(rec.student_id))
         requested_ids = [rec.student_id for rec in sorted_records]
         students = (
-            await db.execute(select(Student).where(Student.id.in_(requested_ids)))
+            await db.execute(
+                select(Student).where(
+                    Student.id.in_(requested_ids),
+                    Student.institute_id == actor.institute_id,
+                )
+            )
         ).scalars().all()
         students_by_id = {st.id: st for st in students}
 
@@ -193,6 +208,7 @@ async def bulk_upsert_attendance(
             att_code = f"ATT-{date_str}-{int(seq_val):05d}"
             values_to_upsert.append(
                 {
+                    "institute_id": actor.institute_id,
                     "attendance_code": att_code,
                     "attendance_date": payload.attendance_date,
                     "batch_id": payload.batch_id,
@@ -263,6 +279,7 @@ async def bulk_upsert_attendance(
 async def list_attendance_logs(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     date_from: date | None,
     date_to: date | None,
     batch_id: UUID | None,
@@ -272,7 +289,7 @@ async def list_attendance_logs(
     page: int,
     page_size: int,
 ) -> AttendanceListResponse:
-    """List searchable, filterable attendance history (API-017)."""
+    """List searchable, filterable attendance history scoped to institute_id (API-017)."""
     if date_from is not None and date_to is not None and date_from > date_to:
         raise AppException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -280,7 +297,7 @@ async def list_attendance_logs(
             error_code="INVALID_DATE_RANGE",
         )
 
-    conditions = []
+    conditions = [Attendance.institute_id == institute_id]
     if date_from is not None:
         conditions.append(Attendance.attendance_date >= date_from)
     if date_to is not None:
@@ -348,7 +365,10 @@ async def send_absent_alert(
                 select(Attendance, Student, Batch)
                 .join(Student, Attendance.student_id == Student.id)
                 .join(Batch, Attendance.batch_id == Batch.id)
-                .where(Attendance.id == attendance_id)
+                .where(
+                    Attendance.id == attendance_id,
+                    Attendance.institute_id == actor.institute_id,
+                )
                 .with_for_update(of=Attendance)
             )
         ).one_or_none()

@@ -77,6 +77,7 @@ def _make_admin() -> User:
     now = datetime.now(timezone.utc)
     return User(
         id=uuid4(),
+        institute_id=uuid4(),
         full_name="Roster Admin",
         email=f"roster.admin.{uuid4().hex[:6]}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -132,6 +133,15 @@ async def test_attendance_sheet_roster_excludes_students_enrolled_after_date() -
         sql = str(stmt)
         if "FROM users" in sql:
             return _FakeResult(value=admin)
+        if "FROM institutes" in sql:
+            return _FakeResult(
+                value=SimpleNamespace(
+                    id=admin.institute_id,
+                    plan_status="Active",
+                    trial_ends_at=None,
+                    is_active=True,
+                )
+            )
         if "FROM batches" in sql:
             return _FakeResult(value=batch)
         if "FROM students" in sql:
@@ -147,7 +157,11 @@ async def test_attendance_sheet_roster_excludes_students_enrolled_after_date() -
     session = _FakeSession(exec_fn)
     _override_db(session)
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -207,6 +221,15 @@ async def test_bulk_attendance_rejects_pre_enrollment_date_with_422_and_allows_o
         sql = str(stmt)
         if "FROM users" in sql:
             return _FakeResult(value=admin)
+        if "FROM institutes" in sql:
+            return _FakeResult(
+                value=SimpleNamespace(
+                    id=admin.institute_id,
+                    plan_status="Active",
+                    trial_ends_at=None,
+                    is_active=True,
+                )
+            )
         if "FROM batches" in sql:
             return _FakeResult(value=batch)
         if "FROM students" in sql:
@@ -236,7 +259,11 @@ async def test_bulk_attendance_rejects_pre_enrollment_date_with_422_and_allows_o
 
     _override_db(_FakeSession(exec_fn))
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
 

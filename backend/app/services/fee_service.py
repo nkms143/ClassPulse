@@ -41,12 +41,13 @@ from app.schemas.fee import (
 )
 from app.services.audit_service import add_audit_log
 from app.services.pdf_service import generate_fee_receipt_pdf
-from app.services.settings_service import get_or_create_institute_settings
+from app.services.settings_service import get_institute_by_id
 
 
 async def get_monthly_fee_ledger(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     fee_month: str,
     batch_id: UUID | None,
     status_filter: str | None,
@@ -54,21 +55,22 @@ async def get_monthly_fee_ledger(
     page: int,
     page_size: int,
 ) -> FeeLedgerResponse:
-    """Compute monthly fee ledger per student with clamped due dates and overdue flags (API-019)."""
+    """Compute monthly fee ledger per student scoped to institute_id (API-019)."""
     _, month_end = month_start_end(fee_month)
     today = today_ist()
 
     students_with_receipts_subq = (
         select(FeeReceipt.student_id)
-        .where(FeeReceipt.fee_month == fee_month)
+        .where(FeeReceipt.institute_id == institute_id, FeeReceipt.fee_month == fee_month)
         .distinct()
     )
 
     conditions = [
+        Student.institute_id == institute_id,
         or_(
             (Student.status == "Active") & (Student.enrollment_date <= month_end),
             Student.id.in_(students_with_receipts_subq),
-        )
+        ),
     ]
     if batch_id is not None:
         conditions.append(Student.batch_id == batch_id)
@@ -179,6 +181,7 @@ async def get_monthly_fee_ledger(
 async def list_fee_receipts(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     fee_month: str | None,
     batch_id: UUID | None,
     student_id: UUID | None,
@@ -188,8 +191,8 @@ async def list_fee_receipts(
     page: int,
     page_size: int,
 ) -> FeeReceiptListResponse:
-    """List fee receipts with multi-filter search and pagination (API-020)."""
-    conditions = []
+    """List fee receipts scoped to institute_id with multi-filter search (API-020)."""
+    conditions = [FeeReceipt.institute_id == institute_id]
     if fee_month is not None:
         conditions.append(FeeReceipt.fee_month == fee_month)
     if batch_id is not None:
@@ -288,7 +291,9 @@ async def create_fee_receipt(
     async with db.begin():
         student = (
             await db.execute(
-                select(Student).where(Student.id == payload.student_id).with_for_update()
+                select(Student)
+                .where(Student.id == payload.student_id, Student.institute_id == actor.institute_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if student is None:
@@ -343,6 +348,7 @@ async def create_fee_receipt(
 
         now = now_ist()
         receipt = FeeReceipt(
+            institute_id=actor.institute_id,
             receipt_no=receipt_no,
             student_id=student.id,
             batch_id=student.batch_id,
@@ -366,7 +372,7 @@ async def create_fee_receipt(
         db.add(receipt)
         await db.flush()
 
-        institute = await get_or_create_institute_settings(db)
+        institute = await get_institute_by_id(db, actor.institute_id)
         _, storage_key = generate_fee_receipt_pdf(
             receipt_id=receipt.id,
             receipt_no=receipt.receipt_no,
@@ -439,7 +445,10 @@ async def void_fee_receipt(
     async with db.begin():
         raw_student_ref = (
             await db.execute(
-                select(FeeReceipt.student_id).where(FeeReceipt.id == receipt_id)
+                select(FeeReceipt.student_id).where(
+                    FeeReceipt.id == receipt_id,
+                    FeeReceipt.institute_id == actor.institute_id,
+                )
             )
         ).scalar_one_or_none()
         if raw_student_ref is None:
@@ -453,7 +462,9 @@ async def void_fee_receipt(
         # Acquire Student lock BEFORE FeeReceipt lock to match create_fee_receipt lock order (VULN-001)
         student = (
             await db.execute(
-                select(Student).where(Student.id == student_id).with_for_update()
+                select(Student)
+                .where(Student.id == student_id, Student.institute_id == actor.institute_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if student is None:
@@ -465,7 +476,9 @@ async def void_fee_receipt(
 
         receipt = (
             await db.execute(
-                select(FeeReceipt).where(FeeReceipt.id == receipt_id).with_for_update()
+                select(FeeReceipt)
+                .where(FeeReceipt.id == receipt_id, FeeReceipt.institute_id == actor.institute_id)
+                .with_for_update()
             )
         ).scalar_one_or_none()
         if receipt is None:
@@ -508,7 +521,7 @@ async def void_fee_receipt(
         total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
         balance_remaining = _q(max(Decimal("0.00"), amount_due - total_paid))
 
-        institute = await get_or_create_institute_settings(db)
+        institute = await get_institute_by_id(db, actor.institute_id)
         _, storage_key = generate_fee_receipt_pdf(
             receipt_id=receipt.id,
             receipt_no=receipt.receipt_no,
@@ -561,14 +574,16 @@ async def void_fee_receipt(
     )
 
 
-async def get_fee_receipt_pdf(db: AsyncSession, receipt_id: UUID) -> tuple[bytes, str]:
-    """Generate and return PDF bytes + receipt_no for an existing fee receipt (API-026)."""
+async def get_fee_receipt_pdf(
+    db: AsyncSession, receipt_id: UUID, *, institute_id: UUID
+) -> tuple[bytes, str]:
+    """Generate and return PDF bytes + receipt_no scoped to institute_id (API-026)."""
     row = (
         await db.execute(
             select(FeeReceipt, Student, Batch)
             .join(Student, FeeReceipt.student_id == Student.id)
             .join(Batch, FeeReceipt.batch_id == Batch.id)
-            .where(FeeReceipt.id == receipt_id)
+            .where(FeeReceipt.id == receipt_id, FeeReceipt.institute_id == institute_id)
         )
     ).one_or_none()
     if row is None:
@@ -592,7 +607,7 @@ async def get_fee_receipt_pdf(db: AsyncSession, receipt_id: UUID) -> tuple[bytes
     total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
     balance_remaining = _q(max(Decimal("0.00"), amount_due - total_paid))
 
-    institute = await get_or_create_institute_settings(db)
+    institute = await get_institute_by_id(db, institute_id)
     pdf_bytes, _ = generate_fee_receipt_pdf(
         receipt_id=receipt.id,
         receipt_no=receipt.receipt_no,
@@ -619,10 +634,14 @@ async def get_fee_receipt_pdf(db: AsyncSession, receipt_id: UUID) -> tuple[bytes
 
 
 async def get_fee_reminder_link(
-    db: AsyncSession, *, student_id: UUID, fee_month: str
+    db: AsyncSession, *, institute_id: UUID, student_id: UUID, fee_month: str
 ) -> FeeReminderLinkResponse:
     """Compute pending balance and construct pre-filled wa.me fee reminder link (API-027)."""
-    student = (await db.execute(select(Student).where(Student.id == student_id))).scalar_one_or_none()
+    student = (
+        await db.execute(
+            select(Student).where(Student.id == student_id, Student.institute_id == institute_id)
+        )
+    ).scalar_one_or_none()
     if student is None:
         raise AppException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -650,7 +669,7 @@ async def get_fee_reminder_link(
             error_code="NO_BALANCE_DUE",
         )
 
-    institute = await get_or_create_institute_settings(db)
+    institute = await get_institute_by_id(db, institute_id)
     message = (
         f"Dear {student.parent_name}, fee reminder for {student.full_name} "
         f"({student.student_code}) for {fee_month}: Pending amount is INR {pending_amount:,.2f}. "

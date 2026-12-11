@@ -4,13 +4,15 @@ from app.models.attendance import Attendance
 from app.models.audit_log import AuditLog
 from app.models.batch import Batch
 from app.models.fee_receipt import FeeReceipt
-from app.models.institute_settings import InstituteSettings
+from app.models.institute import Institute
+from app.models.registration_otp import RegistrationOtp
 from app.models.student import Student
 from app.models.user import User
 
 __all__ = [
     "User",
-    "InstituteSettings",
+    "Institute",
+    "RegistrationOtp",
     "Batch",
     "Student",
     "Attendance",

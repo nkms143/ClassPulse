@@ -26,10 +26,10 @@ router = APIRouter(prefix="/settings", tags=["Institute Settings"])
 )
 async def get_institute_settings(
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> InstituteSettingsGetResponse:
-    """Retrieve singleton institute settings including UPI ID (REQ-003, REQ-011, REQ-012, API-006)."""
-    return await get_institute_settings_response(db)
+    """Retrieve tenant institute settings including UPI ID (REQ-003, REQ-017, API-006)."""
+    return await get_institute_settings_response(db, current_user.institute_id)
 
 
 @router.put(

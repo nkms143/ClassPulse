@@ -21,11 +21,13 @@ def _make_fake_user(role: str, is_active: bool = True) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
         id=uuid4(),
+        institute_id=None if role == "super_admin" else uuid4(),
         full_name=f"Test {role.title()}",
         email=f"{role}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
         role=role,
         is_active=is_active,
+        token_version=1,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -35,9 +37,28 @@ def _make_fake_user(role: str, is_active: bool = True) -> SimpleNamespace:
 
 def _mock_db_returning_user(user: SimpleNamespace | None) -> AsyncMock:
     session = AsyncMock()
-    scalar_result = MagicMock()
-    scalar_result.scalar_one_or_none.return_value = user
-    session.execute.return_value = scalar_result
+    active_inst = (
+        SimpleNamespace(
+            id=user.institute_id,
+            institute_name="Test Institute",
+            plan_status="Active",
+            trial_ends_at=None,
+            is_active=True,
+        )
+        if user is not None and user.institute_id is not None
+        else None
+    )
+
+    def _exec(stmt):
+        sql = str(stmt)
+        res = MagicMock()
+        if "FROM institutes" in sql:
+            res.scalar_one_or_none.return_value = active_inst
+        else:
+            res.scalar_one_or_none.return_value = user
+        return res
+
+    session.execute.side_effect = _exec
     session.expunge = MagicMock()
     session.rollback = AsyncMock()
     return session
@@ -78,6 +99,7 @@ async def test_expired_deactivated_and_role_mismatch_jwt_rejected_with_401() -> 
         "email": active_admin.email,
         "full_name": active_admin.full_name,
         "role": "admin",
+        "institute_id": str(active_admin.institute_id),
         "iat": int((datetime.now(timezone.utc) - timedelta(hours=10)).timestamp()),
         "exp": int((datetime.now(timezone.utc) - timedelta(hours=1)).timestamp()),
     }
@@ -102,6 +124,7 @@ async def test_expired_deactivated_and_role_mismatch_jwt_rejected_with_401() -> 
             email=op_user.email,
             full_name=op_user.full_name,
             role="admin",
+            institute_id=op_user.institute_id,
         )
 
         async def override_op() -> AsyncGenerator[AsyncMock, None]:
@@ -120,6 +143,7 @@ async def test_expired_deactivated_and_role_mismatch_jwt_rejected_with_401() -> 
             email=inactive_user.email,
             full_name=inactive_user.full_name,
             role="operator",
+            institute_id=inactive_user.institute_id,
         )
 
         async def override_inactive() -> AsyncGenerator[AsyncMock, None]:
@@ -142,16 +166,25 @@ async def test_operator_and_viewer_rbac_forbidden_matrix() -> None:
     admin_user = _make_fake_user("admin", is_active=True)
 
     op_token, _ = create_access_token(
-        user_id=op_user.id, email=op_user.email, full_name=op_user.full_name, role="operator"
+        user_id=op_user.id,
+        email=op_user.email,
+        full_name=op_user.full_name,
+        role="operator",
+        institute_id=op_user.institute_id,
     )
     viewer_token, _ = create_access_token(
         user_id=viewer_user.id,
         email=viewer_user.email,
         full_name=viewer_user.full_name,
         role="viewer",
+        institute_id=viewer_user.institute_id,
     )
     admin_token, _ = create_access_token(
-        user_id=admin_user.id, email=admin_user.email, full_name=admin_user.full_name, role="admin"
+        user_id=admin_user.id,
+        email=admin_user.email,
+        full_name=admin_user.full_name,
+        role="admin",
+        institute_id=admin_user.institute_id,
     )
 
     sample_id = uuid4()

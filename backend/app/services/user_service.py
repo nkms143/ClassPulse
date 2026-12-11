@@ -25,14 +25,15 @@ from app.services.audit_service import add_audit_log
 async def list_users(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     role: str | None,
     is_active: bool | None,
     search: str | None,
     page: int,
     page_size: int,
 ) -> UserListResponse:
-    """List paginated users with optional role, active status, and search filters."""
-    conditions = []
+    """List paginated users scoped to current_user.institute_id."""
+    conditions = [User.institute_id == institute_id]
     if role is not None:
         conditions.append(User.role == role)
     if is_active is not None:
@@ -84,6 +85,7 @@ async def create_user(
 
             now = now_ist()
             user = User(
+                institute_id=actor.institute_id,
                 full_name=cleaned_name,
                 email=normalized_email,
                 password_hash=hash_password(payload.password),
@@ -120,7 +122,11 @@ async def update_user(
 ) -> UserUpdateResponse:
     """Update a user's details, role, password, or active status atomically."""
     async with db.begin():
-        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        user = (
+            await db.execute(
+                select(User).where(User.id == user_id, User.institute_id == actor.institute_id)
+            )
+        ).scalar_one_or_none()
         if user is None:
             raise AppException(
                 status_code=status.HTTP_404_NOT_FOUND,

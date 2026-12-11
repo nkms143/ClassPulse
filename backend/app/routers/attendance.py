@@ -61,11 +61,12 @@ async def get_attendance_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> AttendanceListResponse:
-    """List searchable, filterable attendance history (REQ-007, REQ-016, API-017)."""
+    """List searchable, filterable attendance history (REQ-007, REQ-017, API-017)."""
     return await list_attendance_logs(
         db,
+        institute_id=current_user.institute_id,
         date_from=date_from,
         date_to=date_to,
         batch_id=batch_id,

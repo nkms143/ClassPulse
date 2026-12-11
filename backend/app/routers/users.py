@@ -29,11 +29,17 @@ async def get_users(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(require_roles("admin")),
 ) -> UserListResponse:
-    """List staff and auditor user accounts (REQ-002, API-003)."""
+    """List staff and auditor user accounts (REQ-002, REQ-017, API-003)."""
     return await list_users(
-        db, role=role, is_active=is_active, search=search, page=page, page_size=page_size
+        db,
+        institute_id=current_user.institute_id,
+        role=role,
+        is_active=is_active,
+        search=search,
+        page=page,
+        page_size=page_size,
     )
 
 

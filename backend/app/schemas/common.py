@@ -10,7 +10,9 @@ MoneyDecimal = Annotated[
     PlainSerializer(lambda v: float(Decimal(v).quantize(Decimal("0.01"))), return_type=float, when_used="json"),
 ]
 
+CanonicalRoleType = Literal["super_admin", "admin", "operator", "viewer"]
 RoleType = Literal["admin", "operator", "viewer"]
+PlanStatusType = Literal["Trial", "Active", "Suspended"]
 StudentStatusType = Literal["Active", "Inactive"]
 AttendanceStatusType = Literal["Present", "Absent", "Late"]
 PaymentModeType = Literal["UPI", "Cash", "Bank Transfer"]
@@ -18,10 +20,27 @@ ReceiptStatusType = Literal["Paid", "Partial", "Voided"]
 LedgerStatusType = Literal["Paid", "Partial", "Pending"]
 ExportFormatType = Literal["xlsx", "csv", "pdf"]
 AuditEntityType = Literal[
-    "user", "institute_settings", "batch", "student", "attendance", "fee_receipt"
+    "user",
+    "institute_settings",
+    "institute",
+    "batch",
+    "student",
+    "attendance",
+    "fee_receipt",
 ]
 AuditActionType = Literal[
-    "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID"
+    "CREATE",
+    "UPDATE",
+    "DEACTIVATE",
+    "REACTIVATE",
+    "BULK_UPSERT",
+    "ALERT_SENT",
+    "VOID",
+    "INSTITUTE_PROVISIONED",
+    "INSTITUTE_SELF_REGISTERED",
+    "INSTITUTE_ACTIVATED",
+    "INSTITUTE_SUSPENDED",
+    "TRIAL_EXTENDED",
 ]
 
 EMAIL_REGEX = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"

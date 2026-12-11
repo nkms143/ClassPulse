@@ -59,14 +59,17 @@ def _to_xlsx_bytes(sheet_title: str, headers: list[str], rows: list[list[Any]]) 
 async def export_monthly_fee_ledger(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     fee_month: str,
     batch_id: UUID | None,
     export_format: str,
 ) -> tuple[bytes, str, str]:
-    """Export monthly financial fee ledger in xlsx, csv, or pdf (API-029)."""
+    """Export monthly financial fee ledger scoped to institute_id (API-029)."""
     if batch_id is not None:
         batch_exists = (
-            await db.execute(select(Batch.id).where(Batch.id == batch_id))
+            await db.execute(
+                select(Batch.id).where(Batch.id == batch_id, Batch.institute_id == institute_id)
+            )
         ).scalar_one_or_none()
         if batch_exists is None:
             raise AppException(
@@ -75,7 +78,10 @@ async def export_monthly_fee_ledger(
                 error_code="BATCH_NOT_FOUND",
             )
 
-    conditions = [FeeReceipt.fee_month == fee_month]
+    conditions = [
+        FeeReceipt.institute_id == institute_id,
+        FeeReceipt.fee_month == fee_month,
+    ]
     if batch_id is not None:
         conditions.append(FeeReceipt.batch_id == batch_id)
 
@@ -156,14 +162,17 @@ async def export_monthly_fee_ledger(
 async def export_monthly_attendance_report(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     fee_month: str,
     batch_id: UUID | None,
     export_format: str,
 ) -> tuple[bytes, str, str]:
-    """Export monthly attendance summary report in xlsx, csv, or pdf (API-030)."""
+    """Export monthly attendance summary report scoped to institute_id (API-030)."""
     if batch_id is not None:
         batch_exists = (
-            await db.execute(select(Batch.id).where(Batch.id == batch_id))
+            await db.execute(
+                select(Batch.id).where(Batch.id == batch_id, Batch.institute_id == institute_id)
+            )
         ).scalar_one_or_none()
         if batch_exists is None:
             raise AppException(
@@ -175,6 +184,7 @@ async def export_monthly_attendance_report(
     month_start, month_end = month_start_end(fee_month)
 
     att_conditions = [
+        Attendance.institute_id == institute_id,
         Attendance.attendance_date >= month_start,
         Attendance.attendance_date <= month_end,
     ]
@@ -194,10 +204,11 @@ async def export_monthly_attendance_report(
         counts_by_student[att.student_id][att.status] += 1
 
     stu_conditions = [
+        Student.institute_id == institute_id,
         or_(
             (Student.status == "Active") & (Student.enrollment_date <= month_end),
             Student.id.in_(att_student_ids) if att_student_ids else Student.id.is_(None),
-        )
+        ),
     ]
     if batch_id is not None:
         stu_conditions.append(Student.batch_id == batch_id)

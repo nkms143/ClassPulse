@@ -29,6 +29,11 @@ class Attendance(Base):
         primary_key=True,
         server_default=text("gen_random_uuid()"),
     )
+    institute_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     attendance_code: Mapped[str] = mapped_column(String(30), nullable=False)
     attendance_date: Mapped[date] = mapped_column(Date, nullable=False)
     batch_id: Mapped[uuid.UUID] = mapped_column(
@@ -76,4 +81,10 @@ class Attendance(Base):
         Index("uq_attendance_code", "attendance_code", unique=True),
         Index("idx_attendance_date_batch", "attendance_date", "batch_id"),
         Index("idx_attendance_status_date", "status", "attendance_date"),
+        Index(
+            "idx_attendance_institute_date_batch",
+            "institute_id",
+            "attendance_date",
+            "batch_id",
+        ),
     )

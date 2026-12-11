@@ -35,11 +35,12 @@ async def get_students(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> StudentListResponse:
-    """Search and filter student profiles (REQ-004, REQ-005, REQ-016, API-011)."""
+    """Search and filter student profiles (REQ-004, REQ-005, REQ-017, API-011)."""
     return await list_students(
         db,
+        institute_id=current_user.institute_id,
         batch_id=batch_id,
         status_filter=status_filter,
         search=search,
@@ -52,10 +53,10 @@ async def get_students(
 async def get_student(
     student_id: UUID,
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> StudentDetailResponse:
-    """Retrieve a single student profile (REQ-004, REQ-005, API-012)."""
-    return await get_student_detail(db, student_id)
+    """Retrieve a single student profile (REQ-004, REQ-005, REQ-017, API-012)."""
+    return await get_student_detail(db, student_id, institute_id=current_user.institute_id)
 
 
 @router.post("", response_model=StudentCreateResponse, status_code=status.HTTP_201_CREATED)

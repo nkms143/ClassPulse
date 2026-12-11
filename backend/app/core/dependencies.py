@@ -12,16 +12,38 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.core.security import decode_access_token
+from app.core.utils import now_ist
+from app.models.institute import Institute
 from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def validate_institute_access(institute: Institute | None) -> None:
+    """Enforce SaaS subscription and trial lifecycle lockout (REQ-021, EDGE-022)."""
+    if institute is None or not institute.is_active or institute.plan_status == "Suspended":
+        raise AppException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your institute account is currently suspended or inactive. Please contact support.",
+            error_code="INSTITUTE_SUSPENDED",
+        )
+    if (
+        institute.plan_status == "Trial"
+        and institute.trial_ends_at is not None
+        and institute.trial_ends_at < now_ist()
+    ):
+        raise AppException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your 14-day free trial has expired. Please contact support to activate your subscription.",
+            error_code="TRIAL_EXPIRED",
+        )
 
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Validate Bearer JWT, verify user existence/active status/role match in DB (REQ-001, EDGE-010)."""
+    """Validate Bearer JWT, verify user/institute status & claims in DB (REQ-001, REQ-017, REQ-021)."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -35,6 +57,8 @@ async def get_current_user(
         user_id = UUID(str(payload["user_id"]))
         sub_id = UUID(str(payload["sub"]))
         token_role = str(payload["role"])
+        raw_inst = payload.get("institute_id")
+        token_institute_id = UUID(str(raw_inst)) if raw_inst is not None else None
         raw_tv = payload.get("token_version", 1)
         if isinstance(raw_tv, bool) or not isinstance(raw_tv, int):
             raise ValueError("Invalid token_version claim")
@@ -62,13 +86,26 @@ async def get_current_user(
     if user_token_version is None:
         user_token_version = 1
 
-    if user is None or not user.is_active or user.role != token_role or user_token_version != token_version:
+    if (
+        user is None
+        or not user.is_active
+        or user.role != token_role
+        or user.institute_id != token_institute_id
+        or user_token_version != token_version
+    ):
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User session is invalid or deactivated.",
             error_code="UNAUTHORIZED",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if user.role in ("admin", "operator", "viewer"):
+        inst_result = await db.execute(
+            select(Institute).where(Institute.id == user.institute_id)
+        )
+        institute = inst_result.scalar_one_or_none()
+        validate_institute_access(institute)
 
     # Detach read-only user and close implicit read transaction so route services can use
     # top-level `async with db.begin():` cleanly.

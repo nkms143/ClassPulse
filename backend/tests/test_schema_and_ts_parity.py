@@ -14,7 +14,8 @@ from app.models import (
     AuditLog,
     Batch,
     FeeReceipt,
-    InstituteSettings,
+    Institute,
+    RegistrationOtp,
     Student,
     User,
 )
@@ -28,7 +29,8 @@ CONTRACT = yaml.safe_load((ROOT_DIR / "02_system_contract.yaml").read_text(encod
 
 MODEL_MAP = {
     "users": User,
-    "institute_settings": InstituteSettings,
+    "institutes": Institute,
+    "registration_otps": RegistrationOtp,
     "batches": Batch,
     "students": Student,
     "attendance": Attendance,
@@ -70,15 +72,20 @@ def test_sqlalchemy_models_match_contract_tables_and_columns() -> None:
 
 
 def test_alembic_migration_contains_all_tables_and_sequences() -> None:
-    """Verify 0001_initial_schema.py defines all contract tables and sequences."""
-    migration_path = ROOT_DIR / "backend" / "migrations" / "versions" / "0001_initial_schema.py"
-    text = migration_path.read_text(encoding="utf-8")
+    """Verify Alembic migrations define all contract tables and sequences."""
+    m1 = (ROOT_DIR / "backend" / "migrations" / "versions" / "0001_initial_schema.py").read_text(
+        encoding="utf-8"
+    )
+    m2 = (ROOT_DIR / "backend" / "migrations" / "versions" / "0002_multitenant_v2.py").read_text(
+        encoding="utf-8"
+    )
+    combined = m1 + "\n" + m2
 
     for seq in CONTRACT["database_sequences"]:
-        assert seq["name"] in text, f"Sequence {seq['name']} missing in migration"
+        assert seq["name"] in combined, f"Sequence {seq['name']} missing in migration"
 
     for table_name in CONTRACT["database_tables"].keys():
-        assert f'"{table_name}"' in text, f"Table {table_name} missing in migration"
+        assert f'"{table_name}"' in combined, f"Table {table_name} missing in migration"
 
 
 def test_openapi_nested_schemas_and_request_fields_match_contract() -> None:

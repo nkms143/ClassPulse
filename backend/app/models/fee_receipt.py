@@ -30,6 +30,11 @@ class FeeReceipt(Base):
         primary_key=True,
         server_default=text("gen_random_uuid()"),
     )
+    institute_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     receipt_no: Mapped[str] = mapped_column(String(40), nullable=False)
     student_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -100,4 +105,10 @@ class FeeReceipt(Base):
         Index("idx_fee_receipts_student_month", "student_id", "fee_month"),
         Index("idx_fee_receipts_month_status", "fee_month", "status"),
         Index("idx_fee_receipts_payment_date", "payment_date"),
+        Index(
+            "idx_fee_receipts_institute_month_status",
+            "institute_id",
+            "fee_month",
+            "status",
+        ),
     )

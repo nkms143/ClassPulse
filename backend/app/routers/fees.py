@@ -45,11 +45,12 @@ async def get_ledger(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> FeeLedgerResponse:
-    """View monthly fee ledger per student (REQ-009, REQ-012, REQ-013, REQ-016, API-019)."""
+    """View monthly fee ledger per student (REQ-009, REQ-012, REQ-017, API-019)."""
     return await get_monthly_fee_ledger(
         db,
+        institute_id=current_user.institute_id,
         fee_month=fee_month,
         batch_id=batch_id,
         status_filter=status_filter,
@@ -70,11 +71,12 @@ async def get_receipts(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> FeeReceiptListResponse:
-    """List fee receipts with multi-filter search (REQ-009, REQ-010, REQ-016, API-020)."""
+    """List fee receipts with multi-filter search (REQ-009, REQ-010, REQ-017, API-020)."""
     return await list_fee_receipts(
         db,
+        institute_id=current_user.institute_id,
         fee_month=fee_month,
         batch_id=batch_id,
         student_id=student_id,
@@ -167,10 +169,12 @@ async def delete_receipt_immutable(
 async def download_receipt_pdf(
     receipt_id: UUID,
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> Response:
-    """Download fee receipt PDF with VOID watermark if voided (REQ-011, API-026)."""
-    pdf_bytes, receipt_no = await get_fee_receipt_pdf(db, receipt_id)
+    """Download fee receipt PDF with VOID watermark if voided (REQ-011, REQ-017, API-026)."""
+    pdf_bytes, receipt_no = await get_fee_receipt_pdf(
+        db, receipt_id, institute_id=current_user.institute_id
+    )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -187,7 +191,12 @@ async def get_reminder_link(
     student_id: UUID = Query(...),
     fee_month: str = Query(..., pattern=FEE_MONTH_REGEX),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator")),
+    current_user: User = Depends(require_roles("admin", "operator")),
 ) -> FeeReminderLinkResponse:
-    """Generate 1-click WhatsApp fee reminder deep link with institute UPI ID (REQ-012, API-027)."""
-    return await get_fee_reminder_link(db, student_id=student_id, fee_month=fee_month)
+    """Generate 1-click WhatsApp fee reminder deep link with institute UPI ID (REQ-012, REQ-017, API-027)."""
+    return await get_fee_reminder_link(
+        db,
+        institute_id=current_user.institute_id,
+        student_id=student_id,
+        fee_month=fee_month,
+    )

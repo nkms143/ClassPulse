@@ -89,14 +89,35 @@ class FakeSession:
     async def execute(self, stmt, *_args, **_kwargs):
         if self._execute_fn is None:
             return _FakeResult()
-        return self._execute_fn(stmt)
+        res = self._execute_fn(stmt)
+        if "FROM institutes" in str(stmt) and isinstance(res, _FakeResult) and not hasattr(res._value, "plan_status"):
+            return _FakeResult(
+                value=SimpleNamespace(
+                    id=uuid4(),
+                    institute_name="ClassPulse",
+                    address="Bengaluru",
+                    phone="+91-9876543210",
+                    upi_id="cp@upi",
+                    plan_status="Active",
+                    trial_ends_at=None,
+                    is_active=True,
+                )
+            )
+        return res
 
 
-def _make_user(role: str = "admin", is_active: bool = True, email: str | None = None) -> User:
+def _make_user(
+    role: str = "admin",
+    is_active: bool = True,
+    email: str | None = None,
+    institute_id=None,
+) -> User:
     now = datetime.now(timezone.utc)
     uid = uuid4()
+    resolved_inst = None if role == "super_admin" else (institute_id or uuid4())
     return User(
         id=uid,
+        institute_id=resolved_inst,
         full_name=f"Sec {role.title()}",
         email=email or f"sec.{role}.{uid.hex[:6]}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -192,12 +213,14 @@ async def test_mass_assignment_ignored_on_student_and_receipt_create() -> None:
         monthly_fee_amount=Decimal("2500.00"),
     )
     inst = SimpleNamespace(
-        id=uuid4(),
-        singleton_key="default",
+        id=op.institute_id,
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=datetime.now(timezone.utc),
@@ -211,10 +234,10 @@ async def test_mass_assignment_ignored_on_student_and_receipt_create() -> None:
         if "FROM batches" in sql:
             return _FakeResult(value=batch)
         if "FROM students" in sql:
-            if "WHERE students.normalized_full_name" in sql:
+            if "students.normalized_full_name =" in sql:
                 return _FakeResult(value=None)
             return _FakeResult(value=stu)
-        if "FROM institute_settings" in sql:
+        if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "nextval('student_code_seq')" in sql or "nextval('receipt_no_seq')" in sql:
             return _FakeResult(value=1)
@@ -222,7 +245,11 @@ async def test_mass_assignment_ignored_on_student_and_receipt_create() -> None:
 
     _override_session(FakeSession(execute_fn=exec_fn))
     token, _ = create_access_token(
-        user_id=op.id, email=op.email, full_name=op.full_name, role=op.role
+        user_id=op.id,
+        email=op.email,
+        full_name=op.full_name,
+        role=op.role,
+        institute_id=op.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -342,13 +369,16 @@ async def test_vuln_007_login_constant_time_against_nonexistent_users() -> None:
 async def test_vuln_008_stale_jwt_invalidated_after_password_reset() -> None:
     """VULN-008: Previously issued JWT must be invalidated when admin resets the user's password."""
     admin = _make_user("admin", email="admin@classpulse.local")
-    operator = _make_user("operator", email="op@classpulse.local")
+    operator = _make_user(
+        "operator", email="op@classpulse.local", institute_id=admin.institute_id
+    )
 
     old_op_token, _ = create_access_token(
         user_id=operator.id,
         email=operator.email,
         full_name=operator.full_name,
         role=operator.role,
+        institute_id=operator.institute_id,
     )
 
     def exec_fn(stmt):
@@ -364,7 +394,11 @@ async def test_vuln_008_stale_jwt_invalidated_after_password_reset() -> None:
 
     _override_session(FakeSession(execute_fn=exec_fn))
     admin_token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role=admin.role
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role=admin.role,
+        institute_id=admin.institute_id,
     )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -451,7 +485,11 @@ async def test_vuln_013_whitespace_only_password_rejected() -> None:
 
     _override_session(FakeSession(execute_fn=exec_fn))
     admin_token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role=admin.role
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role=admin.role,
+        institute_id=admin.institute_id,
     )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

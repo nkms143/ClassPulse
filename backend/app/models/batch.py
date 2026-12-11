@@ -30,6 +30,11 @@ class Batch(Base):
         primary_key=True,
         server_default=text("gen_random_uuid()"),
     )
+    institute_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     batch_name: Mapped[str] = mapped_column(String(120), nullable=False)
     schedule_description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     default_monthly_fee: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
@@ -57,9 +62,11 @@ class Batch(Base):
         CheckConstraint("LENGTH(BTRIM(batch_name)) >= 2", name="ck_batches_batch_name"),
         CheckConstraint("default_monthly_fee > 0", name="ck_batches_default_monthly_fee"),
         Index(
-            "uq_batches_name_normalized",
+            "uq_batches_institute_name_normalized",
+            "institute_id",
             text("LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g'))"),
             unique=True,
         ),
         Index("idx_batches_is_active", "is_active"),
+        Index("idx_batches_institute_active", "institute_id", "is_active"),
     )

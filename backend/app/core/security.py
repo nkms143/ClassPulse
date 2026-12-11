@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -43,6 +44,7 @@ def create_access_token(
     email: str,
     full_name: str,
     role: str,
+    institute_id: UUID | None = None,
     token_version: int = 1,
 ) -> tuple[str, int]:
     """Create a signed HS256 JWT containing canonical claims per auth_spec."""
@@ -56,6 +58,7 @@ def create_access_token(
         "email": email,
         "full_name": full_name,
         "role": role,
+        "institute_id": str(institute_id) if institute_id is not None else None,
         "token_version": token_version,
         "iat": int(now.timestamp()),
         "exp": int(exp_dt.timestamp()),
@@ -67,9 +70,30 @@ def create_access_token(
 def decode_access_token(token: str) -> dict[str, Any]:
     """Verify and decode a JWT access token."""
     settings = get_settings()
-    return jwt.decode(
+    decoded = jwt.decode(
         token,
         settings.JWT_SECRET_KEY,
         algorithms=[settings.JWT_ALGORITHM],
         options={"require": ["sub", "user_id", "email", "full_name", "role", "iat", "exp"]},
     )
+    if "institute_id" not in decoded:
+        raise jwt.MissingRequiredClaimError("institute_id")
+    return decoded
+
+
+def hash_otp(otp: str) -> str:
+    """Hash a 6-digit OTP using HMAC-SHA256 keyed with JWT_SECRET_KEY."""
+    settings = get_settings()
+    return hmac.new(
+        settings.JWT_SECRET_KEY.encode("utf-8"),
+        otp.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_otp(otp: str, otp_hash: str) -> bool:
+    """Verify a 6-digit OTP against its stored HMAC-SHA256 digest in constant time."""
+    if not otp or not otp_hash:
+        return False
+    expected = hash_otp(otp)
+    return hmac.compare_digest(expected, otp_hash)

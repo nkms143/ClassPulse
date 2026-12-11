@@ -27,14 +27,15 @@ from app.services.audit_service import add_audit_log
 async def list_students(
     db: AsyncSession,
     *,
+    institute_id: UUID,
     batch_id: UUID | None,
     status_filter: str | None,
     search: str | None,
     page: int,
     page_size: int,
 ) -> StudentListResponse:
-    """Search and filter students with pagination (API-011)."""
-    conditions = []
+    """Search and filter students scoped to current_user.institute_id (API-011)."""
+    conditions = [Student.institute_id == institute_id]
     if batch_id is not None:
         conditions.append(Student.batch_id == batch_id)
     if status_filter is not None:
@@ -83,13 +84,15 @@ async def list_students(
     return StudentListResponse(items=items, total=total, page=page, page_size=page_size)
 
 
-async def get_student_detail(db: AsyncSession, student_id: UUID) -> StudentDetailResponse:
-    """Fetch single student detail with batch name (API-012)."""
+async def get_student_detail(
+    db: AsyncSession, student_id: UUID, *, institute_id: UUID
+) -> StudentDetailResponse:
+    """Fetch single student detail with batch name scoped to institute_id (API-012)."""
     row = (
         await db.execute(
             select(Student, Batch.batch_name)
             .join(Batch, Student.batch_id == Batch.id)
-            .where(Student.id == student_id)
+            .where(Student.id == student_id, Student.institute_id == institute_id)
         )
     ).one_or_none()
     if row is None:
@@ -130,7 +133,9 @@ async def create_student(
         async with db.begin():
             batch = (
                 await db.execute(
-                    select(Batch).where(Batch.id == payload.batch_id).with_for_update(read=True)
+                    select(Batch)
+                    .where(Batch.id == payload.batch_id, Batch.institute_id == actor.institute_id)
+                    .with_for_update(read=True)
                 )
             ).scalar_one_or_none()
             if batch is None:
@@ -149,6 +154,7 @@ async def create_student(
             existing = (
                 await db.execute(
                     select(Student.id).where(
+                        Student.institute_id == actor.institute_id,
                         Student.normalized_full_name == norm_name,
                         Student.parent_whatsapp == payload.parent_whatsapp,
                     )
@@ -171,6 +177,7 @@ async def create_student(
             )
             now = now_ist()
             student = Student(
+                institute_id=actor.institute_id,
                 student_code=student_code,
                 full_name=cleaned_name,
                 normalized_full_name=norm_name,
@@ -234,7 +241,11 @@ async def update_student(
     try:
         async with db.begin():
             student = (
-                await db.execute(select(Student).where(Student.id == student_id))
+                await db.execute(
+                    select(Student).where(
+                        Student.id == student_id, Student.institute_id == actor.institute_id
+                    )
+                )
             ).scalar_one_or_none()
             if student is None:
                 raise AppException(
@@ -246,7 +257,9 @@ async def update_student(
             target_batch_id = payload.batch_id or student.batch_id
             batch = (
                 await db.execute(
-                    select(Batch).where(Batch.id == target_batch_id).with_for_update(read=True)
+                    select(Batch)
+                    .where(Batch.id == target_batch_id, Batch.institute_id == actor.institute_id)
+                    .with_for_update(read=True)
                 )
             ).scalar_one_or_none()
             if batch is None:
@@ -302,6 +315,7 @@ async def update_student(
             conflict = (
                 await db.execute(
                     select(Student.id).where(
+                        Student.institute_id == actor.institute_id,
                         Student.id != student_id,
                         Student.normalized_full_name == student.normalized_full_name,
                         Student.parent_whatsapp == student.parent_whatsapp,

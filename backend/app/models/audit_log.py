@@ -21,6 +21,11 @@ class AuditLog(Base):
         primary_key=True,
         server_default=text("gen_random_uuid()"),
     )
+    institute_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     actor_user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="RESTRICT"),
@@ -53,17 +58,20 @@ class AuditLog(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "actor_role IN ('admin', 'operator', 'viewer')", name="ck_audit_logs_actor_role"
+            "actor_role IN ('super_admin', 'admin', 'operator', 'viewer')",
+            name="ck_audit_logs_actor_role",
         ),
         CheckConstraint(
-            "entity_type IN ('user', 'institute_settings', 'batch', 'student', 'attendance', 'fee_receipt')",
+            "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt')",
             name="ck_audit_logs_entity_type",
         ),
         CheckConstraint(
-            "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID')",
+            "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', "
+            "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED')",
             name="ck_audit_logs_action",
         ),
         Index("idx_audit_logs_entity", "entity_type", "entity_id"),
         Index("idx_audit_logs_actor_created", "actor_user_id", "created_at"),
         Index("idx_audit_logs_created_at", "created_at"),
+        Index("idx_audit_logs_institute_created", "institute_id", "created_at"),
     )

@@ -40,6 +40,17 @@ class Settings(BaseSettings):
     BOOTSTRAP_ADMIN_EMAIL: Optional[str] = None
     BOOTSTRAP_ADMIN_PASSWORD: Optional[str] = None
 
+    SUPER_ADMIN_NAME: str = "Platform Super Admin"
+    SUPER_ADMIN_EMAIL: Optional[str] = None
+    SUPER_ADMIN_PASSWORD: Optional[str] = None
+
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = Field(default=587, ge=1, le=65535)
+    SMTP_USER: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    SMTP_FROM_EMAIL: Optional[str] = None
+    SMTP_USE_TLS: bool = True
+
     @field_validator("JWT_ALGORITHM")
     @classmethod
     def validate_algorithm(cls, v: str) -> str:

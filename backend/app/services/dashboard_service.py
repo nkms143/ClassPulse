@@ -29,7 +29,7 @@ from app.schemas.dashboard import (
     TodayAttendanceSummary,
     UnmarkedBatchItem,
 )
-from app.services.settings_service import get_or_create_institute_settings
+from app.services.settings_service import get_institute_by_id
 
 
 async def get_dashboard_summary(
@@ -49,7 +49,7 @@ async def get_dashboard_summary(
         await db.execute(
             select(Student, Batch.batch_name)
             .join(Batch, Student.batch_id == Batch.id)
-            .where(Student.status == "Active")
+            .where(Student.institute_id == actor.institute_id, Student.status == "Active")
             .order_by(Student.student_code.asc())
         )
     ).all()
@@ -61,7 +61,9 @@ async def get_dashboard_summary(
 
     active_batches = (
         await db.execute(
-            select(Batch).where(Batch.is_active.is_(True)).order_by(Batch.batch_name.asc())
+            select(Batch)
+            .where(Batch.institute_id == actor.institute_id, Batch.is_active.is_(True))
+            .order_by(Batch.batch_name.asc())
         )
     ).scalars().all()
 
@@ -71,7 +73,10 @@ async def get_dashboard_summary(
             select(Attendance, Student, Batch.batch_name)
             .join(Student, Attendance.student_id == Student.id)
             .join(Batch, Attendance.batch_id == Batch.id)
-            .where(Attendance.attendance_date == today)
+            .where(
+                Attendance.institute_id == actor.institute_id,
+                Attendance.attendance_date == today,
+            )
             .order_by(Student.student_code.asc())
         )
     ).all()
@@ -140,7 +145,11 @@ async def get_dashboard_summary(
     month_receipts = (
         await db.execute(
             select(FeeReceipt)
-            .where(FeeReceipt.fee_month == target_month, FeeReceipt.status != "Voided")
+            .where(
+                FeeReceipt.institute_id == actor.institute_id,
+                FeeReceipt.fee_month == target_month,
+                FeeReceipt.status != "Voided",
+            )
             .order_by(FeeReceipt.created_at.asc())
         )
     ).scalars().all()
@@ -176,11 +185,14 @@ async def get_dashboard_summary(
     )
 
     # 4. Overdue students across current and prior unpaid months (from enrollment_date up to current_ist_month)
-    institute = await get_or_create_institute_settings(db)
+    institute = await get_institute_by_id(db, actor.institute_id)
     all_valid_receipts = (
         await db.execute(
             select(FeeReceipt)
-            .where(FeeReceipt.status != "Voided")
+            .where(
+                FeeReceipt.institute_id == actor.institute_id,
+                FeeReceipt.status != "Voided",
+            )
             .order_by(FeeReceipt.created_at.asc())
         )
     ).scalars().all()

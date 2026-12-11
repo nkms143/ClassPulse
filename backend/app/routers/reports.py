@@ -23,11 +23,15 @@ async def export_fees_report(
     batch_id: UUID | None = Query(default=None),
     format: ExportFormatType = Query(...),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "viewer")),
+    current_user: User = Depends(require_roles("admin", "viewer")),
 ) -> Response:
-    """Export monthly financial fee ledger (admin and viewer only) (REQ-014, API-029)."""
+    """Export monthly financial fee ledger (admin and viewer only) (REQ-014, REQ-017, API-029)."""
     content, content_type, filename = await export_monthly_fee_ledger(
-        db, fee_month=fee_month, batch_id=batch_id, export_format=format
+        db,
+        institute_id=current_user.institute_id,
+        fee_month=fee_month,
+        batch_id=batch_id,
+        export_format=format,
     )
     return Response(
         content=content,
@@ -42,11 +46,15 @@ async def export_attendance_report(
     batch_id: UUID | None = Query(default=None),
     format: ExportFormatType = Query(...),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> Response:
-    """Export monthly attendance summary report (admin, operator, and viewer) (REQ-014, API-030)."""
+    """Export monthly attendance summary report (admin, operator, and viewer) (REQ-014, REQ-017, API-030)."""
     content, content_type, filename = await export_monthly_attendance_report(
-        db, fee_month=fee_month, batch_id=batch_id, export_format=format
+        db,
+        institute_id=current_user.institute_id,
+        fee_month=fee_month,
+        batch_id=batch_id,
+        export_format=format,
     )
     return Response(
         content=content,

@@ -26,11 +26,12 @@ async def get_audit_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(require_roles("admin")),
 ) -> AuditLogListResponse:
-    """Query immutable audit logs (admin-only) (REQ-015, API-031)."""
+    """Query immutable audit logs (admin-only) (REQ-015, REQ-017, API-031)."""
     return await list_audit_logs(
         db,
+        institute_id=current_user.institute_id,
         entity_type=entity_type,
         actor_user_id=actor_user_id,
         action=action,

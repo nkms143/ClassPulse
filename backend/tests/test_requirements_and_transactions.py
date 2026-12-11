@@ -109,7 +109,21 @@ class FakeSession:
     async def execute(self, stmt, *_args, **_kwargs):
         if self._execute_fn is None:
             return _FakeResult()
-        return self._execute_fn(stmt)
+        res = self._execute_fn(stmt)
+        if "FROM institutes" in str(stmt) and isinstance(res, _FakeResult) and not hasattr(res._value, "plan_status"):
+            return _FakeResult(
+                value=SimpleNamespace(
+                    id=uuid4(),
+                    institute_name="Test Institute",
+                    address="123 Main Rd",
+                    phone="+91-9876543210",
+                    upi_id="cp@upi",
+                    plan_status="Active",
+                    trial_ends_at=None,
+                    is_active=True,
+                )
+            )
+        return res
 
 
 def _make_user(role: str = "admin", is_active: bool = True, email: str | None = None) -> User:
@@ -117,6 +131,7 @@ def _make_user(role: str = "admin", is_active: bool = True, email: str | None = 
     uid = uuid4()
     return User(
         id=uid,
+        institute_id=None if role == "super_admin" else uuid4(),
         full_name=f"Test {role.title()}",
         email=email or f"{role}.{uid.hex[:6]}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -135,6 +150,7 @@ def _auth_header(user: User) -> dict[str, str]:
         email=user.email,
         full_name=user.full_name,
         role=user.role,
+        institute_id=user.institute_id,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -349,12 +365,14 @@ async def test_settings_and_batches_lifecycle() -> None:
     admin = _make_user("admin")
     now = datetime.now(timezone.utc)
     inst = SimpleNamespace(
-        id=uuid4(),
-        singleton_key="default",
+        id=admin.institute_id,
         institute_name="Old Name",
         address="123 Main Rd",
         phone="+91-9876543210",
         upi_id="old@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -846,12 +864,14 @@ async def test_fees_partial_full_409_overpay_400_void_pdf_and_reminder() -> None
         status="Active",
     )
     inst = SimpleNamespace(
-        id=uuid4(),
-        singleton_key="default",
+        id=op.institute_id,
         institute_name="ClassPulse Academy",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="academy@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -872,7 +892,7 @@ async def test_fees_partial_full_409_overpay_400_void_pdf_and_reminder() -> None
             return _FakeResult(value=stu if sid == stu.id else None)
         if "FROM batches" in sql:
             return _FakeResult(value=batch)
-        if "FROM institute_settings" in sql:
+        if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "nextval('receipt_no_seq')" in sql:
             return _FakeResult(value=len(existing_receipts) + 1)
@@ -1034,11 +1054,13 @@ async def test_dashboard_summary_zero_marked_unmarked_batches_overdue_and_viewer
     )
     inst = SimpleNamespace(
         id=uuid4(),
-        singleton_key="default",
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -1057,7 +1079,7 @@ async def test_dashboard_summary_zero_marked_unmarked_batches_overdue_and_viewer
             return _FakeResult(rows=[batch])
         if "FROM attendance" in sql:
             return _FakeResult(rows=[])
-        if "FROM institute_settings" in sql:
+        if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "FROM fee_receipts" in sql:
             return _FakeResult(rows=[])
@@ -1210,11 +1232,13 @@ async def test_failed_multi_step_write_rolls_back_atomically() -> None:
     )
     inst = SimpleNamespace(
         id=uuid4(),
-        singleton_key="default",
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -1229,7 +1253,7 @@ async def test_failed_multi_step_write_rolls_back_atomically() -> None:
             return _FakeResult(value=stu)
         if "FROM batches" in sql:
             return _FakeResult(value=batch)
-        if "FROM institute_settings" in sql:
+        if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "nextval('receipt_no_seq')" in sql:
             return _FakeResult(value=1)

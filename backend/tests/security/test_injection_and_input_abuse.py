@@ -91,7 +91,21 @@ class FakeSession:
         self.executed_stmts.append(stmt)
         if self._execute_fn is None:
             return _FakeResult()
-        return self._execute_fn(stmt)
+        res = self._execute_fn(stmt)
+        if "FROM institutes" in str(stmt) and isinstance(res, _FakeResult) and not hasattr(res._value, "plan_status"):
+            return _FakeResult(
+                value=SimpleNamespace(
+                    id=uuid4(),
+                    institute_name="ClassPulse",
+                    address="Bengaluru",
+                    phone="+91-9876543210",
+                    upi_id="cp@upi",
+                    plan_status="Active",
+                    trial_ends_at=None,
+                    is_active=True,
+                )
+            )
+        return res
 
 
 def _make_user(role: str = "admin") -> User:
@@ -99,6 +113,7 @@ def _make_user(role: str = "admin") -> User:
     uid = uuid4()
     return User(
         id=uid,
+        institute_id=None if role == "super_admin" else uuid4(),
         full_name=f"Inj {role.title()}",
         email=f"inj.{role}.{uid.hex[:6]}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -135,7 +150,11 @@ async def test_sql_injection_payloads_parameterized_in_search_filters() -> None:
     session = FakeSession(execute_fn=exec_fn)
     _override_session(session)
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -162,7 +181,11 @@ async def test_path_traversal_blocked_on_pdf_and_export_endpoints(temp_pdf_dir: 
     admin = _make_user("admin")
     _override_session(FakeSession(execute_fn=lambda _s: _FakeResult(value=admin)))
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -213,7 +236,11 @@ async def test_xss_and_xml_payloads_escaped_in_pdf_exports(temp_pdf_dir: Path) -
 
     _override_session(FakeSession(execute_fn=exec_fn))
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.get(
@@ -276,12 +303,14 @@ async def test_vuln_002_sub_cent_decimal_precision_corrupts_receipt_status() -> 
         monthly_fee_amount=Decimal("2000.00"),
     )
     inst = SimpleNamespace(
-        id=uuid4(),
-        singleton_key="default",
+        id=op.institute_id,
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=datetime.now(timezone.utc),
@@ -296,7 +325,7 @@ async def test_vuln_002_sub_cent_decimal_precision_corrupts_receipt_status() -> 
             return _FakeResult(value=stu)
         if "FROM batches" in sql:
             return _FakeResult(value=batch)
-        if "FROM institute_settings" in sql:
+        if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "nextval('receipt_no_seq')" in sql:
             return _FakeResult(value=1)
@@ -304,7 +333,11 @@ async def test_vuln_002_sub_cent_decimal_precision_corrupts_receipt_status() -> 
 
     _override_session(FakeSession(execute_fn=exec_fn))
     token, _ = create_access_token(
-        user_id=op.id, email=op.email, full_name=op.full_name, role="operator"
+        user_id=op.id,
+        email=op.email,
+        full_name=op.full_name,
+        role="operator",
+        institute_id=op.institute_id,
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -347,10 +380,18 @@ async def test_vuln_003_fee_month_0000_500_crash_and_ancient_enrollment_dos() ->
 
     _override_session(FakeSession(execute_fn=exec_fn))
     op_token, _ = create_access_token(
-        user_id=op.id, email=op.email, full_name=op.full_name, role="operator"
+        user_id=op.id,
+        email=op.email,
+        full_name=op.full_name,
+        role="operator",
+        institute_id=op.institute_id,
     )
     viewer_token, _ = create_access_token(
-        user_id=viewer.id, email=viewer.email, full_name=viewer.full_name, role="viewer"
+        user_id=viewer.id,
+        email=viewer.email,
+        full_name=viewer.full_name,
+        role="viewer",
+        institute_id=viewer.institute_id,
     )
 
     async with AsyncClient(
@@ -404,7 +445,11 @@ async def test_vuln_014_ilike_wildcards_escaped_in_search() -> None:
 
     _override_session(FakeSession(execute_fn=exec_fn))
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.get(

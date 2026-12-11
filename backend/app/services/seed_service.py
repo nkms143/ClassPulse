@@ -1,51 +1,85 @@
-"""Startup seeding service for singleton institute_settings and optional bootstrap admin."""
+"""Startup seeding service for super_admin and optional bootstrap institute/admin."""
 
 from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.security import hash_password
 from app.core.utils import normalize_whitespace, now_ist
-from app.models.institute_settings import InstituteSettings
+from app.models.institute import Institute
 from app.models.user import User
 
 
 async def seed_startup_data(session_factory: async_sessionmaker[AsyncSession]) -> None:
-    """Ensure singleton institute_settings exists and seed bootstrap admin if configured and users empty."""
+    """Seed platform super_admin and optional bootstrap institute/admin on startup."""
     settings = get_settings()
     settings.pdf_storage_path.mkdir(parents=True, exist_ok=True)
 
     async with session_factory() as db:
         async with db.begin():
             now = now_ist()
-            stmt = (
-                pg_insert(InstituteSettings)
-                .values(
-                    singleton_key="default",
-                    institute_name=settings.DEFAULT_INSTITUTE_NAME,
-                    address=settings.DEFAULT_INSTITUTE_ADDRESS,
-                    phone=settings.DEFAULT_INSTITUTE_PHONE,
-                    upi_id=settings.DEFAULT_INSTITUTE_UPI_ID,
-                    created_by=None,
-                    updated_by=None,
-                    created_at=now,
-                    updated_at=now,
-                )
-                .on_conflict_do_nothing(index_elements=["singleton_key"])
-            )
-            await db.execute(stmt)
 
+            # 1. Seed platform super_admin from SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD
+            if settings.SUPER_ADMIN_EMAIL and settings.SUPER_ADMIN_PASSWORD:
+                super_email = settings.SUPER_ADMIN_EMAIL.strip().lower()
+                existing_super = (
+                    await db.execute(select(User).where(func.lower(User.email) == super_email))
+                ).scalar_one_or_none()
+                if existing_super is None:
+                    super_admin = User(
+                        institute_id=None,
+                        full_name=normalize_whitespace(
+                            settings.SUPER_ADMIN_NAME or "Platform Super Admin"
+                        ),
+                        email=super_email,
+                        password_hash=hash_password(settings.SUPER_ADMIN_PASSWORD),
+                        role="super_admin",
+                        is_active=True,
+                        created_by=None,
+                        updated_by=None,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    db.add(super_admin)
+
+            # 2. Optional bootstrap institute + admin for local/dev convenience
             if settings.BOOTSTRAP_ADMIN_EMAIL and settings.BOOTSTRAP_ADMIN_PASSWORD:
-                user_count = (await db.execute(select(func.count(User.id)))).scalar_one()
-                if user_count == 0:
+                bootstrap_email = settings.BOOTSTRAP_ADMIN_EMAIL.strip().lower()
+                existing_bootstrap = (
+                    await db.execute(
+                        select(User).where(func.lower(User.email) == bootstrap_email)
+                    )
+                ).scalar_one_or_none()
+                if existing_bootstrap is None:
+                    institute = (
+                        await db.execute(
+                            select(Institute).order_by(Institute.created_at.asc()).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if institute is None:
+                        institute = Institute(
+                            institute_name=settings.DEFAULT_INSTITUTE_NAME,
+                            address=settings.DEFAULT_INSTITUTE_ADDRESS,
+                            phone=settings.DEFAULT_INSTITUTE_PHONE,
+                            upi_id=settings.DEFAULT_INSTITUTE_UPI_ID,
+                            plan_status="Active",
+                            trial_ends_at=None,
+                            is_active=True,
+                            created_by=None,
+                            updated_by=None,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                        db.add(institute)
+                        await db.flush()
+
                     admin_name = normalize_whitespace(
                         settings.BOOTSTRAP_ADMIN_NAME or "Institute Admin"
                     )
-                    admin_email = settings.BOOTSTRAP_ADMIN_EMAIL.strip().lower()
                     admin = User(
+                        institute_id=institute.id,
                         full_name=admin_name,
-                        email=admin_email,
+                        email=bootstrap_email,
                         password_hash=hash_password(settings.BOOTSTRAP_ADMIN_PASSWORD),
                         role="admin",
                         is_active=True,

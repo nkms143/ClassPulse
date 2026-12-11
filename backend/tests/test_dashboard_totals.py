@@ -56,6 +56,7 @@ def _make_admin() -> User:
     now = datetime.now(timezone.utc)
     return User(
         id=uuid4(),
+        institute_id=uuid4(),
         full_name="Dash Admin",
         email=f"dash.admin.{uuid4().hex[:6]}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -116,12 +117,14 @@ async def test_dashboard_summary_overdue_and_all_time_pending_include_prior_mont
         updated_at=now,
     )
     inst = SimpleNamespace(
-        id=uuid4(),
-        singleton_key="default",
+        id=admin.institute_id,
         institute_name="ClassPulse",
         address="Bengaluru",
         phone="+91-9876543210",
         upi_id="cp@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
         created_by=None,
         updated_by=None,
         created_at=now,
@@ -138,7 +141,7 @@ async def test_dashboard_summary_overdue_and_all_time_pending_include_prior_mont
             return _FakeResult(rows=[batch])
         if "FROM attendance" in sql:
             return _FakeResult(rows=[])
-        if "FROM institute_settings" in sql:
+        if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "FROM fee_receipts" in sql:
             # Target-month query has "fee_receipts.fee_month ="
@@ -153,7 +156,11 @@ async def test_dashboard_summary_overdue_and_all_time_pending_include_prior_mont
 
     app.dependency_overrides[get_db] = override_db
     token, _ = create_access_token(
-        user_id=admin.id, email=admin.email, full_name=admin.full_name, role="admin"
+        user_id=admin.id,
+        email=admin.email,
+        full_name=admin.full_name,
+        role="admin",
+        institute_id=admin.institute_id,
     )
 
     with (

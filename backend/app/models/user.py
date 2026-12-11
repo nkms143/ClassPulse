@@ -20,6 +20,11 @@ class User(Base):
         primary_key=True,
         server_default=text("gen_random_uuid()"),
     )
+    institute_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("institutes.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str] = mapped_column(String(255), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -52,8 +57,16 @@ class User(Base):
         CheckConstraint(
             "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5", name="ck_users_email"
         ),
-        CheckConstraint("role IN ('admin', 'operator', 'viewer')", name="ck_users_role"),
+        CheckConstraint(
+            "role IN ('super_admin', 'admin', 'operator', 'viewer')", name="ck_users_role"
+        ),
+        CheckConstraint(
+            "(role = 'super_admin' AND institute_id IS NULL) OR "
+            "(role IN ('admin', 'operator', 'viewer') AND institute_id IS NOT NULL)",
+            name="chk_users_role_institute_id",
+        ),
         CheckConstraint("token_version >= 1", name="ck_users_token_version"),
         Index("uq_users_email_lower", text("LOWER(email)"), unique=True),
         Index("idx_users_role_active", "role", "is_active"),
+        Index("idx_users_institute_role_active", "institute_id", "role", "is_active"),
     )

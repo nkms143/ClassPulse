@@ -20,6 +20,7 @@ def _make_user(role: str) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
         id=uuid4(),
+        institute_id=None if role == "super_admin" else uuid4(),
         full_name=f"Sec {role.title()}",
         email=f"sec.{role}@classpulse.local",
         password_hash=hash_password("StrongPass@123"),
@@ -34,9 +35,22 @@ def _make_user(role: str) -> SimpleNamespace:
 
 def _mock_user_db(user: SimpleNamespace) -> AsyncMock:
     session = AsyncMock()
-    scalar_result = MagicMock()
-    scalar_result.scalar_one_or_none.return_value = user
-    session.execute.return_value = scalar_result
+    active_inst = SimpleNamespace(
+        id=user.institute_id,
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
+    )
+
+    def _exec(stmt):
+        res = MagicMock()
+        if "FROM institutes" in str(stmt):
+            res.scalar_one_or_none.return_value = active_inst
+        else:
+            res.scalar_one_or_none.return_value = user
+        return res
+
+    session.execute.side_effect = _exec
     session.expunge = MagicMock()
     session.rollback = AsyncMock()
     return session
@@ -50,10 +64,18 @@ async def test_vertical_privilege_escalation_blocked_across_all_roles() -> None:
     target_id = uuid4()
 
     op_token, _ = create_access_token(
-        user_id=operator.id, email=operator.email, full_name=operator.full_name, role="operator"
+        user_id=operator.id,
+        email=operator.email,
+        full_name=operator.full_name,
+        role="operator",
+        institute_id=operator.institute_id,
     )
     viewer_token, _ = create_access_token(
-        user_id=viewer.id, email=viewer.email, full_name=viewer.full_name, role="viewer"
+        user_id=viewer.id,
+        email=viewer.email,
+        full_name=viewer.full_name,
+        role="viewer",
+        institute_id=viewer.institute_id,
     )
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -152,6 +174,14 @@ async def test_cross_batch_student_attendance_injection_blocked() -> None:
             if "FROM users" in sql:
                 res.scalar_one_or_none.return_value = operator
                 return res
+            if "FROM institutes" in sql:
+                res.scalar_one_or_none.return_value = SimpleNamespace(
+                    id=operator.institute_id,
+                    plan_status="Active",
+                    trial_ends_at=None,
+                    is_active=True,
+                )
+                return res
             if "FROM batches" in sql:
                 res.scalar_one_or_none.return_value = batch_a
                 return res
@@ -165,7 +195,11 @@ async def test_cross_batch_student_attendance_injection_blocked() -> None:
 
     app.dependency_overrides[get_db] = override_db
     op_token, _ = create_access_token(
-        user_id=operator.id, email=operator.email, full_name=operator.full_name, role="operator"
+        user_id=operator.id,
+        email=operator.email,
+        full_name=operator.full_name,
+        role="operator",
+        institute_id=operator.institute_id,
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.put(

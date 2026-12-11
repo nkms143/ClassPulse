@@ -136,8 +136,9 @@ async def test_export_reports_render_human_readable_month_and_dates() -> None:
     fee_res.all.return_value = [(rcpt, "CP-2026-0001", "Aarav Sharma", "Maths")]
     fee_db.execute.return_value = fee_res
 
+    inst_id = uuid4()
     pdf_bytes, _, filename = await export_monthly_fee_ledger(
-        fee_db, fee_month="2026-12", batch_id=None, export_format="pdf"
+        fee_db, institute_id=inst_id, fee_month="2026-12", batch_id=None, export_format="pdf"
     )
     assert filename == "fee_ledger_2026-12.pdf"
     fee_pdf_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
@@ -146,7 +147,7 @@ async def test_export_reports_render_human_readable_month_and_dates() -> None:
     assert "10-12-2026" in fee_pdf_text
 
     csv_bytes, _, _ = await export_monthly_fee_ledger(
-        fee_db, fee_month="2026-12", batch_id=None, export_format="csv"
+        fee_db, institute_id=inst_id, fee_month="2026-12", batch_id=None, export_format="csv"
     )
     csv_text = csv_bytes.decode("utf-8")
     assert "December - 2026" in csv_text
@@ -160,7 +161,7 @@ async def test_export_reports_render_human_readable_month_and_dates() -> None:
     att_db.execute.side_effect = [att_res_empty, att_res_students]
 
     att_pdf, _, att_filename = await export_monthly_attendance_report(
-        att_db, fee_month="2026-12", batch_id=None, export_format="pdf"
+        att_db, institute_id=inst_id, fee_month="2026-12", batch_id=None, export_format="pdf"
     )
     assert att_filename == "attendance_report_2026-12.pdf"
     att_pdf_text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(att_pdf)).pages)

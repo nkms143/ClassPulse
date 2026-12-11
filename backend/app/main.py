@@ -20,6 +20,7 @@ from app.routers import (
     reports,
     settings as settings_router,
     students,
+    super_admin,
     users,
 )
 from app.services.seed_service import seed_startup_data
@@ -81,6 +82,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard.router, prefix=prefix)
     app.include_router(reports.router, prefix=prefix)
     app.include_router(audit_logs.router, prefix=prefix)
+    app.include_router(super_admin.router, prefix=prefix)
 
     return app
 
