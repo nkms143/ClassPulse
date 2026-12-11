@@ -1,7 +1,8 @@
 {
   "project_name": "ClassPulse — Tuition Fee & Attendance Manager",
-  "version": "1.0",
+  "version": "2.0.0",
   "charter_date": "2026-12-07",
+  "v2_change_request_date": "2026-12-11",
   "project_owner": "E.Amarnath",
   "gate_1_status": "APPROVED",
   "gate_1_decisions": {
@@ -14,13 +15,15 @@
     "OQ-007": "operator may mark/edit attendance for today and yesterday only (older dates are admin-only; future dates rejected); one active batch per student in v1.0.",
     "OQ-008": "Normalize Parent WhatsApp Numbers to 10-digit Indian mobile numbers and auto-prepend 91 in https://wa.me/91<number>?text=...; clicking the WhatsApp absent alert button marks alert_sent = true.",
     "OQ-009": "Store institute_name, address, phone, and upi_id in an admin-editable institute_settings table seeded/defaulted from .env values.",
-    "OQ-010": "Today's Attendance % = (Present + Late) / Total Marked Today * 100 (0% when Total Marked Today = 0), plus a dashboard indicator listing unmarked batches today."
+    "OQ-010": "Today's Attendance % = (Present + Late) / Total Marked Today * 100 (0% when Total Marked Today = 0), plus a dashboard indicator listing unmarked batches today.",
+    "OQ-011": "When SMTP_HOST is unconfigured in non-production environments, fall back to structured event logging (never logging plaintext OTPs, passwords, or secrets); in production, dispatch via SMTP.",
+    "OQ-012": "Enforce a 60-second per-email OTP resend cooldown (HTTP 429) on Flow B send-OTP, and write an immutable audit_logs entry (INSTITUTE_PROVISIONED / INSTITUTE_SELF_REGISTERED) scoped to the new institute_id inside the atomic creation transaction."
   },
   "target_stack": {
     "backend": "Python 3.11+ / FastAPI / SQLAlchemy / Alembic",
     "database": "PostgreSQL",
     "frontend": "React / TypeScript / Tailwind CSS",
-    "auth": "JWT Email/Password with canonical role claims ['admin', 'operator', 'viewer']",
+    "auth": "JWT Email/Password with canonical role claims ['super_admin', 'admin', 'operator', 'viewer']",
     "hosting_and_storage": "Render or Google Cloud Run + Cloud Storage / local disk for generated PDF fee receipts"
   },
   "out_of_scope_v1": [
@@ -30,6 +33,11 @@
     "No native Android/iOS mobile app (responsive web application only)."
   ],
   "roles": [
+    {
+      "role_id": "super_admin",
+      "aliases": ["Platform Super Admin", "SaaS Owner"],
+      "description": "Platform-level SaaS administrator seeded from SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD in .env (institute_id IS NULL). Manages institute onboarding (Flow A), institute lifecycle (activate/suspend, extend trial_ends_at), and views privacy-safe aggregated institute counts on /super-admin. Strictly prohibited from viewing individual student PII, parent WhatsApp numbers, attendance records, or fee receipt line items."
+    },
     {
       "role_id": "admin",
       "aliases": ["Institute Owner", "Principal"],
@@ -326,6 +334,117 @@
         "Zero horizontal page overflow occurs across all screens at both 360px and 1280px viewports.",
         "UI conditionally hides or disables write/void/batch-edit/financial-export actions not permitted for the logged-in user's role while backend enforces RBAC independently."
       ]
+    },
+    {
+      "id": "REQ-017",
+      "module": "Multi-Tenancy & Data Isolation",
+      "title": "Multi-Tenant Institutes Table & Strict institute_id Scoping",
+      "allowed_roles": {
+        "super_admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Manages institutes table rows via platform endpoints; never accesses tenant-scoped student, attendance, or receipt records." },
+        "admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Reads and updates own institute's profile/settings only; institute_id derived strictly from authenticated user row." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads own institute's settings and operational records only; institute_id derived strictly from authenticated user row." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to own institute's records only; institute_id derived strictly from authenticated user row." }
+      },
+      "description": "Evolve institute_settings into institutes by preserving all existing columns (id, institute_name, address, phone, upi_id, created_by, updated_by, created_at, updated_at, plus any existing default billing/settings columns), removing singleton_key, and adding plan_status (Trial/Active/Suspended), trial_ends_at, and is_active. Add institute_id foreign key (REFERENCES institutes(id) ON DELETE RESTRICT) to batches, students, attendance, fee_receipts, audit_logs (NOT NULL), and users (NULL permitted only when role = 'super_admin'), and enforce strict server-side institute_id scoping across all tenant queries.",
+      "acceptance_criteria": [
+        "institutes table preserves all existing institute_settings columns (id, institute_name, address, phone, upi_id, created_by, updated_by, created_at, updated_at), removes singleton_key, and adds plan_status (VARCHAR(20) NOT NULL DEFAULT 'Trial' CHECK IN ('Trial', 'Active', 'Suspended')), trial_ends_at (TIMESTAMPTZ NULL), and is_active (BOOLEAN NOT NULL DEFAULT TRUE).",
+        "batches, students, attendance, fee_receipts, and audit_logs each add institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE RESTRICT while preserving all existing v1.0.4 columns intact.",
+        "users adds institute_id UUID NULL REFERENCES institutes(id) ON DELETE RESTRICT with CHECK ((role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer') AND institute_id IS NOT NULL)).",
+        "Backend derives institute_id strictly from the authenticated user's PostgreSQL users row on every request and never accepts institute_id from client headers, query params, or request bodies.",
+        "All tenant-scoped queries, exports, PDF receipts, and audit logs filter by institute_id = current_user.institute_id; cross-tenant resource IDs return HTTP 404 Not Found or HTTP 403 Forbidden without leaking existence."
+      ]
+    },
+    {
+      "id": "REQ-018",
+      "module": "Platform Super Admin & SaaS Lifecycle",
+      "title": "Super Admin Dashboard, Privacy-Safe Aggregated Counts & Lifecycle Controls",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "View privacy-safe institute aggregates, activate/suspend institutes, extend trial_ends_at, and open owner wa.me link." },
+        "admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
+      },
+      "description": "Provide a /super-admin dashboard and APIs for the platform super_admin (seeded from SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD in .env) to list enrolled institutes with privacy-safe aggregated counts only, activate or suspend institutes, extend trial periods, and contact institute owners via a 1-click https://wa.me/91<phone> link.",
+      "acceptance_criteria": [
+        "super_admin user is seeded from SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD in .env with role = 'super_admin' and institute_id IS NULL.",
+        "Super Admin institute listing returns institute metadata (id, institute_name, phone, plan_status, trial_ends_at, is_active, created_at) and aggregated counts only (active_student_count, staff_user_count, total_receipt_count).",
+        "Super Admin endpoints never return individual student PII, parent WhatsApp numbers, attendance records, or fee receipt line items.",
+        "Super Admin can activate or suspend an institute (updating is_active and plan_status) and extend trial_ends_at, recording updated_by and updated_at.",
+        "/super-admin UI provides a 1-click https://wa.me/91<normalized_institute_phone> owner contact link and adapts cleanly across desktop (>=1280px) and mobile (360px-430px) viewports.",
+        "Non-super_admin users attempting /super-admin endpoints receive HTTP 403 Forbidden."
+      ]
+    },
+    {
+      "id": "REQ-019",
+      "module": "Platform Super Admin & SaaS Lifecycle",
+      "title": "Flow A: Super-Admin Assisted Atomic Institute & Initial Admin Provisioning",
+      "allowed_roles": {
+        "super_admin": { "create": true, "read": true, "update": false, "delete": false, "notes": "Create an institutes row and its initial admin user in one atomic transaction." },
+        "admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
+      },
+      "description": "Allow super_admin to onboard a new institute (plan_status = 'Active' or 'Trial') together with its initial admin user account in a single atomic PostgreSQL transaction.",
+      "acceptance_criteria": [
+        "Super Admin submits institute details (institute_name, address, phone, upi_id, plan_status in ['Active', 'Trial'], optional trial_days when 'Trial') and initial admin details (full_name, email, password).",
+        "Backend creates the institutes row and initial users row (role = 'admin', institute_id = new_institute.id) inside one atomic transaction; any validation or uniqueness error rolls back both inserts.",
+        "Duplicate admin email (case-insensitive) is rejected with HTTP 409 Conflict.",
+        "Newly created admin user can immediately authenticate and manage their provisioned institute."
+      ]
+    },
+    {
+      "id": "REQ-020",
+      "module": "Self-Service Institute Onboarding",
+      "title": "Flow B: Public Self-Service Registration with 6-Digit Email OTP & 14-Day Free Trial",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Receives instant notification email at SUPER_ADMIN_EMAIL upon new trial signup." },
+        "admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Public unauthenticated flow creates a new institute and initial admin." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Public unauthenticated flow." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Public unauthenticated flow." }
+      },
+      "description": "Provide a public /register-institute self-service flow that verifies email ownership via a 6-digit Email OTP stored in registration_otps (id, email, otp_hash, attempt_count, expires_at, verified_at, created_at) with 10-minute expiry and max 5 verification attempts, atomically creates the institutes row on an automatic 14-day Free Trial plus initial admin user, and sends an instant alert email to SUPER_ADMIN_EMAIL.",
+      "acceptance_criteria": [
+        "Send-OTP step validates email format and rejects emails already present in users with HTTP 409 Conflict; generates a 6-digit OTP, stores otp_hash, attempt_count = 0, and expires_at = NOW() + 10 minutes in registration_otps, and dispatches the OTP email.",
+        "Unverified signup attempts write only to registration_otps and never pollute users or institutes.",
+        "Verify-and-Register step validates the 6-digit OTP against otp_hash while enforcing expires_at > NOW(), verified_at IS NULL, and attempt_count < 5 (incrementing attempt_count on mismatch), marks verified_at = NOW(), and atomically creates the institutes row (plan_status = 'Trial', trial_ends_at = NOW() + INTERVAL '14 days', is_active = TRUE) and initial admin user (role = 'admin', institute_id = new_institute.id).",
+        "Upon successful registration, an instant alert email containing the new institute name, owner email, phone, and trial_ends_at is sent to SUPER_ADMIN_EMAIL without logging credentials or secrets.",
+        "Public /register-institute UI adapts cleanly across desktop (>=1280px) and mobile (360px-430px) viewports."
+      ]
+    },
+    {
+      "id": "REQ-021",
+      "module": "Subscription & Trial Enforcement",
+      "title": "Subscription & Trial Expiry HTTP 403 Lockout Enforcement",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Exempt from tenant trial/suspension lockout; can reactivate or extend trial for locked institutes." },
+        "admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." }
+      },
+      "description": "Enforce SaaS subscription and trial lifecycle status on login and every protected API request for institute-scoped users (admin, operator, viewer), returning HTTP 403 Forbidden whenever the institute is inactive, suspended, or past its trial expiration.",
+      "acceptance_criteria": [
+        "Login and protected-endpoint authentication dependencies inspect the user's institutes row whenever role IN ('admin', 'operator', 'viewer').",
+        "Requests are rejected with HTTP 403 Forbidden (with machine-readable error_code such as INSTITUTE_SUSPENDED or TRIAL_EXPIRED) when institutes.is_active == FALSE, institutes.plan_status == 'Suspended', or (institutes.plan_status == 'Trial' AND institutes.trial_ends_at < NOW()).",
+        "Frontend displays a clear account-suspended or trial-expired notice with renewal contact instructions when receiving HTTP 403 lockout responses.",
+        "super_admin login and /super-admin endpoints remain accessible regardless of any tenant's status."
+      ]
+    },
+    {
+      "id": "REQ-022",
+      "module": "Multi-Tenancy & Data Integrity",
+      "title": "Per-Institute Uniqueness Constraints & Globally Unique Sequential Codes",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Global sequences remain unique platform-wide." },
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Creates batches and students scoped to own institute uniqueness." },
+        "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Creates students, attendance, and receipts scoped to own institute uniqueness." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access." }
+      },
+      "description": "Replace global unique indexes on batches and students with composite per-institute unique indexes so independent institutes can use identical batch names or enroll students with matching name + parent phone, while keeping student_code_seq, attendance_code_seq, and receipt_no_seq globally unique across the platform.",
+      "acceptance_criteria": [
+        "batches enforces composite uniqueness on (institute_id, LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g'))), permitting identical batch names across different institutes while rejecting duplicates within the same institute with HTTP 409 Conflict.",
+        "students enforces composite uniqueness on (institute_id, normalized_full_name, parent_whatsapp), permitting identical student name + parent phone across different institutes while rejecting duplicates within the same institute with HTTP 409 Conflict.",
+        "student_code_seq, attendance_code_seq, and receipt_no_seq remain globally unique across all institutes in PostgreSQL."
+      ]
     }
   ],
   "edge_cases": [
@@ -440,6 +559,48 @@
       "title": "Zero Marked Today Dashboard Division-by-Zero, Empty Batch & Mobile Overflow",
       "scenario": "No attendance has been marked yet today (Total Marked Today = 0), a batch has 0 active students, or a 100-student batch/ledger is viewed at 360px mobile width.",
       "expected_behavior": "Today's Attendance % safely returns 0% (no division-by-zero error) while listing all active batches in the unmarked-batches indicator; empty batch shows an empty state with disabled submit; 100-student lists render cleanly at 360px without horizontal overflow."
+    },
+    {
+      "id": "EDGE-017",
+      "category": "Unauthorized Role Requests",
+      "title": "Cross-Tenant IDOR Access Attempt",
+      "scenario": "An authenticated admin, operator, or viewer from Institute A sends a GET, PATCH, PUT, DELETE, or void request referencing a batch_id, student_id, attendance_id, fee_receipt_id, or user_id belonging to Institute B.",
+      "expected_behavior": "All tenant queries filter strictly by institute_id = current_user.institute_id; cross-tenant resource IDs are rejected with HTTP 404 Not Found (or HTTP 403 Forbidden) without revealing whether the ID exists in another institute."
+    },
+    {
+      "id": "EDGE-018",
+      "category": "Unauthorized Role Requests",
+      "title": "Client-Supplied institute_id Spoofing",
+      "scenario": "A client includes a forged institute_id in a JSON request body, query parameter, or custom HTTP header (e.g., X-Institute-Id) attempting to read or write records in another institute.",
+      "expected_behavior": "Backend ignores any client-supplied institute_id (or rejects unexpected body fields via strict schema validation) and derives institute_id exclusively from the authenticated user's PostgreSQL users row."
+    },
+    {
+      "id": "EDGE-019",
+      "category": "Boundary Values",
+      "title": "Expired, Already-Used, or Invalid 6-Digit Email OTP",
+      "scenario": "A user on /register-institute submits an incorrect 6-digit OTP, an OTP that was already verified (verified_at IS NOT NULL), or an OTP whose 10-minute expiry has elapsed (expires_at <= NOW()).",
+      "expected_behavior": "Backend rejects the verification attempt with HTTP 400 Bad Request / HTTP 410 Gone, increments attempt_count on code mismatch, and does not create any institutes or users rows."
+    },
+    {
+      "id": "EDGE-020",
+      "category": "Boundary Values",
+      "title": "OTP Brute-Force Attempts & Resend Flooding",
+      "scenario": "An automated client submits more than 5 wrong OTP guesses against a registration_otps record, or repeatedly calls the send-OTP endpoint for the same email address without cooldown.",
+      "expected_behavior": "Once attempt_count >= 5, the OTP record is locked and further verification attempts are rejected with HTTP 429 Too Many Requests / HTTP 400 requiring a new OTP; send-OTP enforces per-email resend cooldown/rate limiting with HTTP 429 Too Many Requests."
+    },
+    {
+      "id": "EDGE-021",
+      "category": "Concurrent Updates",
+      "title": "Concurrent Duplicate Institute / Email Registration Race",
+      "scenario": "Two simultaneous Flow B registration completions or a concurrent Flow A and Flow B request attempt to provision an initial admin with the exact same email address.",
+      "expected_behavior": "Atomic PostgreSQL transaction and uq_users_email_lower unique index allow only one transaction to commit; the losing transaction rolls back completely (leaving no orphaned institutes row) and returns HTTP 409 Conflict."
+    },
+    {
+      "id": "EDGE-022",
+      "category": "Unauthorized Role Requests",
+      "title": "Expired Trial or Suspended Institute Login & Active-Session Lockout",
+      "scenario": "An admin, operator, or viewer whose institute has plan_status = 'Suspended', is_active = FALSE, or (plan_status = 'Trial' AND trial_ends_at < NOW()) attempts to log in or sends an existing valid JWT to a protected endpoint.",
+      "expected_behavior": "Both /api/v1/auth/login and protected API endpoints reject the request with HTTP 403 Forbidden (error_code = 'TRIAL_EXPIRED' or 'INSTITUTE_SUSPENDED'), while super_admin remains able to log in and extend the trial or reactivate the institute."
     }
   ],
   "open_questions_for_human": []
