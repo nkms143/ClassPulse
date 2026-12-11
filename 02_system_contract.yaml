@@ -1,6 +1,6 @@
-contract_version: "1.0.0"
+contract_version: "2.0.0"
 project_name: "ClassPulse — Tuition Fee & Attendance Manager"
-charter_version: "1.0"
+charter_version: "2.0"
 requirements_ref: "01_requirements.json"
 gate_2_status: "APPROVED"
 project_owner: "E.Amarnath"
@@ -31,6 +31,7 @@ auth_spec:
     min_password_length: 8
     max_password_length: 128
   canonical_roles:
+    - "super_admin"
     - "admin"
     - "operator"
     - "viewer"
@@ -52,8 +53,16 @@ auth_spec:
       required: true
     role:
       type: "string"
-      enum: ["admin", "operator", "viewer"]
+      enum: ["super_admin", "admin", "operator", "viewer"]
       required: true
+    institute_id:
+      type: "string (uuid) | null"
+      required: true
+      description: "Owning institute UUID from users.institute_id; null strictly for super_admin."
+    token_version:
+      type: "integer"
+      required: false
+      description: "Token revocation version matching users.token_version."
     iat:
       type: "integer"
       required: true
@@ -65,9 +74,12 @@ auth_spec:
   token_validation_rules:
     - "Verify JWT signature using JWT_SECRET_KEY and validate exp > now."
     - "Fetch user row from PostgreSQL users table by user_id on every protected request."
-    - "Reject with HTTP 401 if user does not exist, users.is_active is FALSE, or users.role differs from JWT role claim."
+    - "Reject with HTTP 401 if user does not exist, users.is_active is FALSE, users.role differs from JWT role claim, users.institute_id differs from JWT institute_id claim, or claim.token_version is present and users.token_version != claim.token_version."
+    - "For tenant-scoped users (role IN ('admin', 'operator', 'viewer')), fetch institutes row by users.institute_id and reject with HTTP 403 Forbidden (error_code: 'INSTITUTE_SUSPENDED' when is_active == FALSE or plan_status == 'Suspended'; error_code: 'TRIAL_EXPIRED' when plan_status == 'Trial' AND trial_ends_at < NOW())."
+    - "super_admin is exempt from tenant suspension/trial lockout."
+    - "Derive institute_id strictly from the authenticated user's PostgreSQL users row; never accept institute_id from client headers, query params, or request bodies."
     - "Enforce endpoint allowed_roles after authentication; return HTTP 403 Forbidden on role mismatch."
-    - "Never log plaintext passwords, password_hash, JWT tokens, or Authorization headers."
+    - "Never log plaintext passwords, password_hash, JWT tokens, OTP codes, or Authorization headers."
 
 database_sequences:
   - name: "student_code_seq"
@@ -84,78 +96,15 @@ database_sequences:
     maps_to_req: ["REQ-009"]
 
 database_tables:
-  users:
-    description: "Institute staff, tutors, admins, and read-only auditors."
-    maps_to_req: ["REQ-001", "REQ-002", "REQ-015"]
-    maps_to_edge: ["EDGE-010"]
+  institutes:
+    description: "Multi-tenant institute profiles, UPI configuration, and SaaS subscription/trial lifecycle state (evolved from v1.0.x institute_settings)."
+    maps_to_req: ["REQ-003", "REQ-011", "REQ-012", "REQ-015", "REQ-017", "REQ-018", "REQ-019", "REQ-020", "REQ-021"]
+    maps_to_edge: ["EDGE-009", "EDGE-017", "EDGE-018", "EDGE-021", "EDGE-022"]
     columns:
       id:
         type: "UUID"
         constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
         nullable: false
-      full_name:
-        type: "VARCHAR(120)"
-        nullable: false
-        check: "LENGTH(BTRIM(full_name)) >= 2"
-      email:
-        type: "VARCHAR(255)"
-        nullable: false
-        check: "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5"
-      password_hash:
-        type: "VARCHAR(255)"
-        nullable: false
-      role:
-        type: "VARCHAR(20)"
-        nullable: false
-        check: "role IN ('admin', 'operator', 'viewer')"
-      is_active:
-        type: "BOOLEAN"
-        nullable: false
-        default: "TRUE"
-      token_version:
-        type: "INTEGER"
-        nullable: false
-        default: "1"
-        check: "token_version >= 1"
-      created_by:
-        type: "UUID"
-        nullable: true
-        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
-        note: "Nullable only for initial bootstrap admin seed."
-      updated_by:
-        type: "UUID"
-        nullable: true
-        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
-      created_at:
-        type: "TIMESTAMPTZ"
-        nullable: false
-        default: "NOW()"
-      updated_at:
-        type: "TIMESTAMPTZ"
-        nullable: false
-        default: "NOW()"
-    indexes:
-      - name: "uq_users_email_lower"
-        unique: true
-        columns: ["LOWER(email)"]
-      - name: "idx_users_role_active"
-        unique: false
-        columns: ["role", "is_active"]
-
-  institute_settings:
-    description: "Singleton institute profile and UPI configuration seeded from .env defaults and editable by admin."
-    maps_to_req: ["REQ-003", "REQ-011", "REQ-012", "REQ-015"]
-    maps_to_edge: ["EDGE-009"]
-    columns:
-      id:
-        type: "UUID"
-        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
-        nullable: false
-      singleton_key:
-        type: "VARCHAR(20)"
-        nullable: false
-        default: "'default'"
-        check: "singleton_key = 'default'"
       institute_name:
         type: "VARCHAR(150)"
         nullable: false
@@ -172,11 +121,23 @@ database_tables:
         type: "VARCHAR(120)"
         nullable: false
         check: "upi_id ~ '^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$'"
+      plan_status:
+        type: "VARCHAR(20)"
+        nullable: false
+        default: "'Trial'"
+        check: "plan_status IN ('Trial', 'Active', 'Suspended')"
+      trial_ends_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      is_active:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
       created_by:
         type: "UUID"
         nullable: true
         foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
-        note: "Nullable on automatic startup seed from .env; populated on admin updates."
+        note: "Nullable on initial bootstrap or self-service registration before user assignment; populated on super_admin/admin updates."
       updated_by:
         type: "UUID"
         nullable: true
@@ -190,19 +151,95 @@ database_tables:
         nullable: false
         default: "NOW()"
     indexes:
-      - name: "uq_institute_settings_singleton"
-        unique: true
-        columns: ["singleton_key"]
+      - name: "idx_institutes_plan_status_active"
+        unique: false
+        columns: ["plan_status", "is_active"]
+      - name: "idx_institutes_created_at"
+        unique: false
+        columns: ["created_at"]
 
-  batches:
-    description: "Tuition batches/classes with default monthly fee used to auto-fill student enrollment."
-    maps_to_req: ["REQ-003", "REQ-004", "REQ-006", "REQ-013", "REQ-015"]
-    maps_to_edge: ["EDGE-009", "EDGE-016"]
+  users:
+    description: "Platform super_admin and institute-scoped staff, tutors, admins, and read-only auditors."
+    maps_to_req: ["REQ-001", "REQ-002", "REQ-015", "REQ-017", "REQ-018", "REQ-019", "REQ-020"]
+    maps_to_edge: ["EDGE-010", "EDGE-017", "EDGE-018", "EDGE-021"]
     columns:
       id:
         type: "UUID"
         constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
         nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+        note: "NULL permitted ONLY when role = 'super_admin'."
+      full_name:
+        type: "VARCHAR(120)"
+        nullable: false
+        check: "LENGTH(BTRIM(full_name)) >= 2"
+      email:
+        type: "VARCHAR(255)"
+        nullable: false
+        check: "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5"
+      password_hash:
+        type: "VARCHAR(255)"
+        nullable: false
+      role:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "role IN ('super_admin', 'admin', 'operator', 'viewer')"
+      is_active:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
+      token_version:
+        type: "INTEGER"
+        nullable: false
+        default: "1"
+        check: "token_version >= 1"
+      created_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+        note: "Nullable for initial bootstrap super_admin/admin seed and Flow B self-service registration."
+      updated_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    table_checks:
+      - name: "chk_users_role_institute_id"
+        expression: "(role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer') AND institute_id IS NOT NULL)"
+    indexes:
+      - name: "uq_users_email_lower"
+        unique: true
+        columns: ["LOWER(email)"]
+      - name: "idx_users_role_active"
+        unique: false
+        columns: ["role", "is_active"]
+      - name: "idx_users_institute_role_active"
+        unique: false
+        columns: ["institute_id", "role", "is_active"]
+
+  batches:
+    description: "Institute-scoped tuition batches/classes with default monthly fee used to auto-fill student enrollment."
+    maps_to_req: ["REQ-003", "REQ-004", "REQ-006", "REQ-013", "REQ-015", "REQ-017", "REQ-022"]
+    maps_to_edge: ["EDGE-009", "EDGE-016", "EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
       batch_name:
         type: "VARCHAR(120)"
         nullable: false
@@ -235,22 +272,29 @@ database_tables:
         nullable: false
         default: "NOW()"
     indexes:
-      - name: "uq_batches_name_normalized"
+      - name: "uq_batches_institute_name_normalized"
         unique: true
-        expression: "LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g'))"
+        expression: "(institute_id, LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g')))"
       - name: "idx_batches_is_active"
         unique: false
         columns: ["is_active"]
+      - name: "idx_batches_institute_active"
+        unique: false
+        columns: ["institute_id", "is_active"]
 
   students:
-    description: "Student master records with single active batch assignment, fee override, billing cycle day, and duplicate prevention."
-    maps_to_req: ["REQ-004", "REQ-005", "REQ-013", "REQ-015"]
-    maps_to_edge: ["EDGE-001", "EDGE-004", "EDGE-012", "EDGE-015"]
+    description: "Institute-scoped student master records with single active batch assignment, fee override, billing cycle day, and per-institute duplicate prevention."
+    maps_to_req: ["REQ-004", "REQ-005", "REQ-013", "REQ-015", "REQ-017", "REQ-022"]
+    maps_to_edge: ["EDGE-001", "EDGE-004", "EDGE-012", "EDGE-015", "EDGE-017", "EDGE-018"]
     columns:
       id:
         type: "UUID"
         constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
         nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
       student_code:
         type: "VARCHAR(30)"
         nullable: false
@@ -311,25 +355,32 @@ database_tables:
       - name: "uq_students_student_code"
         unique: true
         columns: ["student_code"]
-      - name: "uq_students_normalized_name_whatsapp"
+      - name: "uq_students_institute_name_whatsapp"
         unique: true
-        columns: ["normalized_full_name", "parent_whatsapp"]
+        columns: ["institute_id", "normalized_full_name", "parent_whatsapp"]
       - name: "idx_students_batch_status"
         unique: false
         columns: ["batch_id", "status"]
       - name: "idx_students_status"
         unique: false
         columns: ["status"]
+      - name: "idx_students_institute_status"
+        unique: false
+        columns: ["institute_id", "status"]
 
   attendance:
-    description: "Daily attendance records enforced at one record per student per date."
-    maps_to_req: ["REQ-006", "REQ-007", "REQ-008", "REQ-013", "REQ-014", "REQ-015"]
-    maps_to_edge: ["EDGE-002", "EDGE-005", "EDGE-013"]
+    description: "Institute-scoped daily attendance records enforced at one record per student per date."
+    maps_to_req: ["REQ-006", "REQ-007", "REQ-008", "REQ-013", "REQ-014", "REQ-015", "REQ-017", "REQ-022"]
+    maps_to_edge: ["EDGE-002", "EDGE-005", "EDGE-013", "EDGE-017", "EDGE-018"]
     columns:
       id:
         type: "UUID"
         constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
         nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
       attendance_code:
         type: "VARCHAR(30)"
         nullable: false
@@ -388,16 +439,23 @@ database_tables:
       - name: "idx_attendance_status_date"
         unique: false
         columns: ["status", "attendance_date"]
+      - name: "idx_attendance_institute_date_batch"
+        unique: false
+        columns: ["institute_id", "attendance_date", "batch_id"]
 
   fee_receipts:
-    description: "Immutable confirmed monthly fee receipts (Paid/Partial) with admin-only voiding and PDF storage reference."
-    maps_to_req: ["REQ-009", "REQ-010", "REQ-011", "REQ-012", "REQ-013", "REQ-014", "REQ-015"]
-    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-006", "EDGE-007", "EDGE-011", "EDGE-013", "EDGE-014"]
+    description: "Institute-scoped immutable confirmed monthly fee receipts (Paid/Partial) with admin-only voiding and PDF storage reference."
+    maps_to_req: ["REQ-009", "REQ-010", "REQ-011", "REQ-012", "REQ-013", "REQ-014", "REQ-015", "REQ-017", "REQ-022"]
+    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-006", "EDGE-007", "EDGE-011", "EDGE-013", "EDGE-014", "EDGE-017", "EDGE-018"]
     columns:
       id:
         type: "UUID"
         constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
         nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
       receipt_no:
         type: "VARCHAR(40)"
         nullable: false
@@ -483,16 +541,23 @@ database_tables:
       - name: "idx_fee_receipts_payment_date"
         unique: false
         columns: ["payment_date"]
+      - name: "idx_fee_receipts_institute_month_status"
+        unique: false
+        columns: ["institute_id", "fee_month", "status"]
 
   audit_logs:
-    description: "Immutable append-only audit trail across all core mutations, viewable by admin only."
-    maps_to_req: ["REQ-015"]
-    maps_to_edge: ["EDGE-009"]
+    description: "Institute-scoped immutable append-only audit trail across all core mutations, viewable by institute admin only."
+    maps_to_req: ["REQ-015", "REQ-017", "REQ-019", "REQ-020"]
+    maps_to_edge: ["EDGE-009", "EDGE-017", "EDGE-018"]
     columns:
       id:
         type: "UUID"
         constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
         nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
       actor_user_id:
         type: "UUID"
         nullable: false
@@ -500,18 +565,18 @@ database_tables:
       actor_role:
         type: "VARCHAR(20)"
         nullable: false
-        check: "actor_role IN ('admin', 'operator', 'viewer')"
+        check: "actor_role IN ('super_admin', 'admin', 'operator', 'viewer')"
       entity_type:
         type: "VARCHAR(50)"
         nullable: false
-        check: "entity_type IN ('user', 'institute_settings', 'batch', 'student', 'attendance', 'fee_receipt')"
+        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt')"
       entity_id:
         type: "UUID"
         nullable: false
       action:
         type: "VARCHAR(30)"
         nullable: false
-        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID')"
+        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', 'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED')"
       reason:
         type: "VARCHAR(500)"
         nullable: true
@@ -545,6 +610,61 @@ database_tables:
       - name: "idx_audit_logs_created_at"
         unique: false
         columns: ["created_at"]
+      - name: "idx_audit_logs_institute_created"
+        unique: false
+        columns: ["institute_id", "created_at"]
+
+  registration_otps:
+    description: "Single-purpose email OTP verification table for Flow B self-service institute registration; prevents unverified signups from polluting users or institutes."
+    maps_to_req: ["REQ-020"]
+    maps_to_edge: ["EDGE-019", "EDGE-020", "EDGE-021"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      email:
+        type: "VARCHAR(255)"
+        nullable: false
+        check: "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5"
+      otp_hash:
+        type: "VARCHAR(255)"
+        nullable: false
+      attempt_count:
+        type: "INTEGER"
+        nullable: false
+        default: "0"
+        check: "attempt_count >= 0 AND attempt_count <= 5"
+      expires_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+      verified_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      created_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+        note: "Nullable for public unauthenticated Flow B OTP creation."
+      updated_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "idx_registration_otps_email_created"
+        unique: false
+        columns: ["email", "created_at"]
+      - name: "idx_registration_otps_expires_at"
+        unique: false
+        columns: ["expires_at"]
 
 standard_error_schema:
   type: "object"
@@ -558,8 +678,8 @@ standard_error_schema:
 
 api_endpoints:
   - id: "API-001"
-    maps_to_req: ["REQ-001"]
-    maps_to_edge: ["EDGE-010"]
+    maps_to_req: ["REQ-001", "REQ-021"]
+    maps_to_edge: ["EDGE-010", "EDGE-022"]
     method: "POST"
     path: "/api/v1/auth/login"
     auth_required: false
@@ -586,19 +706,21 @@ api_endpoints:
           id: "string (uuid)"
           full_name: "string"
           email: "string"
-          role: "string ('admin' | 'operator' | 'viewer')"
+          role: "string ('super_admin' | 'admin' | 'operator' | 'viewer')"
+          institute_id: "string (uuid) | null"
           is_active: "boolean"
     error_responses:
       401: "Invalid credentials or deactivated user account (generic message: 'Invalid email or password')."
+      403: "Institute is suspended/inactive (error_code: 'INSTITUTE_SUSPENDED') or 14-day trial has expired (error_code: 'TRIAL_EXPIRED')."
       422: "Validation error in email or password payload."
 
   - id: "API-002"
-    maps_to_req: ["REQ-001"]
-    maps_to_edge: ["EDGE-010"]
+    maps_to_req: ["REQ-001", "REQ-017", "REQ-021"]
+    maps_to_edge: ["EDGE-010", "EDGE-022"]
     method: "GET"
     path: "/api/v1/auth/me"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["super_admin", "admin", "operator", "viewer"]
     query_params: {}
     success_response:
       status_code: 200
@@ -606,12 +728,17 @@ api_endpoints:
         id: "string (uuid)"
         full_name: "string"
         email: "string"
-        role: "string ('admin' | 'operator' | 'viewer')"
+        role: "string ('super_admin' | 'admin' | 'operator' | 'viewer')"
+        institute_id: "string (uuid) | null"
+        institute_name: "string | null"
+        plan_status: "string ('Trial' | 'Active' | 'Suspended') | null"
+        trial_ends_at: "string (ISO-8601 datetime) | null"
         is_active: "boolean"
         created_at: "string (ISO-8601 datetime)"
         updated_at: "string (ISO-8601 datetime)"
     error_responses:
       401: "Missing, expired, invalid, or deactivated-user JWT."
+      403: "Institute is suspended/inactive (error_code: 'INSTITUTE_SUSPENDED') or trial has expired (error_code: 'TRIAL_EXPIRED')."
 
   - id: "API-003"
     maps_to_req: ["REQ-002"]
@@ -1814,14 +1941,14 @@ api_endpoints:
       entity_type:
         type: "string"
         required: false
-        enum: ["user", "institute_settings", "batch", "student", "attendance", "fee_receipt"]
+        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt"]
       actor_user_id:
         type: "string (uuid)"
         required: false
       action:
         type: "string"
         required: false
-        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID"]
+        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID", "INSTITUTE_PROVISIONED", "INSTITUTE_SELF_REGISTERED", "INSTITUTE_ACTIVATED", "INSTITUTE_SUSPENDED", "TRIAL_EXTENDED"]
       date_from:
         type: "string (YYYY-MM-DD)"
         required: false
@@ -1846,7 +1973,7 @@ api_endpoints:
           - id: "string (uuid)"
             actor_user_id: "string (uuid)"
             actor_name: "string"
-            actor_role: "string ('admin' | 'operator' | 'viewer')"
+            actor_role: "string ('super_admin' | 'admin' | 'operator' | 'viewer')"
             entity_type: "string"
             entity_id: "string (uuid)"
             action: "string"
@@ -1876,16 +2003,340 @@ api_endpoints:
         database: "string ('connected')"
     error_responses: {}
 
+  - id: "API-033"
+    maps_to_req: ["REQ-020"]
+    maps_to_edge: ["EDGE-020", "EDGE-021"]
+    method: "POST"
+    path: "/api/v1/auth/register-institute/send-otp"
+    auth_required: false
+    allowed_roles: []
+    description: "Flow B Step 1: Validate email availability, enforce 60-second per-email resend cooldown, generate 6-digit OTP (10-minute expiry), store otp_hash in registration_otps, and dispatch OTP email (or structured event log when SMTP_HOST is unconfigured in non-production)."
+    request_schema:
+      email:
+        type: "string"
+        required: true
+        min_length: 5
+        max_length: 255
+        pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+    success_response:
+      status_code: 200
+      schema:
+        message: "string"
+        email: "string (normalized lowercase)"
+        expires_in_seconds: "integer (600)"
+        cooldown_seconds: "integer (60)"
+    error_responses:
+      409: "Email is already registered to an existing user account (error_code: 'EMAIL_ALREADY_EXISTS')."
+      422: "Validation error in email payload."
+      429: "60-second per-email OTP resend cooldown active (error_code: 'OTP_COOLDOWN_ACTIVE')."
+
+  - id: "API-034"
+    maps_to_req: ["REQ-015", "REQ-020", "REQ-022"]
+    maps_to_edge: ["EDGE-019", "EDGE-020", "EDGE-021"]
+    method: "POST"
+    path: "/api/v1/auth/register-institute/verify"
+    auth_required: false
+    allowed_roles: []
+    description: "Flow B Step 2: Verify 6-digit Email OTP, atomically create institutes row (14-day Trial) + initial admin user + immutable audit_logs entry (INSTITUTE_SELF_REGISTERED), send alert email to SUPER_ADMIN_EMAIL, and return JWT access token."
+    concurrency_control: "Atomic transaction acquiring SELECT FOR UPDATE on latest registration_otps row for normalized email."
+    request_schema:
+      email:
+        type: "string"
+        required: true
+        min_length: 5
+        max_length: 255
+        pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+      otp:
+        type: "string"
+        required: true
+        min_length: 6
+        max_length: 6
+        pattern: "^[0-9]{6}$"
+      institute_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 150
+        pattern: "^.*\\S.*$"
+      address:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 500
+        pattern: "^.*\\S.*$"
+      phone:
+        type: "string"
+        required: true
+        min_length: 7
+        max_length: 20
+        pattern: "^[0-9+\\-\\s()]{7,20}$"
+      upi_id:
+        type: "string"
+        required: true
+        min_length: 3
+        max_length: 120
+        pattern: "^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$"
+      full_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      password:
+        type: "string"
+        required: true
+        min_length: 8
+        max_length: 128
+    success_response:
+      status_code: 201
+      schema:
+        access_token: "string (JWT)"
+        token_type: "string ('bearer')"
+        expires_in: "integer (seconds)"
+        institute:
+          id: "string (uuid)"
+          institute_name: "string"
+          plan_status: "string ('Trial')"
+          trial_ends_at: "string (ISO-8601 datetime)"
+          is_active: "boolean (true)"
+        user:
+          id: "string (uuid)"
+          full_name: "string"
+          email: "string"
+          role: "string ('admin')"
+          institute_id: "string (uuid)"
+          is_active: "boolean (true)"
+    error_responses:
+      400: "Invalid OTP code (attempt_count incremented) or no pending OTP found (error_code: 'INVALID_OTP')."
+      409: "Email is already registered (error_code: 'EMAIL_ALREADY_EXISTS')."
+      410: "OTP has expired (>10 minutes) or was already verified (error_code: 'OTP_EXPIRED' | 'OTP_ALREADY_USED')."
+      422: "Validation error in OTP, institute, or admin fields."
+      429: "Maximum OTP verification attempts (5) exceeded; request a new OTP (error_code: 'OTP_MAX_ATTEMPTS_EXCEEDED')."
+
+  - id: "API-035"
+    maps_to_req: ["REQ-017", "REQ-018"]
+    maps_to_edge: ["EDGE-017", "EDGE-018"]
+    method: "GET"
+    path: "/api/v1/super-admin/institutes"
+    auth_required: true
+    allowed_roles: ["super_admin"]
+    description: "List enrolled institutes with privacy-safe aggregated counts only (never returns student PII, parent WhatsApp numbers, or receipt line items)."
+    query_params:
+      plan_status:
+        type: "string"
+        required: false
+        enum: ["Trial", "Active", "Suspended"]
+      is_active:
+        type: "boolean"
+        required: false
+      search:
+        type: "string"
+        required: false
+        max_length: 150
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            institute_name: "string"
+            phone: "string"
+            whatsapp_contact_url: "string (https://wa.me/91<10_digit_phone>)"
+            plan_status: "string ('Trial' | 'Active' | 'Suspended')"
+            trial_ends_at: "string (ISO-8601 datetime) | null"
+            is_active: "boolean"
+            active_student_count: "integer"
+            staff_user_count: "integer"
+            total_receipt_count: "integer"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for admin, operator, or viewer."
+      422: "Invalid query parameters."
+
+  - id: "API-036"
+    maps_to_req: ["REQ-015", "REQ-017", "REQ-019"]
+    maps_to_edge: ["EDGE-021"]
+    method: "POST"
+    path: "/api/v1/super-admin/institutes"
+    auth_required: true
+    allowed_roles: ["super_admin"]
+    description: "Flow A: Super-Admin assisted atomic onboarding creating an institutes row, initial admin user, and immutable audit_logs entry (INSTITUTE_PROVISIONED)."
+    concurrency_control: "Single atomic PostgreSQL transaction; any validation or uniqueness error rolls back both inserts."
+    request_schema:
+      institute_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 150
+        pattern: "^.*\\S.*$"
+      address:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 500
+        pattern: "^.*\\S.*$"
+      phone:
+        type: "string"
+        required: true
+        min_length: 7
+        max_length: 20
+        pattern: "^[0-9+\\-\\s()]{7,20}$"
+      upi_id:
+        type: "string"
+        required: true
+        min_length: 3
+        max_length: 120
+        pattern: "^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$"
+      plan_status:
+        type: "string"
+        required: true
+        enum: ["Active", "Trial"]
+      trial_days:
+        type: "integer"
+        required: false
+        default: 14
+        min: 1
+        max: 365
+        description: "Used when plan_status == 'Trial' to compute trial_ends_at = NOW() + trial_days; ignored when plan_status == 'Active'."
+      admin_full_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 120
+        pattern: "^.*\\S.*$"
+      admin_email:
+        type: "string"
+        required: true
+        min_length: 5
+        max_length: 255
+        pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+      admin_password:
+        type: "string"
+        required: true
+        min_length: 8
+        max_length: 128
+    success_response:
+      status_code: 201
+      schema:
+        institute:
+          id: "string (uuid)"
+          institute_name: "string"
+          address: "string"
+          phone: "string"
+          upi_id: "string"
+          plan_status: "string ('Active' | 'Trial')"
+          trial_ends_at: "string (ISO-8601 datetime) | null"
+          is_active: "boolean (true)"
+          created_at: "string (ISO-8601 datetime)"
+        admin_user:
+          id: "string (uuid)"
+          full_name: "string"
+          email: "string"
+          role: "string ('admin')"
+          institute_id: "string (uuid)"
+          is_active: "boolean (true)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for admin, operator, or viewer."
+      409: "Admin email already exists (case-insensitive)."
+      422: "Validation error in institute or admin payload."
+
+  - id: "API-037"
+    maps_to_req: ["REQ-015", "REQ-018", "REQ-021"]
+    maps_to_edge: ["EDGE-022"]
+    method: "PATCH"
+    path: "/api/v1/super-admin/institutes/{institute_id}/status"
+    auth_required: true
+    allowed_roles: ["super_admin"]
+    description: "Activate, suspend, or update lifecycle plan_status and is_active for an enrolled institute."
+    request_schema:
+      plan_status:
+        type: "string"
+        required: true
+        enum: ["Active", "Suspended", "Trial"]
+      is_active:
+        type: "boolean"
+        required: true
+      reason:
+        type: "string"
+        required: false
+        max_length: 500
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        institute_name: "string"
+        plan_status: "string ('Active' | 'Suspended' | 'Trial')"
+        trial_ends_at: "string (ISO-8601 datetime) | null"
+        is_active: "boolean"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for admin, operator, or viewer."
+      404: "Institute not found."
+      422: "Validation error."
+
+  - id: "API-038"
+    maps_to_req: ["REQ-015", "REQ-018", "REQ-021"]
+    maps_to_edge: ["EDGE-022"]
+    method: "PATCH"
+    path: "/api/v1/super-admin/institutes/{institute_id}/extend-trial"
+    auth_required: true
+    allowed_roles: ["super_admin"]
+    description: "Extend trial_ends_at by extend_days from max(NOW(), existing trial_ends_at) for an institute."
+    request_schema:
+      extend_days:
+        type: "integer"
+        required: true
+        min: 1
+        max: 365
+      reason:
+        type: "string"
+        required: false
+        max_length: 500
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        institute_name: "string"
+        plan_status: "string ('Trial')"
+        trial_ends_at: "string (ISO-8601 datetime)"
+        is_active: "boolean"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Cannot extend trial for a Suspended institute; reactivate first."
+      401: "Unauthorized."
+      403: "Forbidden for admin, operator, or viewer."
+      404: "Institute not found."
+      422: "Validation error (extend_days outside 1..365)."
+
 requirements_traceability:
   requirements:
     REQ-001:
-      tables: ["users"]
+      tables: ["users", "institutes"]
       endpoints: ["API-001", "API-002", "API-032"]
     REQ-002:
       tables: ["users", "audit_logs"]
       endpoints: ["API-003", "API-004", "API-005"]
     REQ-003:
-      tables: ["batches", "institute_settings", "audit_logs"]
+      tables: ["batches", "institutes", "audit_logs"]
       endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010"]
     REQ-004:
       tables: ["students", "batches", "audit_logs"]
@@ -1909,27 +2360,45 @@ requirements_traceability:
       tables: ["fee_receipts", "audit_logs"]
       endpoints: ["API-020", "API-022", "API-023", "API-024", "API-025"]
     REQ-011:
-      tables: ["fee_receipts", "institute_settings", "students", "batches"]
+      tables: ["fee_receipts", "institutes", "students", "batches"]
       endpoints: ["API-021", "API-026"]
     REQ-012:
-      tables: ["fee_receipts", "institute_settings", "students"]
+      tables: ["fee_receipts", "institutes", "students"]
       endpoints: ["API-019", "API-027"]
     REQ-013:
-      tables: ["students", "batches", "attendance", "fee_receipts", "institute_settings"]
+      tables: ["students", "batches", "attendance", "fee_receipts", "institutes"]
       endpoints: ["API-019", "API-028"]
     REQ-014:
       tables: ["fee_receipts", "attendance", "students", "batches"]
       endpoints: ["API-029", "API-030"]
     REQ-015:
-      tables: ["users", "institute_settings", "batches", "students", "attendance", "fee_receipts", "audit_logs"]
-      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031"]
+      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "audit_logs"]
+      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038"]
     REQ-016:
       tables: []
       endpoints: ["API-011", "API-017", "API-019", "API-020", "API-028"]
       note: "Pagination, search, and role metadata returned across list/dashboard endpoints support responsive desktop/mobile rendering without horizontal overflow."
+    REQ-017:
+      tables: ["institutes", "users", "batches", "students", "attendance", "fee_receipts", "audit_logs"]
+      endpoints: ["API-002", "API-006", "API-007", "API-035", "API-036"]
+    REQ-018:
+      tables: ["institutes", "users", "students", "fee_receipts"]
+      endpoints: ["API-035", "API-037", "API-038"]
+    REQ-019:
+      tables: ["institutes", "users", "audit_logs"]
+      endpoints: ["API-036"]
+    REQ-020:
+      tables: ["registration_otps", "institutes", "users", "audit_logs"]
+      endpoints: ["API-033", "API-034"]
+    REQ-021:
+      tables: ["institutes", "users"]
+      endpoints: ["API-001", "API-002", "API-037", "API-038"]
+    REQ-022:
+      tables: ["batches", "students", "attendance", "fee_receipts"]
+      endpoints: ["API-009", "API-010", "API-013", "API-014", "API-034", "API-036"]
   edge_cases:
     EDGE-001:
-      constraints: ["students.uq_students_normalized_name_whatsapp", "students.parent_whatsapp CHECK"]
+      constraints: ["students.uq_students_institute_name_whatsapp", "students.parent_whatsapp CHECK"]
       endpoints: ["API-013", "API-014"]
     EDGE-002:
       constraints: ["attendance.uq_attendance_student_date"]
@@ -1976,3 +2445,21 @@ requirements_traceability:
     EDGE-016:
       constraints: ["Safe division-by-zero guard (0.0 when total_marked == 0), unmarked_batches list, pagination"]
       endpoints: ["API-008", "API-011", "API-015", "API-019", "API-028"]
+    EDGE-017:
+      constraints: ["Strict server-side institute_id = current_user.institute_id filtering across all tenant queries"]
+      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031"]
+    EDGE-018:
+      constraints: ["auth_spec.token_validation_rules (derive institute_id exclusively from PostgreSQL users row; ignore/reject client-supplied institute_id)"]
+      endpoints: ["API-002", "API-004", "API-009", "API-013", "API-016", "API-021"]
+    EDGE-019:
+      constraints: ["registration_otps expires_at > NOW(), verified_at IS NULL, otp_hash verification"]
+      endpoints: ["API-034"]
+    EDGE-020:
+      constraints: ["registration_otps.attempt_count CHECK (0..5) + 60-second per-email resend cooldown"]
+      endpoints: ["API-033", "API-034"]
+    EDGE-021:
+      constraints: ["users.uq_users_email_lower + atomic transaction rollback on Flow A & Flow B registration"]
+      endpoints: ["API-033", "API-034", "API-036"]
+    EDGE-022:
+      constraints: ["institutes (plan_status, trial_ends_at, is_active) HTTP 403 lockout enforcement in auth_spec"]
+      endpoints: ["API-001", "API-002", "API-037", "API-038"]
