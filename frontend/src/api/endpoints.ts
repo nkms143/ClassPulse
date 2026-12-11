@@ -30,12 +30,22 @@ import type {
   LoginResponse,
   PaginatedResponse,
   PaymentMode,
+  PlanStatus,
   ReceiptStatus,
+  SendInstituteOtpRequest,
+  SendInstituteOtpResponse,
   StaffUserItem,
   StudentDetail,
   StudentItem,
   StudentStatus,
   StudentUpdateResponse,
+  SuperAdminCreateInstituteRequest,
+  SuperAdminCreateInstituteResponse,
+  SuperAdminExtendTrialRequest,
+  SuperAdminExtendTrialResponse,
+  SuperAdminInstituteItem,
+  SuperAdminUpdateStatusRequest,
+  SuperAdminUpdateStatusResponse,
   UpdateBatchRequest,
   UpdateInstituteSettingsRequest,
   UpdateStudentRequest,
@@ -43,11 +53,13 @@ import type {
   UserMutationResponse,
   UserRole,
   UserUpdateResponse,
+  VerifyInstituteRegistrationRequest,
+  VerifyInstituteRegistrationResponse,
   VoidReceiptRequest,
   VoidReceiptResponse,
 } from '../types/api';
 
-// API-001 & API-002: Auth
+// API-001, API-002, API-033, API-034: Auth & Flow B Registration
 export const authApi = {
   login: (payload: LoginRequest) =>
     apiRequest<LoginResponse>('/api/v1/auth/login', {
@@ -56,6 +68,18 @@ export const authApi = {
       skipAuthRedirect: true,
     }),
   me: () => apiRequest<AuthUser>('/api/v1/auth/me'),
+  registerInstituteSendOtp: (payload: SendInstituteOtpRequest) =>
+    apiRequest<SendInstituteOtpResponse>('/api/v1/auth/register-institute/send-otp', {
+      method: 'POST',
+      body: payload,
+      skipAuthRedirect: true,
+    }),
+  registerInstituteVerify: (payload: VerifyInstituteRegistrationRequest) =>
+    apiRequest<VerifyInstituteRegistrationResponse>('/api/v1/auth/register-institute/verify', {
+      method: 'POST',
+      body: payload,
+      skipAuthRedirect: true,
+    }),
 };
 
 // API-003, API-004, API-005: Users
@@ -227,4 +251,39 @@ export const auditLogsApi = {
 // API-032: Health
 export const healthApi = {
   check: () => apiRequest<HealthResponse>('/api/v1/health', { skipAuthRedirect: true }),
+};
+
+// API-035, API-036, API-037, API-038: Super Admin Portal
+export const superAdminApi = {
+  listInstitutes: (params?: {
+    plan_status?: PlanStatus;
+    is_active?: boolean;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) =>
+    apiRequest<PaginatedResponse<SuperAdminInstituteItem>>('/api/v1/super-admin/institutes', {
+      query: params,
+    }),
+  createInstitute: (payload: SuperAdminCreateInstituteRequest) =>
+    apiRequest<SuperAdminCreateInstituteResponse>('/api/v1/super-admin/institutes', {
+      method: 'POST',
+      body: payload,
+    }),
+  updateInstituteStatus: (instituteId: string, payload: SuperAdminUpdateStatusRequest) =>
+    apiRequest<SuperAdminUpdateStatusResponse>(
+      `/api/v1/super-admin/institutes/${instituteId}/status`,
+      {
+        method: 'PATCH',
+        body: payload,
+      },
+    ),
+  extendInstituteTrial: (instituteId: string, payload: SuperAdminExtendTrialRequest) =>
+    apiRequest<SuperAdminExtendTrialResponse>(
+      `/api/v1/super-admin/institutes/${instituteId}/extend-trial`,
+      {
+        method: 'PATCH',
+        body: payload,
+      },
+    ),
 };

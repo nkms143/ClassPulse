@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  Building2,
   CalendarCheck2,
   ClipboardList,
   FileBarChart2,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types/api';
+import { TenantLockoutBanner } from './TenantLockoutBanner';
 import { StatusBadge } from './ViewStates';
 
 interface NavItem {
@@ -30,12 +32,18 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   {
-    to: '/',
+    to: '/super-admin',
+    label: 'Super Admin Portal',
+    shortLabel: 'Institutes',
+    icon: Building2,
+    roles: ['super_admin'],
+  },
+  {
+    to: '/dashboard',
     label: 'Dashboard',
     shortLabel: 'Home',
     icon: LayoutDashboard,
     roles: ['admin', 'operator', 'viewer'],
-    end: true,
   },
   {
     to: '/attendance',
@@ -91,7 +99,7 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function Layout() {
-  const { user, logout } = useAuth();
+  const { user, logout, lockout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -139,7 +147,11 @@ export function Layout() {
           </div>
           <div className="min-w-0">
             <p className="text-base font-bold text-slate-900 leading-tight truncate">ClassPulse</p>
-            <p className="text-[11px] text-slate-500 truncate">Tuition &amp; Fee Manager</p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {user?.role === 'super_admin'
+                ? 'Platform Super Admin'
+                : user?.institute_name || 'Tuition & Fee Manager'}
+            </p>
           </div>
         </div>
 
@@ -258,36 +270,42 @@ export function Layout() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 lg:pl-64 pb-20 lg:pb-8 min-w-0">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
-          <Outlet />
+      <main className={`flex-1 lg:pl-64 ${bottomQuickNav.length > 1 ? 'pb-20' : 'pb-6'} lg:pb-8 min-w-0`}>
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-4">
+          {lockout ? (
+            <TenantLockoutBanner lockout={lockout} onSignOut={handleLogout} />
+          ) : (
+            <Outlet />
+          )}
         </div>
       </main>
 
       {/* Mobile Bottom Quick Nav */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-4 h-16 px-1"
-      >
-        {bottomQuickNav.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium min-h-[44px] rounded-lg mx-0.5 my-1 transition-colors ${
-                  isActive ? 'text-brand-700 bg-brand-50' : 'text-slate-600 hover:text-slate-900'
-                }`
-              }
-            >
-              <Icon className="h-5 w-5" />
-              <span className="truncate max-w-full px-1">{item.shortLabel ?? item.label}</span>
-            </NavLink>
-          );
-        })}
-      </nav>
+      {bottomQuickNav.length > 1 && (
+        <nav
+          aria-label="Mobile quick navigation"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-4 h-16 px-1"
+        >
+          {bottomQuickNav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium min-h-[44px] rounded-lg mx-0.5 my-1 transition-colors ${
+                    isActive ? 'text-brand-700 bg-brand-50' : 'text-slate-600 hover:text-slate-900'
+                  }`
+                }
+              >
+                <Icon className="h-5 w-5" />
+                <span className="truncate max-w-full px-1">{item.shortLabel ?? item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }

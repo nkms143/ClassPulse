@@ -1,6 +1,7 @@
-// Strictly mirrors 02_system_contract.yaml (v1.0.0)
+// Strictly mirrors 02_system_contract.yaml (v2.0.0)
 
-export type UserRole = 'admin' | 'operator' | 'viewer';
+export type UserRole = 'super_admin' | 'admin' | 'operator' | 'viewer';
+export type PlanStatus = 'Trial' | 'Active' | 'Suspended';
 export type StudentStatus = 'Active' | 'Inactive';
 export type AttendanceStatus = 'Present' | 'Absent' | 'Late';
 export type PaymentMode = 'UPI' | 'Cash' | 'Bank Transfer';
@@ -8,6 +9,7 @@ export type ReceiptStatus = 'Paid' | 'Partial' | 'Voided';
 export type LedgerStatus = 'Paid' | 'Partial' | 'Pending';
 export type AuditEntityType =
   | 'user'
+  | 'institute'
   | 'institute_settings'
   | 'batch'
   | 'student'
@@ -20,7 +22,11 @@ export type AuditAction =
   | 'REACTIVATE'
   | 'BULK_UPSERT'
   | 'ALERT_SENT'
-  | 'VOID';
+  | 'VOID'
+  | 'INSTITUTE_PROVISIONED'
+  | 'INSTITUTE_SELF_REGISTERED'
+  | 'INSTITUTE_STATUS_UPDATED'
+  | 'TRIAL_EXTENDED';
 export type ExportFormat = 'xlsx' | 'csv' | 'pdf';
 
 export interface StandardErrorResponse {
@@ -46,6 +52,10 @@ export interface AuthUser {
   full_name: string;
   email: string;
   role: UserRole;
+  institute_id: string | null;
+  institute_name?: string | null;
+  plan_status?: PlanStatus | null;
+  trial_ends_at?: string | null;
   is_active: boolean;
   created_at?: string;
   updated_at?: string;
@@ -509,4 +519,115 @@ export interface AuditLogItem {
 export interface HealthResponse {
   status: string;
   database: string;
+}
+
+// API-033 & API-034: Flow B Self-Service Institute Registration
+export interface SendInstituteOtpRequest {
+  email: string;
+}
+
+export interface SendInstituteOtpResponse {
+  message: string;
+  email: string;
+  expires_in_seconds: number;
+  cooldown_seconds: number;
+}
+
+export interface VerifyInstituteRegistrationRequest {
+  email: string;
+  otp: string;
+  institute_name: string;
+  address: string;
+  phone: string;
+  upi_id: string;
+  full_name: string;
+  password: string;
+}
+
+export interface VerifyInstituteRegistrationResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  institute: {
+    id: string;
+    institute_name: string;
+    plan_status: 'Trial';
+    trial_ends_at: string;
+    is_active: boolean;
+  };
+  user: AuthUser;
+}
+
+// API-035, API-036, API-037, API-038: Super Admin Portal
+export interface SuperAdminInstituteItem {
+  id: string;
+  institute_name: string;
+  phone: string;
+  whatsapp_contact_url: string;
+  plan_status: PlanStatus;
+  trial_ends_at: string | null;
+  is_active: boolean;
+  active_student_count: number;
+  staff_user_count: number;
+  total_receipt_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SuperAdminCreateInstituteRequest {
+  institute_name: string;
+  address: string;
+  phone: string;
+  upi_id: string;
+  plan_status: 'Active' | 'Trial';
+  trial_days?: number;
+  admin_full_name: string;
+  admin_email: string;
+  admin_password: string;
+}
+
+export interface SuperAdminCreateInstituteResponse {
+  institute: {
+    id: string;
+    institute_name: string;
+    address: string;
+    phone: string;
+    upi_id: string;
+    plan_status: 'Active' | 'Trial';
+    trial_ends_at: string | null;
+    is_active: boolean;
+    created_at: string;
+  };
+  admin_user: AuthUser;
+}
+
+export interface SuperAdminUpdateStatusRequest {
+  plan_status: PlanStatus;
+  is_active: boolean;
+  reason?: string;
+}
+
+export interface SuperAdminUpdateStatusResponse {
+  id: string;
+  institute_name: string;
+  plan_status: PlanStatus;
+  trial_ends_at: string | null;
+  is_active: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface SuperAdminExtendTrialRequest {
+  extend_days: number;
+  reason?: string;
+}
+
+export interface SuperAdminExtendTrialResponse {
+  id: string;
+  institute_name: string;
+  plan_status: 'Trial';
+  trial_ends_at: string;
+  is_active: boolean;
+  updated_by: string;
+  updated_at: string;
 }

@@ -2,17 +2,27 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastProvider } from './components/Toast';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { AttendancePage } from './pages/AttendancePage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { BatchesPage } from './pages/BatchesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FeesPage } from './pages/FeesPage';
 import { LoginPage } from './pages/LoginPage';
+import { RegisterInstitutePage } from './pages/RegisterInstitutePage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StudentsPage } from './pages/StudentsPage';
+import { SuperAdminPage } from './pages/SuperAdminPage';
 import { UsersPage } from './pages/UsersPage';
+
+function RoleHomeRedirect() {
+  const { user } = useAuth();
+  if (user?.role === 'super_admin') {
+    return <Navigate to="/super-admin" replace />;
+  }
+  return <Navigate to="/dashboard" replace />;
+}
 
 export function App() {
   return (
@@ -21,6 +31,7 @@ export function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/register-institute" element={<RegisterInstitutePage />} />
             <Route
               path="/"
               element={
@@ -29,12 +40,63 @@ export function App() {
                 </ProtectedRoute>
               }
             >
-              <Route index element={<DashboardPage />} />
-              <Route path="attendance" element={<AttendancePage />} />
-              <Route path="students" element={<StudentsPage />} />
-              <Route path="fees" element={<FeesPage />} />
-              <Route path="batches" element={<BatchesPage />} />
-              <Route path="reports" element={<ReportsPage />} />
+              <Route index element={<RoleHomeRedirect />} />
+              <Route
+                path="super-admin"
+                element={
+                  <ProtectedRoute allowedRoles={['super_admin']}>
+                    <SuperAdminPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="dashboard"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <DashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="attendance"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <AttendancePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="students"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <StudentsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="fees"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <FeesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="batches"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <BatchesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="reports"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <ReportsPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route
                 path="users"
                 element={
@@ -51,7 +113,14 @@ export function App() {
                   </ProtectedRoute>
                 }
               />
-              <Route path="settings" element={<SettingsPage />} />
+              <Route
+                path="settings"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <SettingsPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

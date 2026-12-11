@@ -42,11 +42,28 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+export type TenantLockoutCode = 'TRIAL_EXPIRED' | 'INSTITUTE_SUSPENDED';
+
+export interface TenantLockoutInfo {
+  error_code: TenantLockoutCode;
+  detail: string;
+}
+
 type UnauthorizedHandler = () => void;
+type TenantLockoutHandler = (info: TenantLockoutInfo) => void;
 let onUnauthorizedCallback: UnauthorizedHandler | null = null;
+let onTenantLockoutCallback: TenantLockoutHandler | null = null;
 
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler): void {
   onUnauthorizedCallback = handler;
+}
+
+export function registerTenantLockoutHandler(handler: TenantLockoutHandler): void {
+  onTenantLockoutCallback = handler;
+}
+
+function isTenantLockoutCode(code?: string): code is TenantLockoutCode {
+  return code === 'TRIAL_EXPIRED' || code === 'INSTITUTE_SUSPENDED';
 }
 
 function buildUrl(path: string, query?: Record<string, string | number | boolean | undefined | null>): string {
@@ -138,7 +155,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    const apiError = await parseErrorResponse(response);
+    if (response.status === 403 && isTenantLockoutCode(apiError.errorCode)) {
+      onTenantLockoutCallback?.({
+        error_code: apiError.errorCode,
+        detail: apiError.message,
+      });
+    }
+    throw apiError;
   }
 
   if (response.status === 204) {
@@ -184,7 +208,14 @@ export async function downloadBlob(
   }
 
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    const apiError = await parseErrorResponse(response);
+    if (response.status === 403 && isTenantLockoutCode(apiError.errorCode)) {
+      onTenantLockoutCallback?.({
+        error_code: apiError.errorCode,
+        detail: apiError.message,
+      });
+    }
+    throw apiError;
   }
 
   const blob = await response.blob();

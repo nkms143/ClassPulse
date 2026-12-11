@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, Eye, EyeOff, Lock, Mail } from 'lucide-react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, Eye, EyeOff, Lock, Mail, Sparkles } from 'lucide-react';
 import { ApiError } from '../api/client';
+import { TenantLockoutBanner } from '../components/TenantLockoutBanner';
 import { useAuth } from '../context/AuthContext';
 import { EMAIL_REGEX } from '../utils/format';
 
 export function LoginPage() {
-  const { isAuthenticated, isLoading, login } = useAuth();
+  const { isAuthenticated, isLoading, user, login, lockout, clearLockout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname || '/';
+  const rawFrom = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+  const tenantDefault = rawFrom && rawFrom !== '/super-admin' && rawFrom !== '/login' ? rawFrom : '/dashboard';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -17,8 +19,8 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!isLoading && isAuthenticated) {
-    return <Navigate to={from} replace />;
+  if (!isLoading && isAuthenticated && user) {
+    return <Navigate to={user.role === 'super_admin' ? '/super-admin' : tenantDefault} replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -36,12 +38,17 @@ export function LoginPage() {
 
     setSubmitting(true);
     setErrorMsg(null);
+    clearLockout();
     try {
-      await login(trimmedEmail, password);
-      navigate(from, { replace: true });
+      const loggedInUser = await login(trimmedEmail, password);
+      navigate(loggedInUser.role === 'super_admin' ? '/super-admin' : tenantDefault, {
+        replace: true,
+      });
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(err.message);
+        if (err.errorCode !== 'TRIAL_EXPIRED' && err.errorCode !== 'INSTITUTE_SUSPENDED') {
+          setErrorMsg(err.message);
+        }
       } else {
         setErrorMsg('Unable to sign in. Please try again.');
       }
@@ -63,7 +70,9 @@ export function LoginPage() {
           </p>
         </div>
 
-        {errorMsg && (
+        {lockout && <TenantLockoutBanner lockout={lockout} onDismiss={clearLockout} />}
+
+        {errorMsg && !lockout && (
           <div
             role="alert"
             className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 flex items-start gap-2.5"
@@ -134,9 +143,18 @@ export function LoginPage() {
           </button>
         </form>
 
-        <p className="text-xs text-center text-slate-500">
-          Authorized institute personnel only (Admin, Operator, Viewer).
-        </p>
+        <div className="pt-2 border-t border-slate-200 space-y-3 text-center">
+          <Link
+            to="/register-institute"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50/70 px-4 min-h-[44px] text-sm font-semibold text-brand-700 hover:bg-brand-100/70 transition-colors"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" />
+            Register Your Institute — 14-Day Free Trial
+          </Link>
+          <p className="text-xs text-slate-500">
+            Authorized personnel only (Super Admin, Admin, Operator, Viewer).
+          </p>
+        </div>
       </div>
     </div>
   );

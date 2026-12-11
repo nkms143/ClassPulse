@@ -1,13 +1,22 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { authApi } from '../api/endpoints';
-import { getStoredToken, registerUnauthorizedHandler, setStoredToken } from '../api/client';
+import {
+  getStoredToken,
+  registerTenantLockoutHandler,
+  registerUnauthorizedHandler,
+  setStoredToken,
+  type TenantLockoutInfo,
+} from '../api/client';
 import type { AuthUser, UserRole } from '../types/api';
 
 interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  lockout: TenantLockoutInfo | null;
+  clearLockout: () => void;
+  login: (email: string, password: string) => Promise<AuthUser>;
+  setSession: (accessToken: string, authUser: AuthUser) => void;
   logout: () => void;
   hasRole: (...roles: UserRole[]) => boolean;
 }
@@ -17,15 +26,24 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [lockout, setLockout] = useState<TenantLockoutInfo | null>(null);
+
+  const clearLockout = useCallback(() => {
+    setLockout(null);
+  }, []);
 
   const logout = useCallback(() => {
     setStoredToken(null);
     setUser(null);
+    setLockout(null);
   }, []);
 
   useEffect(() => {
     registerUnauthorizedHandler(() => {
       setUser(null);
+    });
+    registerTenantLockoutHandler((info) => {
+      setLockout(info);
     });
   }, []);
 
@@ -61,10 +79,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string): Promise<AuthUser> => {
+    setLockout(null);
     const res = await authApi.login({ email: email.trim(), password });
     setStoredToken(res.access_token);
     setUser(res.user);
+    return res.user;
+  }, []);
+
+  const setSession = useCallback((accessToken: string, authUser: AuthUser) => {
+    setLockout(null);
+    setStoredToken(accessToken);
+    setUser(authUser);
   }, []);
 
   const hasRole = useCallback(
@@ -81,7 +107,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         isLoading,
         isAuthenticated: Boolean(user),
+        lockout,
+        clearLockout,
         login,
+        setSession,
         logout,
         hasRole,
       }}

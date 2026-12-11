@@ -124,7 +124,11 @@ const BADGE_STYLES: Record<string, string> = {
   Pending: 'bg-slate-100 text-slate-700 border-slate-200',
   Voided: 'bg-rose-50 text-rose-700 border-rose-200 line-through',
   Overdue: 'bg-rose-100 text-rose-800 border-rose-300',
+  // Plan statuses
+  Trial: 'bg-amber-50 text-amber-800 border-amber-200',
+  Suspended: 'bg-rose-50 text-rose-700 border-rose-200',
   // Roles
+  super_admin: 'bg-purple-50 text-purple-700 border-purple-200',
   admin: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   operator: 'bg-sky-50 text-sky-700 border-sky-200',
   viewer: 'bg-slate-100 text-slate-700 border-slate-200',
