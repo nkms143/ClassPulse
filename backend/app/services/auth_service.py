@@ -1,6 +1,10 @@
 """Authentication and Flow B self-service registration service (REQ-001, REQ-020, REQ-021)."""
 
 import secrets
+import logging
+logger = logging.getLogger(__name__)
+
+
 from datetime import timedelta
 
 from fastapi import status
@@ -314,13 +318,21 @@ async def verify_and_register_institute(
             error_code="EMAIL_ALREADY_EXISTS",
         ) from exc
 
-    await send_super_admin_signup_alert(
-        institute_name=institute.institute_name,
-        owner_email=admin_user.email,
-        phone=institute.phone,
-        trial_ends_at=trial_ends_at,
-    )
-
+    try:
+        await send_super_admin_signup_alert(
+            institute_name=institute.institute_name,
+            owner_email=admin_user.email,
+            phone=institute.phone,
+            trial_ends_at=trial_ends_at,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Super Admin signup alert email failed %s (%s): %s",
+            institute.institute_name,
+            admin_user.email,
+            type(exc).__name__,
+        )
+        
     token, expires_in = create_access_token(
         user_id=admin_user.id,
         email=admin_user.email,
