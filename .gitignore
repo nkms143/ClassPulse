@@ -60,3 +60,7 @@ generated_receipts/
 *.swo
 .DS_Store
 Thumbs.db
+cloudrun-env.yaml
+
+pre_reset_backup.dump
+frontend/.firebase/hosting.ZGlzdA.cache
