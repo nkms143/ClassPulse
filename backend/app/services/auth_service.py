@@ -5,9 +5,9 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from fastapi import status
+from fastapi import BackgroundTasks, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,8 +18,9 @@ from app.core.security import (
     create_access_token,
     hash_otp,
     hash_password,
+    hash_password_async,
     verify_otp,
-    verify_password,
+    verify_password_async,
 )
 from app.core.utils import normalize_whitespace, now_ist
 from app.models.institute import Institute
@@ -56,14 +57,14 @@ async def authenticate_user(db: AsyncSession, payload: LoginRequest) -> LoginRes
     user = result.scalar_one_or_none()
 
     if user is None or not user.is_active:
-        verify_password(payload.password, DUMMY_BCRYPT_HASH)
+        await verify_password_async(payload.password, DUMMY_BCRYPT_HASH)
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
             error_code="INVALID_CREDENTIALS",
         )
 
-    if not verify_password(payload.password, user.password_hash):
+    if not await verify_password_async(payload.password, user.password_hash):
         raise AppException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -178,8 +179,34 @@ async def send_registration_otp(
     )
 
 
+async def _send_super_admin_signup_alert_safe(
+    *,
+    institute_name: str,
+    owner_email: str,
+    phone: str,
+    trial_ends_at: datetime,
+) -> None:
+    """Dispatch super-admin signup alert without failing the registration flow."""
+    try:
+        await send_super_admin_signup_alert(
+            institute_name=institute_name,
+            owner_email=owner_email,
+            phone=phone,
+            trial_ends_at=trial_ends_at,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Super Admin signup alert email failed %s (%s): %s",
+            institute_name,
+            owner_email,
+            type(exc).__name__,
+        )
+
+
 async def verify_and_register_institute(
-    db: AsyncSession, payload: RegisterInstituteVerifyRequest
+    db: AsyncSession,
+    payload: RegisterInstituteVerifyRequest,
+    background_tasks: BackgroundTasks | None = None,
 ) -> RegisterInstituteVerifyResponse:
     """Flow B Step 2: Verify OTP, atomically create 14-day Trial institute + admin + audit log (API-034)."""
     normalized_email = payload.email.strip().lower()
@@ -280,7 +307,7 @@ async def verify_and_register_institute(
                 institute_id=institute.id,
                 full_name=normalize_whitespace(payload.full_name),
                 email=normalized_email,
-                password_hash=hash_password(payload.password),
+                password_hash=await hash_password_async(payload.password),
                 role="admin",
                 is_active=True,
                 token_version=1,
@@ -318,19 +345,20 @@ async def verify_and_register_institute(
             error_code="EMAIL_ALREADY_EXISTS",
         ) from exc
 
-    try:
-        await send_super_admin_signup_alert(
+    if background_tasks is not None:
+        background_tasks.add_task(
+            _send_super_admin_signup_alert_safe,
             institute_name=institute.institute_name,
             owner_email=admin_user.email,
             phone=institute.phone,
             trial_ends_at=trial_ends_at,
         )
-    except Exception as exc:
-        logger.warning(
-            "Super Admin signup alert email failed %s (%s): %s",
-            institute.institute_name,
-            admin_user.email,
-            type(exc).__name__,
+    else:
+        await _send_super_admin_signup_alert_safe(
+            institute_name=institute.institute_name,
+            owner_email=admin_user.email,
+            phone=institute.phone,
+            trial_ends_at=trial_ends_at,
         )
         
     token, expires_in = create_access_token(

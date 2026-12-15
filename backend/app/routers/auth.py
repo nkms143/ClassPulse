@@ -1,6 +1,6 @@
 """Authentication & Flow B self-service registration routes (API-001, API-002, API-033, API-034)."""
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -84,7 +84,8 @@ async def post_register_institute_send_otp(
 )
 async def post_register_institute_verify(
     payload: RegisterInstituteVerifyRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> RegisterInstituteVerifyResponse:
     """Flow B Step 2: Verify OTP and atomically create 14-day Trial institute + admin (REQ-020, API-034)."""
-    return await verify_and_register_institute(db, payload)
+    return await verify_and_register_institute(db, payload, background_tasks=background_tasks)

@@ -29,8 +29,9 @@ def get_engine() -> AsyncEngine:
         _engine = create_async_engine(
             settings.async_database_url,
             pool_pre_ping=True,
-            pool_size=10,
-            max_overflow=20,
+            pool_size=5,
+            max_overflow=5,
+            pool_recycle=240,
             echo=False,
         )
     return _engine

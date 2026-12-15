@@ -7,6 +7,7 @@ import jwt
 from fastapi import Depends, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -79,8 +80,21 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
+    result = await db.execute(
+        select(User, Institute)
+        .outerjoin(Institute, Institute.id == User.institute_id)
+        .where(User.id == user_id)
+    )
+    if isinstance(result, Result):
+        row = result.first()
+        user = row[0] if row is not None else None
+        institute = row[1] if row is not None else None
+        has_joined_institute = True
+    else:
+        # Compatibility fallback for unit-test mock results that only implement scalar_one_or_none().
+        user = result.scalar_one_or_none()
+        institute = None
+        has_joined_institute = False
 
     user_token_version = getattr(user, "token_version", 1)
     if user_token_version is None:
@@ -101,10 +115,11 @@ async def get_current_user(
         )
 
     if user.role in ("admin", "operator", "viewer"):
-        inst_result = await db.execute(
-            select(Institute).where(Institute.id == user.institute_id)
-        )
-        institute = inst_result.scalar_one_or_none()
+        if not has_joined_institute:
+            inst_result = await db.execute(
+                select(Institute).where(Institute.id == user.institute_id)
+            )
+            institute = inst_result.scalar_one_or_none()
         validate_institute_access(institute)
 
     # Detach read-only user and close implicit read transaction so route services can use

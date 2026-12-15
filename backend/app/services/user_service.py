@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.core.security import hash_password
+from app.core.security import hash_password_async
 from app.core.utils import escape_ilike, normalize_whitespace, now_ist
 from app.models.user import User
 from app.schemas.user import (
@@ -88,7 +88,7 @@ async def create_user(
                 institute_id=actor.institute_id,
                 full_name=cleaned_name,
                 email=normalized_email,
-                password_hash=hash_password(payload.password),
+                password_hash=await hash_password_async(payload.password),
                 role=payload.role,
                 is_active=True,
                 created_by=actor.id,
@@ -151,7 +151,7 @@ async def update_user(
             user.role = payload.role
             changed_fields.append("role")
         if payload.password is not None:
-            user.password_hash = hash_password(payload.password)
+            user.password_hash = await hash_password_async(payload.password)
             user.token_version = (getattr(user, "token_version", 1) or 1) + 1
             changed_fields.append("password")
         if payload.is_active is not None and payload.is_active != user.is_active:
