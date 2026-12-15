@@ -27,7 +27,8 @@ export type AuditAction =
   | 'INSTITUTE_SELF_REGISTERED'
   | 'INSTITUTE_ACTIVATED'
   | 'INSTITUTE_SUSPENDED'
-  | 'TRIAL_EXTENDED';
+  | 'TRIAL_EXTENDED'
+  | 'PASSWORD_RESET';
 export type ExportFormat = 'xlsx' | 'csv' | 'pdf';
 
 export interface StandardErrorResponse {

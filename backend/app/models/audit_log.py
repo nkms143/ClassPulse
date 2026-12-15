@@ -67,7 +67,8 @@ class AuditLog(Base):
         ),
         CheckConstraint(
             "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', "
-            "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED')",
+            "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', "
+            "'TRIAL_EXTENDED', 'PASSWORD_RESET')",
             name="ck_audit_logs_action",
         ),
         Index("idx_audit_logs_entity", "entity_type", "entity_id"),

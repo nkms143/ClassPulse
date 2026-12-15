@@ -38,8 +38,26 @@ def upgrade() -> None:
         unique=False,
     )
 
+    op.drop_constraint("ck_audit_logs_action", "audit_logs", type_="check")
+    op.create_check_constraint(
+        "ck_audit_logs_action",
+        "audit_logs",
+        "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', "
+        "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', "
+        "'TRIAL_EXTENDED', 'PASSWORD_RESET')",
+    )
+
 
 def downgrade() -> None:
+    op.drop_constraint("ck_audit_logs_action", "audit_logs", type_="check")
+    op.create_check_constraint(
+        "ck_audit_logs_action",
+        "audit_logs",
+        "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', "
+        "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', "
+        "'TRIAL_EXTENDED')",
+    )
+
     op.drop_index("idx_registration_otps_email_purpose_created", table_name="registration_otps")
     op.drop_constraint("ck_registration_otps_purpose", "registration_otps", type_="check")
     op.drop_column("registration_otps", "purpose")

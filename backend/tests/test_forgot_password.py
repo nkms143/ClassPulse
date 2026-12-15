@@ -228,6 +228,72 @@ async def test_forgot_password_reset_success_revokes_tokens_and_audits() -> None
 
 
 @pytest.mark.asyncio
+async def test_forgot_password_reset_super_admin_and_audit_constraint() -> None:
+    """API-041: super_admin (institute_id=None) resets cleanly without audit_logs NOT NULL error, and ck_audit_logs_action allows PASSWORD_RESET."""
+    app.dependency_overrides.clear()
+    now = datetime.now(timezone.utc)
+    super_admin = SimpleNamespace(
+        id=uuid4(),
+        institute_id=None,
+        full_name="Platform Super Admin",
+        email="super@classpulse.in",
+        role="super_admin",
+        password_hash="old-hash",
+        token_version=1,
+        is_active=True,
+        updated_by=None,
+        updated_at=now,
+    )
+    otp_row = SimpleNamespace(
+        id=uuid4(),
+        email="super@classpulse.in",
+        purpose="password_reset",
+        otp_hash=hash_otp("654321"),
+        attempt_count=0,
+        expires_at=now + timedelta(minutes=8),
+        verified_at=None,
+        updated_by=None,
+        updated_at=now,
+    )
+
+    def exec_fn(stmt):
+        sql = str(stmt)
+        if "FROM registration_otps" in sql:
+            return _FakeResult(value=otp_row)
+        if "FROM users" in sql:
+            return _FakeResult(value=super_admin)
+        return _FakeResult(value=None)
+
+    session = _FakeSession(exec_fn)
+    _override_db(session)
+
+    with patch("app.services.auth_service.send_password_changed_alert") as mock_alert:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                "/api/v1/auth/forgot-password/reset",
+                json={
+                    "email": "super@classpulse.in",
+                    "otp": "654321",
+                    "new_password": "SuperStrongPassword123",
+                },
+            )
+
+    assert resp.status_code == 200
+    assert verify_password("SuperStrongPassword123", super_admin.password_hash)
+    assert super_admin.token_version == 2
+    assert otp_row.verified_at is not None
+    assert [obj for obj in session.added if isinstance(obj, AuditLog)] == []
+    mock_alert.assert_called_once()
+
+    # Verify AuditLog model check constraint includes PASSWORD_RESET
+    action_ck = next(
+        c for c in AuditLog.__table__.constraints if getattr(c, "name", None) == "ck_audit_logs_action"
+    )
+    assert "PASSWORD_RESET" in str(action_ck.sqltext)
+    app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
 async def test_forgot_password_reset_error_states_and_cross_purpose_isolation() -> None:
     """API-041 & cross-purpose: wrong OTP (400), expired (410), used (410), max attempts (429), cross-purpose isolation."""
     app.dependency_overrides.clear()

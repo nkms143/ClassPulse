@@ -167,11 +167,11 @@ def test_all_8_tables_foreign_keys_enforce_on_delete_restrict() -> None:
 
 
 def test_all_38_endpoints_present_in_contract_and_openapi() -> None:
-    """Verify exact count of 38 endpoints API-001..API-038 in contract and FastAPI OpenAPI."""
+    """Verify exact count of 40 endpoints API-001..API-038, API-040..API-041 in contract and FastAPI OpenAPI."""
     endpoints = CONTRACT["api_endpoints"]
-    assert len(endpoints) == 38
+    assert len(endpoints) == 40
     ids = [ep["id"] for ep in endpoints]
-    assert ids == [f"API-{i:03d}" for i in range(1, 39)]
+    assert ids == [f"API-{i:03d}" for i in range(1, 39)] + ["API-040", "API-041"]
 
     openapi = app.openapi()
     for ep in endpoints:
