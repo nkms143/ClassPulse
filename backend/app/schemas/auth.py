@@ -1,4 +1,4 @@
-"""Authentication & Flow B self-service registration schemas (API-001, API-002, API-033, API-034)."""
+"""Authentication, Flow B self-service registration, and password reset schemas (API-001, API-002, API-033, API-034, API-040, API-041)."""
 
 from datetime import datetime
 from uuid import UUID
@@ -123,3 +123,44 @@ class RegisterInstituteVerifyResponse(BaseModel):
     expires_in: int
     institute: RegisterInstituteSummary
     user: AuthUserSummary
+
+
+class ForgotPasswordSendOtpRequest(BaseModel):
+    """POST /api/v1/auth/forgot-password/send-otp payload (API-040)."""
+
+    email: str = Field(min_length=5, max_length=255, pattern=EMAIL_REGEX)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, v: object) -> object:
+        return v.strip().lower() if isinstance(v, str) else v
+
+
+class ForgotPasswordSendOtpResponse(BaseModel):
+    """POST /api/v1/auth/forgot-password/send-otp response (API-040)."""
+
+    message: str
+
+
+class ForgotPasswordResetRequest(BaseModel):
+    """POST /api/v1/auth/forgot-password/reset payload (API-041)."""
+
+    email: str = Field(min_length=5, max_length=255, pattern=EMAIL_REGEX)
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, v: object) -> object:
+        return v.strip().lower() if isinstance(v, str) else v
+
+    @field_validator("otp", mode="before")
+    @classmethod
+    def _strip_otp(cls, v: object) -> object:
+        return strip_if_str(v)
+
+
+class ForgotPasswordResetResponse(BaseModel):
+    """POST /api/v1/auth/forgot-password/reset response (API-041)."""
+
+    message: str

@@ -139,6 +139,40 @@ export function buildWhatsAppDirectUrl(parentWhatsapp: string, message: string):
 }
 
 /**
+ * Builds a structured WhatsApp fee receipt message with Receipt No, Student, Batch,
+ * Month, Paid amount, Balance Due, and Institute UPI ID.
+ */
+export function buildWhatsAppReceiptMessage(params: {
+  receiptNo: string;
+  studentName: string;
+  studentCode?: string;
+  batchName: string;
+  feeMonth: string;
+  amountPaid: number;
+  balanceDue: number;
+  upiId?: string | null;
+  instituteName?: string | null;
+}): string {
+  const formattedMonth = formatFeeMonth(params.feeMonth);
+  const studentLabel = params.studentCode
+    ? `${params.studentName} (${params.studentCode})`
+    : params.studentName;
+  const lines = [
+    params.instituteName ? `*${params.instituteName} - Fee Receipt*` : '*Fee Payment Receipt*',
+    `*Receipt No*: ${params.receiptNo}`,
+    `*Student*: ${studentLabel}`,
+    `*Batch*: ${params.batchName}`,
+    `*Month*: ${formattedMonth}`,
+    `*Paid*: INR ${formatPlainAmountINR(params.amountPaid)}`,
+    `*Balance Due*: INR ${formatPlainAmountINR(params.balanceDue)}`,
+  ];
+  if (params.upiId && params.upiId.trim()) {
+    lines.push(`*Institute UPI ID*: ${params.upiId.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+/**
  * Rewrites a backend-generated WhatsApp fee reminder URL so any raw YYYY-MM fee month
  * in its text query parameter renders as "Month - YYYY" (e.g. "December - 2026").
  */

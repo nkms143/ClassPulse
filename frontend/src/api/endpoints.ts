@@ -1,4 +1,4 @@
-import { apiRequest, downloadBlob } from './client';
+import { apiRequest, downloadBlob, fetchBlob } from './client';
 import type {
   AbsentAlertResponse,
   AttendanceLogItem,
@@ -23,6 +23,10 @@ import type {
   FeeLedgerResponse,
   FeeReceiptItem,
   FeeReminderLinkResponse,
+  ForgotPasswordResetRequest,
+  ForgotPasswordResetResponse,
+  ForgotPasswordSendOtpRequest,
+  ForgotPasswordSendOtpResponse,
   HealthResponse,
   InstituteSettings,
   LedgerStatus,
@@ -76,6 +80,18 @@ export const authApi = {
     }),
   registerInstituteVerify: (payload: VerifyInstituteRegistrationRequest) =>
     apiRequest<VerifyInstituteRegistrationResponse>('/api/v1/auth/register-institute/verify', {
+      method: 'POST',
+      body: payload,
+      skipAuthRedirect: true,
+    }),
+  forgotPasswordSendOtp: (payload: ForgotPasswordSendOtpRequest) =>
+    apiRequest<ForgotPasswordSendOtpResponse>('/api/v1/auth/forgot-password/send-otp', {
+      method: 'POST',
+      body: payload,
+      skipAuthRedirect: true,
+    }),
+  forgotPasswordReset: (payload: ForgotPasswordResetRequest) =>
+    apiRequest<ForgotPasswordResetResponse>('/api/v1/auth/forgot-password/reset', {
       method: 'POST',
       body: payload,
       skipAuthRedirect: true,
@@ -209,6 +225,8 @@ export const feesApi = {
     }),
   downloadReceiptPdf: (receiptId: string, receiptNo: string) =>
     downloadBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
+  fetchReceiptPdfBlob: (receiptId: string, receiptNo: string) =>
+    fetchBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
   getReminderLink: (params: { student_id: string; fee_month: string }) =>
     apiRequest<FeeReminderLinkResponse>('/api/v1/fees/reminder-link', { query: params }),
 };

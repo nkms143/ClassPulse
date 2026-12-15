@@ -11,6 +11,7 @@ import {
   MessageCircle,
   Receipt,
   Search,
+  Share2,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { batchesApi, feesApi, settingsApi, studentsApi } from '../api/endpoints';
@@ -38,6 +39,7 @@ import type {
 import {
   buildArrearsFeeReminderMessage,
   buildWhatsAppDirectUrl,
+  buildWhatsAppReceiptMessage,
   enumeratePriorMonths,
   formatDisplayDate,
   formatFeeMonth,
@@ -100,6 +102,7 @@ export function FeesPage() {
   const [paymentTarget, setPaymentTarget] = useState<PaymentTarget | null>(null);
   const [voidTarget, setVoidTarget] = useState<VoidTarget | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
   const [remindingStudentId, setRemindingStudentId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -340,6 +343,79 @@ export function FeesPage() {
       showToast(err instanceof ApiError ? err.message : 'Failed to download PDF.', 'error');
     } finally {
       setDownloadingId(null);
+    }
+  };
+
+  const handleShareReceiptPdf = async (receipt: FeeReceiptItem) => {
+    setSharingId(receipt.id);
+    const balanceDue = Math.max(0, Number(receipt.amount_due || 0) - Number(receipt.amount_paid || 0));
+    const message = buildWhatsAppReceiptMessage({
+      receiptNo: receipt.receipt_no,
+      studentName: receipt.student_name,
+      studentCode: receipt.student_code,
+      batchName: receipt.batch_name,
+      feeMonth: receipt.fee_month,
+      amountPaid: Number(receipt.amount_paid || 0),
+      balanceDue,
+      upiId: instituteSettings?.upi_id,
+      instituteName: instituteSettings?.institute_name,
+    });
+
+    const openWhatsAppFallback = async () => {
+      let parentWhatsapp = ledgerItems.find(
+        (item) => item.student_id === receipt.student_id,
+      )?.parent_whatsapp;
+      if (!parentWhatsapp) {
+        const student = await studentsApi.get(receipt.student_id);
+        parentWhatsapp = student.parent_whatsapp;
+      }
+      const waUrl = parentWhatsapp
+        ? buildWhatsAppDirectUrl(parentWhatsapp, message)
+        : `https://wa.me/?text=${encodeURIComponent(message)}`;
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      showToast(`Opened WhatsApp receipt for ${receipt.student_name}.`, 'success');
+    };
+
+    try {
+      const canUseWebShare =
+        typeof navigator !== 'undefined' &&
+        typeof navigator.canShare === 'function' &&
+        typeof navigator.share === 'function';
+
+      if (canUseWebShare) {
+        const { blob, filename } = await feesApi.fetchReceiptPdfBlob(
+          receipt.id,
+          receipt.receipt_no,
+        );
+        const file = new File([blob], filename || `${receipt.receipt_no}.pdf`, {
+          type: 'application/pdf',
+        });
+
+        if (navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              title: `Receipt ${receipt.receipt_no}`,
+              text: message,
+              files: [file],
+            });
+            return;
+          } catch (shareErr) {
+            if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+              return;
+            }
+            // Fall back to WhatsApp deep link if native share fails
+          }
+        }
+      }
+
+      await openWhatsAppFallback();
+    } catch (err) {
+      showToast(
+        err instanceof ApiError ? err.message : 'Unable to share receipt.',
+        'error',
+      );
+    } finally {
+      setSharingId(null);
     }
   };
 
@@ -950,6 +1026,15 @@ export function FeesPage() {
                                   <Download className="h-3.5 w-3.5" />
                                   PDF
                                 </button>
+                                <button
+                                  type="button"
+                                  disabled={sharingId === r.id}
+                                  onClick={() => void handleShareReceiptPdf(r)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 min-h-[38px] text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+                                >
+                                  <Share2 className="h-3.5 w-3.5" />
+                                  {sharingId === r.id ? 'Sharing...' : 'Share PDF'}
+                                </button>
                                 {isAdmin && r.status !== 'Voided' && (
                                   <button
                                     type="button"
@@ -1027,7 +1112,7 @@ export function FeesPage() {
                           </p>
                         )}
 
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
                             disabled={downloadingId === r.id}
@@ -1036,6 +1121,15 @@ export function FeesPage() {
                           >
                             <Download className="h-4 w-4" />
                             Download PDF
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sharingId === r.id}
+                            onClick={() => void handleShareReceiptPdf(r)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 min-h-[44px] text-xs font-semibold text-emerald-700 disabled:opacity-60"
+                          >
+                            <Share2 className="h-4 w-4" />
+                            {sharingId === r.id ? 'Sharing...' : 'Share PDF'}
                           </button>
                           {isAdmin && r.status !== 'Voided' && (
                             <button

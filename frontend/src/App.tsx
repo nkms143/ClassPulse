@@ -8,6 +8,7 @@ import { AuditLogsPage } from './pages/AuditLogsPage';
 import { BatchesPage } from './pages/BatchesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FeesPage } from './pages/FeesPage';
+import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterInstitutePage } from './pages/RegisterInstitutePage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -31,6 +32,7 @@ export function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/register-institute" element={<RegisterInstitutePage />} />
             <Route
               path="/"

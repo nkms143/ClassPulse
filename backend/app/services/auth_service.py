@@ -6,6 +6,7 @@ logger = logging.getLogger(__name__)
 
 
 from datetime import datetime, timedelta
+from typing import cast
 
 from fastapi import BackgroundTasks, status
 from sqlalchemy import func, select
@@ -29,6 +30,10 @@ from app.models.user import User
 from app.schemas.auth import (
     AuthMeResponse,
     AuthUserSummary,
+    ForgotPasswordResetRequest,
+    ForgotPasswordResetResponse,
+    ForgotPasswordSendOtpRequest,
+    ForgotPasswordSendOtpResponse,
     LoginRequest,
     LoginResponse,
     RegisterInstituteSendOtpRequest,
@@ -37,8 +42,11 @@ from app.schemas.auth import (
     RegisterInstituteVerifyRequest,
     RegisterInstituteVerifyResponse,
 )
+from app.schemas.common import CanonicalRoleType, PlanStatusType
 from app.services.audit_service import add_audit_log
 from app.services.email_service import (
+    send_password_changed_alert,
+    send_password_reset_otp_email,
     send_registration_otp_email,
     send_super_admin_signup_alert,
 )
@@ -47,6 +55,8 @@ DUMMY_BCRYPT_HASH = hash_password("classpulse-constant-time-dummy-password")
 OTP_EXPIRY_SECONDS = 600
 OTP_COOLDOWN_SECONDS = 60
 OTP_MAX_ATTEMPTS = 5
+OTP_PURPOSE_REGISTER_INSTITUTE = "register_institute"
+OTP_PURPOSE_PASSWORD_RESET = "password_reset"
 TRIAL_DAYS = 14
 
 
@@ -108,10 +118,10 @@ async def get_auth_me(db: AsyncSession, current_user: User) -> AuthMeResponse:
         id=current_user.id,
         full_name=current_user.full_name,
         email=current_user.email,
-        role=current_user.role,
+        role=cast(CanonicalRoleType, current_user.role),
         institute_id=current_user.institute_id,
         institute_name=institute.institute_name if institute is not None else None,
-        plan_status=institute.plan_status if institute is not None else None,
+        plan_status=cast(PlanStatusType, institute.plan_status) if institute is not None else None,
         trial_ends_at=institute.trial_ends_at if institute is not None else None,
         is_active=current_user.is_active,
         created_at=current_user.created_at,
@@ -140,7 +150,10 @@ async def send_registration_otp(
         latest_otp = (
             await db.execute(
                 select(RegistrationOtp)
-                .where(RegistrationOtp.email == normalized_email)
+                .where(
+                    RegistrationOtp.email == normalized_email,
+                    RegistrationOtp.purpose == OTP_PURPOSE_REGISTER_INSTITUTE,
+                )
                 .order_by(RegistrationOtp.created_at.desc())
                 .limit(1)
             )
@@ -158,6 +171,7 @@ async def send_registration_otp(
         otp_code = f"{secrets.randbelow(1_000_000):06d}"
         otp_row = RegistrationOtp(
             email=normalized_email,
+            purpose=OTP_PURPOSE_REGISTER_INSTITUTE,
             otp_hash=hash_otp(otp_code),
             attempt_count=0,
             expires_at=now + timedelta(seconds=OTP_EXPIRY_SECONDS),
@@ -230,7 +244,10 @@ async def verify_and_register_institute(
             otp_row = (
                 await db.execute(
                     select(RegistrationOtp)
-                    .where(RegistrationOtp.email == normalized_email)
+                    .where(
+                        RegistrationOtp.email == normalized_email,
+                        RegistrationOtp.purpose == OTP_PURPOSE_REGISTER_INSTITUTE,
+                    )
                     .order_by(RegistrationOtp.created_at.desc())
                     .limit(1)
                     .with_for_update()
@@ -375,4 +392,211 @@ async def verify_and_register_institute(
         expires_in=expires_in,
         institute=RegisterInstituteSummary.model_validate(institute),
         user=AuthUserSummary.model_validate(admin_user),
+    )
+
+
+async def _send_password_changed_alert_safe(
+    *,
+    to_email: str,
+    full_name: str,
+    changed_at: datetime,
+) -> None:
+    """Dispatch password-changed confirmation email without failing the reset flow."""
+    try:
+        await send_password_changed_alert(
+            to_email=to_email,
+            full_name=full_name,
+            changed_at=changed_at,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Password changed alert email failed (%s): %s",
+            to_email,
+            type(exc).__name__,
+        )
+
+
+async def send_password_reset_otp(
+    db: AsyncSession, payload: ForgotPasswordSendOtpRequest
+) -> ForgotPasswordSendOtpResponse:
+    """Forgot-password Step 1: Enforce 60s cooldown, store OTP for active users, return uniform 200 (API-040)."""
+    normalized_email = payload.email.strip().lower()
+    now = now_ist()
+    otp_code: str | None = None
+
+    async with db.begin():
+        latest_otp = (
+            await db.execute(
+                select(RegistrationOtp)
+                .where(
+                    RegistrationOtp.email == normalized_email,
+                    RegistrationOtp.purpose == OTP_PURPOSE_PASSWORD_RESET,
+                )
+                .order_by(RegistrationOtp.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        if latest_otp is not None and latest_otp.created_at is not None:
+            elapsed = (now - latest_otp.created_at).total_seconds()
+            if elapsed < OTP_COOLDOWN_SECONDS:
+                raise AppException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Please wait before requesting another verification code.",
+                    error_code="OTP_COOLDOWN_ACTIVE",
+                )
+
+        active_user_id = (
+            await db.execute(
+                select(User.id).where(
+                    func.lower(User.email) == normalized_email,
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+
+        if active_user_id is not None:
+            otp_code = f"{secrets.randbelow(1_000_000):06d}"
+            otp_row = RegistrationOtp(
+                email=normalized_email,
+                purpose=OTP_PURPOSE_PASSWORD_RESET,
+                otp_hash=hash_otp(otp_code),
+                attempt_count=0,
+                expires_at=now + timedelta(seconds=OTP_EXPIRY_SECONDS),
+                verified_at=None,
+                created_by=active_user_id,
+                updated_by=active_user_id,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(otp_row)
+
+    if otp_code is not None:
+        await send_password_reset_otp_email(normalized_email, otp_code, OTP_EXPIRY_SECONDS)
+
+    return ForgotPasswordSendOtpResponse(
+        message="If an active account exists for this email, a 6-digit verification code has been sent."
+    )
+
+
+async def reset_password_with_otp(
+    db: AsyncSession,
+    payload: ForgotPasswordResetRequest,
+    background_tasks: BackgroundTasks | None = None,
+) -> ForgotPasswordResetResponse:
+    """Forgot-password Step 2: Verify OTP, update password_hash, bump token_version, log PASSWORD_RESET (API-041)."""
+    normalized_email = payload.email.strip().lower()
+    now = now_ist()
+
+    async with db.begin():
+        otp_row = (
+            await db.execute(
+                select(RegistrationOtp)
+                .where(
+                    RegistrationOtp.email == normalized_email,
+                    RegistrationOtp.purpose == OTP_PURPOSE_PASSWORD_RESET,
+                )
+                .order_by(RegistrationOtp.created_at.desc())
+                .limit(1)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+
+        if otp_row is None:
+            raise AppException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No pending verification code found for this email.",
+                error_code="INVALID_OTP",
+            )
+
+        if otp_row.verified_at is not None:
+            raise AppException(
+                status_code=status.HTTP_410_GONE,
+                detail="This verification code has already been used.",
+                error_code="OTP_ALREADY_USED",
+            )
+
+        if otp_row.expires_at <= now:
+            raise AppException(
+                status_code=status.HTTP_410_GONE,
+                detail="This verification code has expired. Please request a new code.",
+                error_code="OTP_EXPIRED",
+            )
+
+        if otp_row.attempt_count >= OTP_MAX_ATTEMPTS:
+            raise AppException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Maximum OTP verification attempts exceeded. Please request a new code.",
+                error_code="OTP_MAX_ATTEMPTS_EXCEEDED",
+            )
+
+        if not verify_otp(payload.otp, otp_row.otp_hash):
+            otp_row.attempt_count += 1
+            otp_row.updated_at = now
+            await db.commit()
+            if otp_row.attempt_count >= OTP_MAX_ATTEMPTS:
+                raise AppException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Maximum OTP verification attempts exceeded. Please request a new code.",
+                    error_code="OTP_MAX_ATTEMPTS_EXCEEDED",
+                )
+            raise AppException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid verification code.",
+                error_code="INVALID_OTP",
+            )
+
+        user = (
+            await db.execute(
+                select(User)
+                .where(
+                    func.lower(User.email) == normalized_email,
+                    User.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if user is None:
+            raise AppException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No pending verification code found for this email.",
+                error_code="INVALID_OTP",
+            )
+
+        otp_row.verified_at = now
+        otp_row.updated_at = now
+        otp_row.updated_by = user.id
+
+        user.password_hash = await hash_password_async(payload.new_password)
+        user.token_version = (getattr(user, "token_version", 1) or 1) + 1
+        user.updated_by = user.id
+        user.updated_at = now
+
+        if user.institute_id is not None:
+            add_audit_log(
+                db,
+                actor=user,
+                institute_id=user.institute_id,
+                entity_type="user",
+                entity_id=user.id,
+                action="PASSWORD_RESET",
+                metadata={"email": user.email},
+            )
+
+    if background_tasks is not None:
+        background_tasks.add_task(
+            _send_password_changed_alert_safe,
+            to_email=user.email,
+            full_name=user.full_name,
+            changed_at=now,
+        )
+    else:
+        await _send_password_changed_alert_safe(
+            to_email=user.email,
+            full_name=user.full_name,
+            changed_at=now,
+        )
+
+    return ForgotPasswordResetResponse(
+        message="Password has been reset successfully. Please sign in with your new password."
     )

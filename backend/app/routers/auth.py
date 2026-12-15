@@ -10,6 +10,10 @@ from app.core.rate_limit import login_rate_limiter
 from app.models.user import User
 from app.schemas.auth import (
     AuthMeResponse,
+    ForgotPasswordResetRequest,
+    ForgotPasswordResetResponse,
+    ForgotPasswordSendOtpRequest,
+    ForgotPasswordSendOtpResponse,
     LoginRequest,
     LoginResponse,
     RegisterInstituteSendOtpRequest,
@@ -20,6 +24,8 @@ from app.schemas.auth import (
 from app.services.auth_service import (
     authenticate_user,
     get_auth_me,
+    reset_password_with_otp,
+    send_password_reset_otp,
     send_registration_otp,
     verify_and_register_institute,
 )
@@ -89,3 +95,30 @@ async def post_register_institute_verify(
 ) -> RegisterInstituteVerifyResponse:
     """Flow B Step 2: Verify OTP and atomically create 14-day Trial institute + admin (REQ-020, API-034)."""
     return await verify_and_register_institute(db, payload, background_tasks=background_tasks)
+
+
+@router.post(
+    "/forgot-password/send-otp",
+    response_model=ForgotPasswordSendOtpResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def post_forgot_password_send_otp(
+    payload: ForgotPasswordSendOtpRequest,
+    db: AsyncSession = Depends(get_db),
+) -> ForgotPasswordSendOtpResponse:
+    """Forgot-password Step 1: Send 6-digit OTP to active user email with uniform 200 anti-enumeration (REQ-001, REQ-020, API-040)."""
+    return await send_password_reset_otp(db, payload)
+
+
+@router.post(
+    "/forgot-password/reset",
+    response_model=ForgotPasswordResetResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def post_forgot_password_reset(
+    payload: ForgotPasswordResetRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> ForgotPasswordResetResponse:
+    """Forgot-password Step 2: Verify OTP, reset password, revoke active JWTs, and log PASSWORD_RESET (REQ-001, REQ-015, REQ-020, API-041)."""
+    return await reset_password_with_otp(db, payload, background_tasks=background_tasks)

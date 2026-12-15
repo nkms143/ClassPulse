@@ -181,11 +181,11 @@ function extractFilename(contentDisposition: string | null, fallback: string): s
   return fallback;
 }
 
-export async function downloadBlob(
+export async function fetchBlob(
   path: string,
   fallbackFilename: string,
   query?: Record<string, string | number | boolean | undefined | null>,
-): Promise<void> {
+): Promise<{ blob: Blob; filename: string }> {
   const token = getStoredToken();
   const headers: Record<string, string> = {};
   if (token) {
@@ -220,6 +220,15 @@ export async function downloadBlob(
 
   const blob = await response.blob();
   const filename = extractFilename(response.headers.get('Content-Disposition'), fallbackFilename);
+  return { blob, filename };
+}
+
+export async function downloadBlob(
+  path: string,
+  fallbackFilename: string,
+  query?: Record<string, string | number | boolean | undefined | null>,
+): Promise<void> {
+  const { blob, filename } = await fetchBlob(path, fallbackFilename, query);
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = objectUrl;

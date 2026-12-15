@@ -632,3 +632,22 @@ export interface SuperAdminExtendTrialResponse {
   updated_by: string;
   updated_at: string;
 }
+
+// API-040 & API-041: Forgot Password
+export interface ForgotPasswordSendOtpRequest {
+  email: string;
+}
+
+export interface ForgotPasswordSendOtpResponse {
+  message: string;
+}
+
+export interface ForgotPasswordResetRequest {
+  email: string;
+  otp: string;
+  new_password: string;
+}
+
+export interface ForgotPasswordResetResponse {
+  message: string;
+}

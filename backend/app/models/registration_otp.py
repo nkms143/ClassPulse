@@ -21,6 +21,12 @@ class RegistrationOtp(Base):
         server_default=text("gen_random_uuid()"),
     )
     email: Mapped[str] = mapped_column(String(255), nullable=False)
+    purpose: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="register_institute",
+        server_default=text("'register_institute'"),
+    )
     otp_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     attempt_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
@@ -50,9 +56,14 @@ class RegistrationOtp(Base):
             name="ck_registration_otps_email",
         ),
         CheckConstraint(
+            "purpose IN ('register_institute', 'password_reset')",
+            name="ck_registration_otps_purpose",
+        ),
+        CheckConstraint(
             "attempt_count >= 0 AND attempt_count <= 5",
             name="ck_registration_otps_attempt_count",
         ),
         Index("idx_registration_otps_email_created", "email", "created_at"),
+        Index("idx_registration_otps_email_purpose_created", "email", "purpose", "created_at"),
         Index("idx_registration_otps_expires_at", "expires_at"),
     )
