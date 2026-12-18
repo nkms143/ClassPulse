@@ -251,7 +251,26 @@ export function AuditLogsPage() {
 
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-600">
                       <div className="space-y-0.5 min-w-0">
-                        <p className="font-mono truncate">Entity ID: {entry.entity_id}</p>
+                        {entry.entity_label ? (
+                          <>
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {entry.entity_label}
+                            </p>
+                            <p
+                              title={entry.entity_id}
+                              className="font-mono text-[11px] text-slate-400 truncate cursor-help"
+                            >
+                              ID: {entry.entity_id.slice(0, 8)}…
+                            </p>
+                          </>
+                        ) : (
+                          <p
+                            title={entry.entity_id}
+                            className="font-mono text-xs text-slate-600 truncate cursor-help"
+                          >
+                            Entity ID: {entry.entity_id.slice(0, 8)}…
+                          </p>
+                        )}
                         {entry.reason && (
                           <p className="text-rose-700 font-medium">Reason: {entry.reason}</p>
                         )}

@@ -16,6 +16,7 @@ class AuditLogItem(BaseModel):
     actor_role: str
     entity_type: str
     entity_id: UUID
+    entity_label: str | None = None
     action: str
     reason: str | None
     metadata_json: dict[str, Any]

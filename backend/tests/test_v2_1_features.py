@@ -658,3 +658,144 @@ async def test_api_044_to_048_exams_scores_and_rbac() -> None:
         ).status_code == 403
 
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_audit_logs_entity_label_batch_resolution() -> None:
+    """API-031: GET /api/v1/audit-logs batch-resolves entity_label per entity_type with None fallback."""
+    app.dependency_overrides.clear()
+    admin = _make_user("admin")
+    inst = _make_institute(admin.institute_id)
+    now = datetime.now(timezone.utc)
+
+    stu_id, rcpt_id, batch_id, usr_id, exam_id, missing_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    entries = [
+        (
+            SimpleNamespace(
+                id=uuid4(),
+                actor_user_id=admin.id,
+                actor_role="admin",
+                entity_type="student",
+                entity_id=stu_id,
+                action="CREATE",
+                reason=None,
+                metadata_json={},
+                created_at=now,
+            ),
+            "Admin User",
+        ),
+        (
+            SimpleNamespace(
+                id=uuid4(),
+                actor_user_id=admin.id,
+                actor_role="admin",
+                entity_type="fee_receipt",
+                entity_id=rcpt_id,
+                action="CREATE",
+                reason=None,
+                metadata_json={},
+                created_at=now,
+            ),
+            "Admin User",
+        ),
+        (
+            SimpleNamespace(
+                id=uuid4(),
+                actor_user_id=admin.id,
+                actor_role="admin",
+                entity_type="batch",
+                entity_id=batch_id,
+                action="CREATE",
+                reason=None,
+                metadata_json={},
+                created_at=now,
+            ),
+            "Admin User",
+        ),
+        (
+            SimpleNamespace(
+                id=uuid4(),
+                actor_user_id=admin.id,
+                actor_role="admin",
+                entity_type="user",
+                entity_id=usr_id,
+                action="CREATE",
+                reason=None,
+                metadata_json={},
+                created_at=now,
+            ),
+            "Admin User",
+        ),
+        (
+            SimpleNamespace(
+                id=uuid4(),
+                actor_user_id=admin.id,
+                actor_role="admin",
+                entity_type="exam",
+                entity_id=exam_id,
+                action="CREATE",
+                reason=None,
+                metadata_json={},
+                created_at=now,
+            ),
+            "Admin User",
+        ),
+        (
+            SimpleNamespace(
+                id=uuid4(),
+                actor_user_id=admin.id,
+                actor_role="admin",
+                entity_type="attendance",
+                entity_id=missing_id,
+                action="BULK_UPSERT",
+                reason=None,
+                metadata_json={},
+                created_at=now,
+            ),
+            "Admin User",
+        ),
+    ]
+
+    def exec_fn(stmt):
+        sql = str(stmt)
+        if "FROM users" in sql and "users.id =" in sql:
+            return _FakeResult(value=admin)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM audit_logs" in sql:
+            if "count(audit_logs.id)" in sql:
+                return _FakeResult(value=len(entries))
+            return _FakeResult(rows=entries)
+        if "FROM students" in sql:
+            return _FakeResult(rows=[(stu_id, "Aarav", "CP-2026-0001")])
+        if "FROM fee_receipts" in sql:
+            return _FakeResult(rows=[(rcpt_id, "RCPT-202612-00001", Decimal("1500.00"))])
+        if "FROM batches" in sql:
+            return _FakeResult(rows=[(batch_id, "Maths Batch")])
+        if "FROM users" in sql:
+            return _FakeResult(rows=[(usr_id, "Rohan Staff", "operator")])
+        if "FROM exams" in sql:
+            return _FakeResult(rows=[(exam_id, "Midterm Test")])
+        return _FakeResult(rows=[])
+
+    _override_db(_FakeSession(exec_fn))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/audit-logs", headers=_auth_headers(admin))
+
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert items[0]["entity_label"] == "Aarav (CP-2026-0001)"
+    assert items[1]["entity_label"] == "RCPT-202612-00001 (₹1500.00)"
+    assert items[2]["entity_label"] == "Maths Batch"
+    assert items[3]["entity_label"] == "Rohan Staff (operator)"
+    assert items[4]["entity_label"] == "Midterm Test"
+    assert items[5]["entity_label"] is None
+    assert items[5]["entity_id"] == str(missing_id)
+    app.dependency_overrides.clear()

@@ -1,5 +1,6 @@
 """Immutable append-only audit trail service (REQ-015, REQ-017)."""
 
+from collections import defaultdict
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.core.utils import ist_day_bounds_to_utc, now_ist
 from app.models.audit_log import AuditLog
+from app.models.batch import Batch
+from app.models.exam import Exam
+from app.models.fee_receipt import FeeReceipt
+from app.models.student import Student
 from app.models.user import User
 from app.schemas.audit_log import AuditLogItem, AuditLogListResponse
 
@@ -95,6 +100,10 @@ async def list_audit_logs(
         .limit(page_size)
     )
     rows = (await db.execute(stmt)).all()
+    entries = [entry for entry, _ in rows]
+    entity_labels = await _resolve_entity_labels(
+        db, institute_id=institute_id, entries=entries
+    )
 
     items = [
         AuditLogItem(
@@ -104,6 +113,7 @@ async def list_audit_logs(
             actor_role=entry.actor_role,
             entity_type=entry.entity_type,
             entity_id=entry.entity_id,
+            entity_label=entity_labels.get((entry.entity_type, entry.entity_id)),
             action=entry.action,
             reason=entry.reason,
             metadata_json=entry.metadata_json,
@@ -112,3 +122,89 @@ async def list_audit_logs(
         for entry, actor_name in rows
     ]
     return AuditLogListResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+async def _resolve_entity_labels(
+    db: AsyncSession,
+    *,
+    institute_id: UUID,
+    entries: list[AuditLog],
+) -> dict[tuple[str, UUID], str]:
+    """Batch-resolve human-readable entity labels in one query per entity_type."""
+    ids_by_type: dict[str, set[UUID]] = defaultdict(set)
+    for entry in entries:
+        ids_by_type[entry.entity_type].add(entry.entity_id)
+
+    labels: dict[tuple[str, UUID], str] = {}
+
+    if student_ids := ids_by_type.get("student"):
+        stu_rows = (
+            await db.execute(
+                select(Student.id, Student.full_name, Student.student_code).where(
+                    Student.institute_id == institute_id,
+                    Student.id.in_(student_ids),
+                )
+            )
+        ).all()
+        for row in stu_rows:
+            if len(row) == 3 and not isinstance(row[0], AuditLog):
+                sid, full_name, student_code = row
+                labels[("student", sid)] = f"{full_name} ({student_code})"
+
+    if receipt_ids := ids_by_type.get("fee_receipt"):
+        rcpt_rows = (
+            await db.execute(
+                select(FeeReceipt.id, FeeReceipt.receipt_no, FeeReceipt.amount_paid).where(
+                    FeeReceipt.institute_id == institute_id,
+                    FeeReceipt.id.in_(receipt_ids),
+                )
+            )
+        ).all()
+        for row in rcpt_rows:
+            if len(row) == 3 and not isinstance(row[0], AuditLog):
+                rid, receipt_no, amount_paid = row
+                labels[("fee_receipt", rid)] = f"{receipt_no} (₹{amount_paid:.2f})"
+
+    if batch_ids := ids_by_type.get("batch"):
+        batch_rows = (
+            await db.execute(
+                select(Batch.id, Batch.batch_name).where(
+                    Batch.institute_id == institute_id,
+                    Batch.id.in_(batch_ids),
+                )
+            )
+        ).all()
+        for row in batch_rows:
+            if len(row) == 2 and not isinstance(row[0], AuditLog):
+                bid, batch_name = row
+                labels[("batch", bid)] = batch_name
+
+    if user_ids := ids_by_type.get("user"):
+        user_rows = (
+            await db.execute(
+                select(User.id, User.full_name, User.role).where(
+                    User.institute_id == institute_id,
+                    User.id.in_(user_ids),
+                )
+            )
+        ).all()
+        for row in user_rows:
+            if len(row) == 3 and not isinstance(row[0], AuditLog):
+                uid, full_name, role = row
+                labels[("user", uid)] = f"{full_name} ({role})"
+
+    if exam_ids := ids_by_type.get("exam"):
+        exam_rows = (
+            await db.execute(
+                select(Exam.id, Exam.exam_name).where(
+                    Exam.institute_id == institute_id,
+                    Exam.id.in_(exam_ids),
+                )
+            )
+        ).all()
+        for row in exam_rows:
+            if len(row) == 2 and not isinstance(row[0], AuditLog):
+                eid, exam_name = row
+                labels[("exam", eid)] = exam_name
+
+    return labels

@@ -528,6 +528,7 @@ export interface AuditLogItem {
   actor_role: UserRole;
   entity_type: AuditEntityType;
   entity_id: string;
+  entity_label?: string | null;
   action: AuditAction;
   reason: string | null;
   metadata_json: Record<string, unknown>;
