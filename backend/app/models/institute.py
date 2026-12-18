@@ -2,9 +2,10 @@
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -32,6 +33,12 @@ class Institute(Base):
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("TRUE")
+    )
+    institute_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="tuition", server_default=text("'tuition'")
+    )
+    features: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -63,6 +70,10 @@ class Institute(Base):
         CheckConstraint(
             "plan_status IN ('Trial', 'Active', 'Suspended')",
             name="ck_institutes_plan_status",
+        ),
+        CheckConstraint(
+            "institute_type IN ('tuition', 'school')",
+            name="ck_institutes_institute_type",
         ),
         Index("idx_institutes_plan_status_active", "plan_status", "is_active"),
         Index("idx_institutes_created_at", "created_at"),

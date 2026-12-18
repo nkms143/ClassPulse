@@ -16,7 +16,9 @@ export type AuditEntityType =
   | 'attendance'
   | 'fee_receipt'
   | 'exam'
-  | 'exam_score';
+  | 'exam_score'
+  | 'non_billing_month'
+  | 'rollover_run';
 export type AuditAction =
   | 'CREATE'
   | 'UPDATE'
@@ -136,6 +138,7 @@ export interface BatchItem {
   batch_name: string;
   schedule_description: string | null;
   default_monthly_fee: number;
+  academic_year?: string | null;
   start_date?: string | null;
   is_active: boolean;
   active_student_count: number;
@@ -152,12 +155,14 @@ export interface CreateBatchRequest {
   batch_name: string;
   schedule_description?: string;
   default_monthly_fee: number;
+  academic_year?: string;
 }
 
 export interface UpdateBatchRequest {
   batch_name?: string;
   schedule_description?: string;
   default_monthly_fee?: number;
+  academic_year?: string | null;
   is_active?: boolean;
 }
 
@@ -166,6 +171,7 @@ export interface BatchCreateResponse {
   batch_name: string;
   schedule_description: string | null;
   default_monthly_fee: number;
+  academic_year?: string | null;
   is_active: boolean;
   created_by: string;
   updated_by: string;
@@ -178,6 +184,7 @@ export interface BatchUpdateResponse {
   batch_name: string;
   schedule_description: string | null;
   default_monthly_fee: number;
+  academic_year?: string | null;
   is_active: boolean;
   updated_by: string;
   updated_at: string;
@@ -837,4 +844,136 @@ export interface ExamScoreAlertResponse {
   alert_sent: boolean;
   alert_sent_at: string;
   whatsapp_url: string;
+}
+
+// API-050: Student Fee History Timeline
+export interface StudentFeeHistoryItem {
+  id: string;
+  student_id: string;
+  batch_id: string;
+  batch_name: string;
+  monthly_fee_amount: number;
+  effective_from: string;
+  effective_to: string | null;
+  reason: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface StudentFeeHistoryResponse {
+  student_id: string;
+  items: StudentFeeHistoryItem[];
+}
+
+// API-051 & API-052: Non-Billing Months
+export interface NonBillingMonthItem {
+  id: string;
+  batch_id: string | null;
+  batch_name: string | null;
+  academic_year: string;
+  fee_month: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface NonBillingMonthsResponse {
+  items: NonBillingMonthItem[];
+}
+
+export interface UpdateNonBillingMonthsRequest {
+  academic_year: string;
+  batch_id?: string | null;
+  fee_months: string[];
+}
+
+export interface UpdateNonBillingMonthsResponse {
+  academic_year: string;
+  batch_id: string | null;
+  fee_months: string[];
+  updated_count: number;
+}
+
+// API-053 & API-054: Academic Year Rollover / Promote Wizard
+export type RolloverStudentActionType = 'promote' | 'retain' | 'graduate' | 'dropout';
+
+export interface RolloverBatchMappingInput {
+  from_batch_id: string;
+  to_batch_id?: string | null;
+  new_batch_name?: string;
+  new_default_monthly_fee?: number;
+  archive_source_batch?: boolean;
+}
+
+export interface RolloverStudentActionInput {
+  student_id: string;
+  action: RolloverStudentActionType;
+  to_batch_id?: string | null;
+  new_monthly_fee_amount?: number;
+  reason?: string;
+}
+
+export interface RolloverPreviewRequest {
+  from_academic_year: string;
+  to_academic_year: string;
+  first_billable_month: string;
+  pro_rata_amount?: number;
+  batch_mappings: RolloverBatchMappingInput[];
+  student_actions: RolloverStudentActionInput[];
+}
+
+export interface RolloverPreviewResponse {
+  from_academic_year: string;
+  to_academic_year: string;
+  first_billable_month: string;
+  summary: {
+    promote_count: number;
+    retain_count: number;
+    graduate_count: number;
+    dropout_count: number;
+    total_students: number;
+  };
+  fee_changes: Array<{
+    student_id: string;
+    student_code: string;
+    full_name: string;
+    from_fee: number;
+    to_fee: number | null;
+    action: RolloverStudentActionType;
+  }>;
+  carried_unpaid_balances: Array<{
+    student_id: string;
+    student_code: string;
+    full_name: string;
+    unpaid_amount: number;
+    overdue_months: string[];
+  }>;
+  batches_to_archive: Array<{
+    batch_id: string;
+    batch_name: string;
+  }>;
+}
+
+export interface RolloverExecuteRequest extends RolloverPreviewRequest {
+  idempotency_key: string;
+}
+
+export interface RolloverExecuteResponse {
+  run: {
+    id: string;
+    institute_id: string;
+    from_academic_year: string;
+    to_academic_year: string;
+    idempotency_key: string;
+    status: 'completed' | 'running' | 'failed';
+    created_by: string;
+    created_at: string;
+    completed_at: string | null;
+  };
+  promotion_summary: {
+    promote_count: number;
+    retain_count: number;
+    graduate_count: number;
+    dropout_count: number;
+    total_processed: number;
+  };
 }

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Edit3, Plus, Power } from 'lucide-react';
+import { BookOpen, CalendarRange, Edit3, Plus, Power } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { batchesApi } from '../api/endpoints';
 import { Modal } from '../components/Modal';
+import { RolloverWizardModal } from '../components/RolloverWizardModal';
 import { useToast } from '../components/Toast';
 import {
   EmptyState,
@@ -20,7 +21,7 @@ export function BatchesPage() {
   const isAdmin = hasRole('admin');
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
-  const [filterActive, setFilterActive] = useState<'all' | 'true' | 'false'>('all');
+  const [filterActive, setFilterActive] = useState<'all' | 'true' | 'false'>('true');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -29,9 +30,11 @@ export function BatchesPage() {
   const [batchName, setBatchName] = useState('');
   const [scheduleDesc, setScheduleDesc] = useState('');
   const [defaultFee, setDefaultFee] = useState('');
+  const [academicYear, setAcademicYear] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [rolloverOpen, setRolloverOpen] = useState(false);
 
   const loadBatches = useCallback(async () => {
     setLoading(true);
@@ -57,6 +60,7 @@ export function BatchesPage() {
     setBatchName('');
     setScheduleDesc('');
     setDefaultFee('');
+    setAcademicYear('');
     setIsActive(true);
     setFormError(null);
     setModalOpen(true);
@@ -67,6 +71,7 @@ export function BatchesPage() {
     setBatchName(batch.batch_name);
     setScheduleDesc(batch.schedule_description ?? '');
     setDefaultFee(String(batch.default_monthly_fee));
+    setAcademicYear(batch.academic_year ?? '');
     setIsActive(batch.is_active);
     setFormError(null);
     setModalOpen(true);
@@ -76,6 +81,7 @@ export function BatchesPage() {
     e.preventDefault();
     const trimmedName = batchName.trim();
     const trimmedDesc = scheduleDesc.trim();
+    const trimmedYear = academicYear.trim();
     const feeNum = Number(defaultFee);
 
     if (trimmedName.length < 2 || trimmedName.length > 120) {
@@ -84,6 +90,10 @@ export function BatchesPage() {
     }
     if (trimmedDesc.length > 255) {
       setFormError('Schedule description cannot exceed 255 characters.');
+      return;
+    }
+    if (trimmedYear && !/^[0-9]{4}-[0-9]{2}$/.test(trimmedYear)) {
+      setFormError('Academic Year must follow YYYY-YY format (e.g., 2026-27).');
       return;
     }
     if (!Number.isFinite(feeNum) || feeNum <= 0 || feeNum > 1000000) {
@@ -99,6 +109,7 @@ export function BatchesPage() {
           batch_name: trimmedName,
           schedule_description: trimmedDesc || undefined,
           default_monthly_fee: Number(feeNum.toFixed(2)),
+          academic_year: trimmedYear || null,
           is_active: isActive,
         });
         showToast('Batch updated successfully.', 'success');
@@ -107,6 +118,7 @@ export function BatchesPage() {
           batch_name: trimmedName,
           schedule_description: trimmedDesc || undefined,
           default_monthly_fee: Number(feeNum.toFixed(2)),
+          ...(trimmedYear ? { academic_year: trimmedYear } : {}),
         });
         showToast('Batch created successfully.', 'success');
       }
@@ -162,14 +174,24 @@ export function BatchesPage() {
           </select>
 
           {isAdmin && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700"
-            >
-              <Plus className="h-4 w-4" />
-              New Batch
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setRolloverOpen(true)}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-4 min-h-[44px] text-sm font-semibold text-indigo-800 hover:bg-indigo-100"
+              >
+                <CalendarRange className="h-4 w-4" />
+                Year-End Rollover
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700"
+              >
+                <Plus className="h-4 w-4" />
+                New Batch
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -198,9 +220,16 @@ export function BatchesPage() {
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <h2 className="text-base font-bold text-slate-900 break-words">
-                        {b.batch_name}
-                      </h2>
+                      <div className="min-w-0">
+                        <h2 className="text-base font-bold text-slate-900 break-words">
+                          {b.batch_name}
+                        </h2>
+                        {b.academic_year && (
+                          <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            AY {b.academic_year}
+                          </span>
+                        )}
+                      </div>
                       <StatusBadge
                         value={b.is_active ? 'Active' : 'Inactive'}
                         label={b.is_active ? 'Active' : 'Archived'}
@@ -331,6 +360,24 @@ export function BatchesPage() {
             />
           </div>
 
+          <div>
+            <label htmlFor="batch-ay" className="block text-sm font-medium text-slate-700 mb-1">
+              Academic Year <span className="text-xs text-slate-400">(Optional)</span>
+            </label>
+            <input
+              id="batch-ay"
+              type="text"
+              maxLength={7}
+              placeholder="2026-27"
+              value={academicYear}
+              onChange={(e) => setAcademicYear(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
+            />
+            <p className="text-xs text-slate-500 mt-1">
+              e.g., 2026-27 — keeps year-end reports separate
+            </p>
+          </div>
+
           {editingBatch && (
             <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
               <input
@@ -362,6 +409,15 @@ export function BatchesPage() {
           </div>
         </form>
       </Modal>
+
+      <RolloverWizardModal
+        isOpen={rolloverOpen}
+        onClose={() => setRolloverOpen(false)}
+        batches={batches}
+        onSuccess={() => {
+          void loadBatches();
+        }}
+      />
     </div>
   );
 }

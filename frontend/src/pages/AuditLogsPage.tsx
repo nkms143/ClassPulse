@@ -24,6 +24,10 @@ const ENTITY_TYPES: AuditEntityType[] = [
   'student',
   'attendance',
   'fee_receipt',
+  'exam',
+  'exam_score',
+  'non_billing_month',
+  'rollover_run',
 ];
 
 const AUDIT_ACTIONS: AuditAction[] = [

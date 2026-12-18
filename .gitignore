@@ -64,3 +64,5 @@ cloudrun-env.yaml
 
 pre_reset_backup.dump
 frontend/.firebase/hosting.ZGlzdA.cache
+*.dump
+

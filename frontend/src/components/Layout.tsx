@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
+  Archive,
   BookOpen,
   Building2,
   CalendarCheck2,
   ClipboardList,
   FileBarChart2,
+  HelpCircle,
   IndianRupee,
   LayoutDashboard,
   LogOut,
@@ -97,6 +99,18 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Audit Trail',
     icon: ClipboardList,
     roles: ['admin'],
+  },
+  {
+    to: '/archived',
+    label: 'Archived',
+    icon: Archive,
+    roles: ['admin', 'operator', 'viewer'],
+  },
+  {
+    to: '/help',
+    label: 'Help Guide',
+    icon: HelpCircle,
+    roles: ['admin', 'operator', 'viewer'],
   },
   {
     to: '/settings',

@@ -3,12 +3,14 @@ import { Layout } from './components/Layout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastProvider } from './components/Toast';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ArchivedPage } from './pages/ArchivedPage';
 import { AttendancePage } from './pages/AttendancePage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { BatchesPage } from './pages/BatchesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FeesPage } from './pages/FeesPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { HelpPage } from './pages/HelpPage';
 import { LoginPage } from './pages/LoginPage';
 import { MessagesPage } from './pages/MessagesPage';
 import { RegisterInstitutePage } from './pages/RegisterInstitutePage';
@@ -121,6 +123,22 @@ export function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin']}>
                     <AuditLogsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="archived"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <ArchivedPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="help"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <HelpPage />
                   </ProtectedRoute>
                 }
               />

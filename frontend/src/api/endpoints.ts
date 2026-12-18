@@ -42,16 +42,22 @@ import type {
   MessageLogSentRequest,
   MessageLogSentResponse,
   MessageRecipientsResponse,
+  NonBillingMonthsResponse,
   PaginatedResponse,
   PaymentMode,
   PlanStatus,
   PriorDuesResponse,
   ReceiptStatus,
+  RolloverExecuteRequest,
+  RolloverExecuteResponse,
+  RolloverPreviewRequest,
+  RolloverPreviewResponse,
   SendInstituteOtpRequest,
   SendInstituteOtpResponse,
   StaffUserItem,
   StudentBirthdaysResponse,
   StudentDetail,
+  StudentFeeHistoryResponse,
   StudentItem,
   StudentStatus,
   StudentUpdateResponse,
@@ -64,6 +70,8 @@ import type {
   SuperAdminUpdateStatusResponse,
   UpdateBatchRequest,
   UpdateInstituteSettingsRequest,
+  UpdateNonBillingMonthsRequest,
+  UpdateNonBillingMonthsResponse,
   UpdateStudentRequest,
   UpdateUserRequest,
   UserMutationResponse,
@@ -131,11 +139,20 @@ export const usersApi = {
     }),
 };
 
-// API-006, API-007: Institute Settings
+// API-006, API-007, API-051, API-052: Institute Settings & Non-Billing Months
 export const settingsApi = {
   getInstitute: () => apiRequest<InstituteSettings>('/api/v1/settings/institute'),
   updateInstitute: (payload: UpdateInstituteSettingsRequest) =>
     apiRequest<InstituteSettings>('/api/v1/settings/institute', {
+      method: 'PUT',
+      body: payload,
+    }),
+  getNonBillingMonths: (params?: { academic_year?: string; batch_id?: string }) =>
+    apiRequest<NonBillingMonthsResponse>('/api/v1/settings/non-billing-months', {
+      query: params,
+    }),
+  updateNonBillingMonths: (payload: UpdateNonBillingMonthsRequest) =>
+    apiRequest<UpdateNonBillingMonthsResponse>('/api/v1/settings/non-billing-months', {
       method: 'PUT',
       body: payload,
     }),
@@ -179,6 +196,8 @@ export const studentsApi = {
     }),
   getBirthdays: (params?: { days_ahead?: number }) =>
     apiRequest<StudentBirthdaysResponse>('/api/v1/students/birthdays', { query: params }),
+  getFeeHistory: (studentId: string) =>
+    apiRequest<StudentFeeHistoryResponse>(`/api/v1/students/${studentId}/fee-history`),
 };
 
 // API-015..018: Attendance
@@ -365,4 +384,18 @@ export const examsApi = {
         body: {},
       },
     ),
+};
+
+// API-053 & API-054: Academic Year Rollover / Promote Wizard
+export const rolloverApi = {
+  preview: (payload: RolloverPreviewRequest) =>
+    apiRequest<RolloverPreviewResponse>('/api/v1/rollover/preview', {
+      method: 'POST',
+      body: payload,
+    }),
+  execute: (payload: RolloverExecuteRequest) =>
+    apiRequest<RolloverExecuteResponse>('/api/v1/rollover/execute', {
+      method: 'POST',
+      body: payload,
+    }),
 };

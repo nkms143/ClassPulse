@@ -121,7 +121,7 @@ export function FeesPage() {
 
   useEffect(() => {
     batchesApi
-      .list()
+      .list({ is_active: true })
       .then((res) => setBatches(res.items))
       .catch(() => {});
     settingsApi

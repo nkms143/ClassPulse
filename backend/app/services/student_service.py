@@ -14,6 +14,7 @@ from app.core.utils import escape_ilike, normalize_name, normalize_whitespace, n
 from app.models.batch import Batch
 from app.models.message_log import MessageLog
 from app.models.student import Student
+from app.models.student_fee_history import StudentFeeHistory
 from app.models.user import User
 from app.schemas.student import (
     MessageLogSentRequest,
@@ -207,6 +208,21 @@ async def create_student(
             db.add(student)
             await db.flush()
 
+            db.add(
+                StudentFeeHistory(
+                    institute_id=actor.institute_id,
+                    student_id=student.id,
+                    batch_id=student.batch_id,
+                    monthly_fee_amount=student.monthly_fee_amount,
+                    effective_from=date(student.enrollment_date.year, student.enrollment_date.month, 1),
+                    effective_to=None,
+                    reason="Initial enrollment",
+                    created_by=actor.id,
+                    created_at=now,
+                )
+            )
+            await db.flush()
+
             add_audit_log(
                 db,
                 actor=actor,
@@ -253,9 +269,9 @@ async def update_student(
         async with db.begin():
             student = (
                 await db.execute(
-                    select(Student).where(
-                        Student.id == student_id, Student.institute_id == actor.institute_id
-                    )
+                    select(Student)
+                    .where(Student.id == student_id, Student.institute_id == actor.institute_id)
+                    .with_for_update()
                 )
             ).scalar_one_or_none()
             if student is None:
@@ -264,6 +280,9 @@ async def update_student(
                     detail="Student not found.",
                     error_code="STUDENT_NOT_FOUND",
                 )
+
+            old_batch_id = student.batch_id
+            old_fee = student.monthly_fee_amount
 
             target_batch_id = payload.batch_id or student.batch_id
             batch = (
@@ -347,6 +366,56 @@ async def update_student(
             student.updated_by = actor.id
             student.updated_at = now_ist()
             await db.flush()
+
+            if student.monthly_fee_amount != old_fee or student.batch_id != old_batch_id:
+                today_d = today_ist()
+                current_month_start = date(today_d.year, today_d.month, 1)
+                open_hist = (
+                    await db.execute(
+                        select(StudentFeeHistory)
+                        .where(
+                            StudentFeeHistory.student_id == student.id,
+                            StudentFeeHistory.effective_to.is_(None),
+                        )
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if open_hist is not None:
+                    if open_hist.effective_from >= current_month_start:
+                        open_hist.monthly_fee_amount = student.monthly_fee_amount
+                        open_hist.batch_id = student.batch_id
+                        open_hist.reason = "Student profile update"
+                    else:
+                        open_hist.effective_to = current_month_start - timedelta(days=1)
+                        await db.flush()
+                        db.add(
+                            StudentFeeHistory(
+                                institute_id=actor.institute_id,
+                                student_id=student.id,
+                                batch_id=student.batch_id,
+                                monthly_fee_amount=student.monthly_fee_amount,
+                                effective_from=current_month_start,
+                                effective_to=None,
+                                reason="Student profile update",
+                                created_by=actor.id,
+                                created_at=student.updated_at,
+                            )
+                        )
+                else:
+                    db.add(
+                        StudentFeeHistory(
+                            institute_id=actor.institute_id,
+                            student_id=student.id,
+                            batch_id=student.batch_id,
+                            monthly_fee_amount=student.monthly_fee_amount,
+                            effective_from=current_month_start,
+                            effective_to=None,
+                            reason="Student profile update",
+                            created_by=actor.id,
+                            created_at=student.updated_at,
+                        )
+                    )
+                await db.flush()
 
             add_audit_log(
                 db,

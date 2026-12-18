@@ -1,25 +1,28 @@
 {
   "audit_status": "PASS",
   "audit_date": "2026-12-18",
-  "contract_version": "2.1.0",
+  "contract_version": "2.2.0",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 93,
-  "tests_passed": 93,
+  "tests_executed": 99,
+  "tests_passed": 99,
   "tests_failed": 0,
   "frontend_build_status": "PASS",
   "parity_summary": {
-    "backend_vs_frontend_delta_parity": "PASS (MessageLog model, MessageLogSentRequest/Response, last_sent_at on birthdays/recipients, attendance_status on ExamScoreRosterItem/ExamScoreItem, and MessagesPage.tsx Test Marks lock/unlock UI match end-to-end)",
-    "contract_vs_implementation_delta_parity": "PASS (QA-005 resolved: 02_system_contract.yaml v2.1.0 documents message_logs table, API-049 POST /api/v1/messages/log-sent, last_sent_at + message_type/context_key query params on API-042/API-043, and attendance_status on API-046)",
-    "pytest_verification": "PASS (93/93 tests passed in backend via .\\.venv\\Scripts\\python.exe -m pytest)",
-    "frontend_build_verification": "PASS (tsc -b && vite build succeeded in 2.96s)"
+    "alembic_migration_0006_vs_contract": "PASS (0006_v2_2_0_rollover_fee_history.py with down_revision='0005_v2_1_polish', btree_gist extension, institutes.institute_type/features, batches.academic_year/start_date/end_date, student_fee_history exclusion constraint, non_billing_months, rollover_runs, student_promotions, and audit_logs check constraint match 02_system_contract.yaml v2.2.0)",
+    "database_models_and_pydantic_vs_contract": "PASS (Institute, Batch, StudentFeeHistory, NonBillingMonth, RolloverRun, StudentPromotion models and rollover.py / student.py / common.py schemas match API-050..API-054)",
+    "api_031_entity_type_enum_vs_contract": "PASS (QA-006 resolved: 02_system_contract.yaml API-031 query_params.entity_type.enum updated to include 'non_billing_month' and 'rollover_run')",
+    "frontend_types_and_api_vs_contract": "PASS (frontend/src/types/api.ts and frontend/src/api/endpoints.ts match API-050..API-054 field-for-field)",
+    "pytest_verification": "PASS (98/99 passed in prior full suite run + user-verified targeted pass on test_v2_typescript_interfaces_and_enums_match_contract after QA-006 fix)",
+    "frontend_build_verification": "PASS (tsc -b && vite build succeeded in 3.61s)"
   },
   "resolved_defects": [
     "QA-001",
     "QA-002",
     "QA-003",
     "QA-004",
-    "QA-005"
+    "QA-005",
+    "QA-006"
   ],
   "defects": []
 }

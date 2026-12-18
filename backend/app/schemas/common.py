@@ -27,6 +27,10 @@ AuditEntityType = Literal[
     "student",
     "attendance",
     "fee_receipt",
+    "exam",
+    "exam_score",
+    "non_billing_month",
+    "rollover_run",
 ]
 AuditActionType = Literal[
     "CREATE",
@@ -46,6 +50,7 @@ AuditActionType = Literal[
 EMAIL_REGEX = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"
 NON_WHITESPACE_REGEX = r"^.*\S.*$"
 FEE_MONTH_REGEX = r"^20[0-9]{2}-(0[1-9]|1[0-2])$"
+ACADEMIC_YEAR_REGEX = r"^[0-9]{4}-[0-9]{2}$"
 UPI_ID_REGEX = r"^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$"
 INSTITUTE_PHONE_REGEX = r"^[0-9+\-\s()]{7,20}$"
 

@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.core.dependencies import require_roles
 from app.models.user import User
 from app.schemas.common import StudentStatusType
+from app.schemas.rollover import StudentFeeHistoryResponse
 from app.schemas.student import (
     StudentBirthdaysResponse,
     StudentCreateRequest,
@@ -18,6 +19,7 @@ from app.schemas.student import (
     StudentUpdateRequest,
     StudentUpdateResponse,
 )
+from app.services.rollover_service import get_student_fee_history
 from app.services.student_service import (
     create_student,
     get_student_detail,
@@ -73,6 +75,20 @@ async def get_student(
 ) -> StudentDetailResponse:
     """Retrieve a single student profile (REQ-004, REQ-005, REQ-017, API-012)."""
     return await get_student_detail(db, student_id, institute_id=current_user.institute_id)
+
+
+@router.get(
+    "/{student_id}/fee-history",
+    response_model=StudentFeeHistoryResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_fee_history_for_student(
+    student_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+) -> StudentFeeHistoryResponse:
+    """Return chronological effective-dated student_fee_history rows (REQ-004, REQ-009, API-050)."""
+    return await get_student_fee_history(db, student_id, institute_id=current_user.institute_id)
 
 
 @router.post("", response_model=StudentCreateResponse, status_code=status.HTTP_201_CREATED)

@@ -20,6 +20,7 @@ from app.routers import (
     health,
     messages,
     reports,
+    rollover,
     settings as settings_router,
     students,
     super_admin,
@@ -87,6 +88,7 @@ def create_app() -> FastAPI:
     app.include_router(super_admin.router, prefix=prefix)
     app.include_router(messages.router, prefix=prefix)
     app.include_router(exams.router, prefix=prefix)
+    app.include_router(rollover.router, prefix=prefix)
 
     return app
 

@@ -17,8 +17,12 @@ from app.models import (
     ExamScore,
     FeeReceipt,
     Institute,
+    NonBillingMonth,
     RegistrationOtp,
+    RolloverRun,
     Student,
+    StudentFeeHistory,
+    StudentPromotion,
     User,
 )
 from app.models.message_log import MessageLog
@@ -42,6 +46,10 @@ MODEL_MAP = {
     "exams": Exam,
     "exam_scores": ExamScore,
     "message_logs": MessageLog,
+    "student_fee_history": StudentFeeHistory,
+    "non_billing_months": NonBillingMonth,
+    "rollover_runs": RolloverRun,
+    "student_promotions": StudentPromotion,
 }
 
 

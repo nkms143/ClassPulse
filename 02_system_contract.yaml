@@ -1,4 +1,4 @@
-contract_version: "2.1.0"
+contract_version: "2.2.0"
 project_name: "ClassPulse — Tuition Fee & Attendance Manager"
 charter_version: "2.0"
 requirements_ref: "01_requirements.json"
@@ -81,6 +81,11 @@ auth_spec:
     - "Enforce endpoint allowed_roles after authentication; return HTTP 403 Forbidden on role mismatch."
     - "Never log plaintext passwords, password_hash, JWT tokens, OTP codes, or Authorization headers."
 
+database_extensions:
+  - name: "btree_gist"
+    definition: "CREATE EXTENSION IF NOT EXISTS btree_gist;"
+    purpose: "Required for student_fee_history_no_overlap GIST exclusion constraint on (student_id, daterange)."
+
 database_sequences:
   - name: "student_code_seq"
     definition: "CREATE SEQUENCE IF NOT EXISTS student_code_seq START WITH 1 INCREMENT BY 1;"
@@ -133,6 +138,15 @@ database_tables:
         type: "BOOLEAN"
         nullable: false
         default: "TRUE"
+      institute_type:
+        type: "VARCHAR(20)"
+        nullable: false
+        default: "'tuition'"
+        check: "institute_type IN ('tuition', 'school')"
+      features:
+        type: "JSONB"
+        nullable: false
+        default: "'{}'::jsonb"
       created_by:
         type: "UUID"
         nullable: true
@@ -251,6 +265,17 @@ database_tables:
         type: "NUMERIC(10, 2)"
         nullable: false
         check: "default_monthly_fee > 0"
+      academic_year:
+        type: "VARCHAR(7)"
+        nullable: true
+        check: "academic_year IS NULL OR academic_year ~ '^[0-9]{4}-[0-9]{2}$'"
+        note: "Backfill existing rows to '2026-27' during v2.2.0 migration."
+      start_date:
+        type: "DATE"
+        nullable: true
+      end_date:
+        type: "DATE"
+        nullable: true
       is_active:
         type: "BOOLEAN"
         nullable: false
@@ -271,10 +296,14 @@ database_tables:
         type: "TIMESTAMPTZ"
         nullable: false
         default: "NOW()"
+    table_checks:
+      - name: "batches_dates_ck"
+        expression: "end_date IS NULL OR start_date IS NULL OR end_date >= start_date"
     indexes:
-      - name: "uq_batches_institute_name_normalized"
+      - name: "uq_batches_institute_name_year_normalized"
         unique: true
-        expression: "(institute_id, LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g')))"
+        expression: "(institute_id, LOWER(REGEXP_REPLACE(BTRIM(batch_name), '\\s+', ' ', 'g')), academic_year)"
+        note: "Replaces uq_batches_institute_name_normalized; create this new index before dropping old uq_batches_institute_name_normalized."
       - name: "idx_batches_is_active"
         unique: false
         columns: ["is_active"]
@@ -581,7 +610,7 @@ database_tables:
       entity_type:
         type: "VARCHAR(50)"
         nullable: false
-        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score')"
+        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run')"
       entity_id:
         type: "UUID"
         nullable: false
@@ -853,6 +882,206 @@ database_tables:
       - name: "idx_message_logs_inst_type_ctx"
         unique: false
         columns: ["institute_id", "message_type", "context_key"]
+
+  student_fee_history:
+    description: "Month-granular effective-dated per-student fee rate history; students.monthly_fee_amount always mirrors the open row (effective_to IS NULL) inside the same FOR UPDATE student-locked transaction."
+    required_extension: "btree_gist"
+    maps_to_req: ["REQ-004", "REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-004", "EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      monthly_fee_amount:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "monthly_fee_amount > 0"
+      effective_from:
+        type: "DATE"
+        nullable: false
+        check: "EXTRACT(DAY FROM effective_from) = 1"
+        note: "1st day of month only."
+      effective_to:
+        type: "DATE"
+        nullable: true
+        check: "effective_to IS NULL OR (effective_to >= effective_from AND effective_to = (DATE_TRUNC('month', effective_to) + INTERVAL '1 month - 1 day')::date)"
+        note: "Last day of month or NULL for current open rate."
+      reason:
+        type: "VARCHAR(255)"
+        nullable: true
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    exclusion_constraints:
+      - name: "student_fee_history_no_overlap"
+        expression: "EXCLUDE USING gist (student_id WITH =, daterange(effective_from, effective_to, '[]') WITH &&)"
+    indexes:
+      - name: "uq_student_fee_history_open"
+        unique: true
+        columns: ["student_id"]
+        where: "effective_to IS NULL"
+      - name: "ix_student_fee_history_lookup"
+        unique: false
+        columns: ["institute_id", "student_id", "effective_from"]
+
+  non_billing_months:
+    description: "Institute-wide or batch-specific non-billing (holiday/vacation) months excluded from fee due calculations."
+    maps_to_req: ["REQ-003", "REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      batch_id:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+        note: "NULL indicates whole-institute non-billing month."
+      academic_year:
+        type: "VARCHAR(7)"
+        nullable: false
+        check: "academic_year ~ '^[0-9]{4}-[0-9]{2}$'"
+      fee_month:
+        type: "CHAR(7)"
+        nullable: false
+        check: "fee_month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_non_billing_months_inst_batch_month"
+        unique: true
+        nulls_distinct: false
+        expression: "UNIQUE NULLS NOT DISTINCT (institute_id, batch_id, fee_month)"
+
+  rollover_runs:
+    description: "Idempotent academic year rollover execution records per institute."
+    maps_to_req: ["REQ-003", "REQ-004", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      from_academic_year:
+        type: "VARCHAR(7)"
+        nullable: false
+        check: "from_academic_year ~ '^[0-9]{4}-[0-9]{2}$'"
+      to_academic_year:
+        type: "VARCHAR(7)"
+        nullable: false
+        check: "to_academic_year ~ '^[0-9]{4}-[0-9]{2}$'"
+      idempotency_key:
+        type: "VARCHAR(64)"
+        nullable: false
+      status:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "status IN ('preview', 'running', 'completed', 'failed')"
+      options:
+        type: "JSONB"
+        nullable: false
+        default: "'{}'::jsonb"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      completed_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+    indexes:
+      - name: "uq_rollover_runs_inst_idempotency"
+        unique: true
+        columns: ["institute_id", "idempotency_key"]
+
+  student_promotions:
+    description: "Per-student promotion, retention, graduation, or dropout audit records produced by a rollover_runs execution."
+    maps_to_req: ["REQ-004", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      run_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES rollover_runs(id) ON DELETE RESTRICT"
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      from_batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      to_batch_id:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      action:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "action IN ('promote', 'retain', 'graduate', 'dropout')"
+      from_fee:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "from_fee > 0"
+      to_fee:
+        type: "NUMERIC(10, 2)"
+        nullable: true
+        check: "to_fee IS NULL OR to_fee > 0"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "idx_student_promotions_run"
+        unique: false
+        columns: ["run_id"]
+      - name: "idx_student_promotions_inst_student"
+        unique: false
+        columns: ["institute_id", "student_id"]
 
 standard_error_schema:
   type: "object"
@@ -2160,7 +2389,7 @@ api_endpoints:
       entity_type:
         type: "string"
         required: false
-        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score"]
+        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score", "non_billing_month", "rollover_run"]
       actor_user_id:
         type: "string (uuid)"
         required: false
@@ -2963,6 +3192,313 @@ api_endpoints:
       404: "Student not found."
       422: "Validation error in message log payload."
 
+  - id: "API-050"
+    maps_to_req: ["REQ-004", "REQ-009"]
+    maps_to_edge: ["EDGE-017"]
+    method: "GET"
+    path: "/api/v1/students/{student_id}/fee-history"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "Return chronological list of effective-dated student_fee_history rows for an institute-scoped student."
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        student_id: "string (uuid)"
+        items:
+          - id: "string (uuid)"
+            student_id: "string (uuid)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            monthly_fee_amount: "number (decimal, 2 places)"
+            effective_from: "string (YYYY-MM-DD)"
+            effective_to: "string (YYYY-MM-DD) | null"
+            reason: "string | null"
+            created_by: "string (uuid)"
+            created_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      404: "Student not found."
+
+  - id: "API-051"
+    maps_to_req: ["REQ-003", "REQ-009"]
+    maps_to_edge: ["EDGE-017"]
+    method: "GET"
+    path: "/api/v1/settings/non-billing-months"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "List institute-scoped non-billing months with optional academic_year and batch_id filters."
+    query_params:
+      academic_year:
+        type: "string"
+        required: false
+        pattern: "^[0-9]{4}-[0-9]{2}$"
+      batch_id:
+        type: "string (uuid)"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            batch_id: "string (uuid) | null"
+            batch_name: "string | null"
+            academic_year: "string (YYYY-YY)"
+            fee_month: "string (YYYY-MM)"
+            created_by: "string (uuid)"
+            created_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid academic_year or batch_id."
+
+  - id: "API-052"
+    maps_to_req: ["REQ-003", "REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-008", "EDGE-009", "EDGE-017", "EDGE-018"]
+    method: "PUT"
+    path: "/api/v1/settings/non-billing-months"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Atomically replace the set of non-billing months for an institute (or specific batch) and academic_year."
+    concurrency_control: "Single atomic PostgreSQL transaction deleting existing rows for (institute_id, academic_year, batch_id) and inserting the new fee_months set."
+    request_schema:
+      academic_year:
+        type: "string"
+        required: true
+        pattern: "^[0-9]{4}-[0-9]{2}$"
+      batch_id:
+        type: "string (uuid) | null"
+        required: false
+      fee_months:
+        type: "array"
+        required: true
+        items:
+          type: "string (YYYY-MM)"
+          pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    success_response:
+      status_code: 200
+      schema:
+        academic_year: "string (YYYY-YY)"
+        batch_id: "string (uuid) | null"
+        fee_months:
+          - "string (YYYY-MM)"
+        updated_count: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      422: "Validation error in academic_year, batch_id, or fee_months."
+
+  - id: "API-053"
+    maps_to_req: ["REQ-003", "REQ-004", "REQ-009"]
+    maps_to_edge: ["EDGE-009", "EDGE-017", "EDGE-018"]
+    method: "POST"
+    path: "/api/v1/rollover/preview"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Dry-run academic year rollover preview (no database mutations). Computes summary counts, fee changes, carried unpaid balances, and batches to archive."
+    request_schema:
+      from_academic_year:
+        type: "string"
+        required: true
+        pattern: "^[0-9]{4}-[0-9]{2}$"
+      to_academic_year:
+        type: "string"
+        required: true
+        pattern: "^[0-9]{4}-[0-9]{2}$"
+      first_billable_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      pro_rata_amount:
+        type: "number"
+        required: false
+        min: 0
+        max: 1000000
+      batch_mappings:
+        type: "array"
+        required: true
+        items:
+          from_batch_id:
+            type: "string (uuid)"
+            required: true
+          to_batch_id:
+            type: "string (uuid) | null"
+            required: false
+          new_batch_name:
+            type: "string"
+            required: false
+            max_length: 120
+          new_default_monthly_fee:
+            type: "number"
+            required: false
+            exclusive_min: 0
+            max: 1000000
+          archive_source_batch:
+            type: "boolean"
+            required: false
+            default: false
+      student_actions:
+        type: "array"
+        required: true
+        items:
+          student_id:
+            type: "string (uuid)"
+            required: true
+          action:
+            type: "string"
+            required: true
+            enum: ["promote", "retain", "graduate", "dropout"]
+          to_batch_id:
+            type: "string (uuid) | null"
+            required: false
+          new_monthly_fee_amount:
+            type: "number"
+            required: false
+            exclusive_min: 0
+            max: 1000000
+          reason:
+            type: "string"
+            required: false
+            max_length: 255
+    success_response:
+      status_code: 200
+      schema:
+        from_academic_year: "string (YYYY-YY)"
+        to_academic_year: "string (YYYY-YY)"
+        first_billable_month: "string (YYYY-MM)"
+        summary:
+          promote_count: "integer"
+          retain_count: "integer"
+          graduate_count: "integer"
+          dropout_count: "integer"
+          total_students: "integer"
+        fee_changes:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            from_fee: "number (decimal, 2 places)"
+            to_fee: "number (decimal, 2 places) | null"
+            action: "string ('promote' | 'retain' | 'graduate' | 'dropout')"
+        carried_unpaid_balances:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            unpaid_amount: "number (decimal, 2 places)"
+            overdue_months:
+              - "string (YYYY-MM)"
+        batches_to_archive:
+          - batch_id: "string (uuid)"
+            batch_name: "string"
+    error_responses:
+      400: "Invalid rollover configuration (e.g., from_academic_year == to_academic_year or invalid batch/student mapping)."
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      422: "Validation error in rollover preview payload."
+
+  - id: "API-054"
+    maps_to_req: ["REQ-003", "REQ-004", "REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-004", "EDGE-009", "EDGE-017", "EDGE-018"]
+    method: "POST"
+    path: "/api/v1/rollover/execute"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Chunked, idempotent academic year rollover execution creating rollover_runs, student_promotions, updated students/batches, and closed/opened student_fee_history rows."
+    concurrency_control: "Per-batch atomic transactions acquiring FOR UPDATE locks in deterministic sorted student_id order; idempotency enforced via uq_rollover_runs_inst_idempotency."
+    request_schema:
+      idempotency_key:
+        type: "string"
+        required: true
+        min_length: 8
+        max_length: 64
+        pattern: "^.*\\S.*$"
+      from_academic_year:
+        type: "string"
+        required: true
+        pattern: "^[0-9]{4}-[0-9]{2}$"
+      to_academic_year:
+        type: "string"
+        required: true
+        pattern: "^[0-9]{4}-[0-9]{2}$"
+      first_billable_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      pro_rata_amount:
+        type: "number"
+        required: false
+        min: 0
+        max: 1000000
+      batch_mappings:
+        type: "array"
+        required: true
+        items:
+          from_batch_id:
+            type: "string (uuid)"
+            required: true
+          to_batch_id:
+            type: "string (uuid) | null"
+            required: false
+          new_batch_name:
+            type: "string"
+            required: false
+            max_length: 120
+          new_default_monthly_fee:
+            type: "number"
+            required: false
+            exclusive_min: 0
+            max: 1000000
+          archive_source_batch:
+            type: "boolean"
+            required: false
+            default: false
+      student_actions:
+        type: "array"
+        required: true
+        items:
+          student_id:
+            type: "string (uuid)"
+            required: true
+          action:
+            type: "string"
+            required: true
+            enum: ["promote", "retain", "graduate", "dropout"]
+          to_batch_id:
+            type: "string (uuid) | null"
+            required: false
+          new_monthly_fee_amount:
+            type: "number"
+            required: false
+            exclusive_min: 0
+            max: 1000000
+          reason:
+            type: "string"
+            required: false
+            max_length: 255
+    success_response:
+      status_code: 200
+      schema:
+        run:
+          id: "string (uuid)"
+          institute_id: "string (uuid)"
+          from_academic_year: "string (YYYY-YY)"
+          to_academic_year: "string (YYYY-YY)"
+          idempotency_key: "string"
+          status: "string ('completed' | 'running' | 'failed')"
+          created_by: "string (uuid)"
+          created_at: "string (ISO-8601 datetime)"
+          completed_at: "string (ISO-8601 datetime) | null"
+        promotion_summary:
+          promote_count: "integer"
+          retain_count: "integer"
+          graduate_count: "integer"
+          dropout_count: "integer"
+          total_processed: "integer"
+    error_responses:
+      400: "Invalid rollover configuration or batch/student mapping."
+      401: "Unauthorized."
+      403: "Forbidden for operator or viewer."
+      409: "Rollover with this idempotency_key is already running or failed/conflicted."
+      422: "Validation error in rollover execute payload."
+
 requirements_traceability:
   requirements:
     REQ-001:
@@ -2972,11 +3508,11 @@ requirements_traceability:
       tables: ["users", "audit_logs"]
       endpoints: ["API-003", "API-004", "API-005"]
     REQ-003:
-      tables: ["batches", "institutes", "audit_logs"]
-      endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010"]
+      tables: ["batches", "institutes", "non_billing_months", "rollover_runs", "audit_logs"]
+      endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010", "API-051", "API-052", "API-053", "API-054"]
     REQ-004:
-      tables: ["students", "batches", "message_logs", "audit_logs"]
-      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043", "API-049"]
+      tables: ["students", "batches", "message_logs", "student_fee_history", "rollover_runs", "student_promotions", "audit_logs"]
+      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043", "API-049", "API-050", "API-053", "API-054"]
     REQ-005:
       tables: ["students", "audit_logs"]
       endpoints: ["API-011", "API-012", "API-014", "API-042"]
@@ -2990,8 +3526,8 @@ requirements_traceability:
       tables: ["attendance", "students", "batches", "audit_logs"]
       endpoints: ["API-018"]
     REQ-009:
-      tables: ["fee_receipts", "students", "batches", "audit_logs"]
-      endpoints: ["API-019", "API-020", "API-021", "API-039"]
+      tables: ["fee_receipts", "students", "batches", "student_fee_history", "non_billing_months", "audit_logs"]
+      endpoints: ["API-019", "API-020", "API-021", "API-039", "API-050", "API-051", "API-052", "API-053", "API-054"]
     REQ-010:
       tables: ["fee_receipts", "audit_logs"]
       endpoints: ["API-020", "API-022", "API-023", "API-024", "API-025"]
@@ -3008,8 +3544,8 @@ requirements_traceability:
       tables: ["fee_receipts", "attendance", "students", "batches"]
       endpoints: ["API-029", "API-030"]
     REQ-015:
-      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "exams", "exam_scores", "audit_logs"]
-      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038", "API-041", "API-045", "API-047", "API-048"]
+      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "exams", "exam_scores", "student_fee_history", "non_billing_months", "rollover_runs", "student_promotions", "audit_logs"]
+      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038", "API-041", "API-045", "API-047", "API-048", "API-052", "API-054"]
     REQ-016:
       tables: []
       endpoints: ["API-011", "API-017", "API-019", "API-020", "API-028", "API-039", "API-044"]
@@ -3083,7 +3619,7 @@ requirements_traceability:
       endpoints: ["API-008", "API-011", "API-015", "API-019", "API-028"]
     EDGE-017:
       constraints: ["Strict server-side institute_id = current_user.institute_id filtering across all tenant queries"]
-      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031", "API-039", "API-042", "API-043", "API-044", "API-045", "API-046", "API-047", "API-048", "API-049"]
+      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031", "API-039", "API-042", "API-043", "API-044", "API-045", "API-046", "API-047", "API-048", "API-049", "API-050", "API-051", "API-052", "API-053", "API-054"]
     EDGE-018:
       constraints: ["auth_spec.token_validation_rules (derive institute_id exclusively from PostgreSQL users row; ignore/reject client-supplied institute_id)"]
       endpoints: ["API-002", "API-004", "API-009", "API-013", "API-016", "API-021"]

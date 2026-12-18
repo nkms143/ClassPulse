@@ -63,7 +63,7 @@ class AuditLog(Base):
         ),
         CheckConstraint(
             "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', "
-            "'attendance', 'fee_receipt', 'exam', 'exam_score')",
+            "'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run')",
             name="ck_audit_logs_entity_type",
         ),
         CheckConstraint(

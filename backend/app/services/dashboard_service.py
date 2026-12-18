@@ -18,7 +18,9 @@ from app.core.utils import (
 from app.models.attendance import Attendance
 from app.models.batch import Batch
 from app.models.fee_receipt import FeeReceipt
+from app.models.non_billing_month import NonBillingMonth
 from app.models.student import Student
+from app.models.student_fee_history import StudentFeeHistory
 from app.models.user import User
 from app.schemas.dashboard import (
     AbsentStudentItem,
@@ -29,6 +31,7 @@ from app.schemas.dashboard import (
     TodayAttendanceSummary,
     UnmarkedBatchItem,
 )
+from app.services.fee_history_service import is_non_billing_month, resolve_month_amount_due
 from app.services.settings_service import get_institute_by_id
 
 
@@ -141,7 +144,30 @@ async def get_dashboard_summary(
         if b.id not in marked_batch_ids
     ]
 
-    # 3. Current month fees summary (for target_month)
+    # 3. Current month fees summary (for target_month) + non-billing & fee history lookup
+    nb_rows = (
+        await db.execute(
+            select(NonBillingMonth.batch_id, NonBillingMonth.fee_month).where(
+                NonBillingMonth.institute_id == actor.institute_id
+            )
+        )
+    ).all()
+    non_billing_set = {
+        (nb_bid, nb_month) for nb_bid, nb_month in nb_rows if isinstance(nb_month, str)
+    }
+
+    hist_rows = (
+        await db.execute(
+            select(StudentFeeHistory)
+            .where(StudentFeeHistory.institute_id == actor.institute_id)
+            .order_by(StudentFeeHistory.effective_from.asc())
+        )
+    ).scalars().all()
+    history_by_student: dict[UUID, list[StudentFeeHistory]] = defaultdict(list)
+    for hr in hist_rows:
+        if hasattr(hr, "student_id"):
+            history_by_student[hr.student_id].append(hr)
+
     month_receipts = (
         await db.execute(
             select(FeeReceipt)
@@ -179,7 +205,17 @@ async def get_dashboard_summary(
         if rcpts:
             amt_due = rcpts[0].amount_due
         else:
-            amt_due = active_student_map[sid].monthly_fee_amount
+            stu = active_student_map[sid]
+            if is_non_billing_month(non_billing_set, batch_id=stu.batch_id, fee_month=target_month):
+                continue
+            resolved_due = resolve_month_amount_due(
+                history_by_student.get(sid, []),
+                fee_month=target_month,
+                fallback_amount=stu.monthly_fee_amount,
+            )
+            if resolved_due is None:
+                continue
+            amt_due = resolved_due
         paid = sum((r.amount_paid for r in rcpts), Decimal("0.00"))
         disc = sum(
             (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00") for r in rcpts),
@@ -213,9 +249,19 @@ async def get_dashboard_summary(
     overdue_amount = Decimal("0.00")
     all_time_pending_amount = Decimal("0.00")
     for stu, batch_name in active_students_rows:
+        stu_hist = history_by_student.get(stu.id, [])
         for m_str in iter_months_inclusive(stu.enrollment_date, current_ist_month):
             rcpts = receipts_by_stu_month.get((stu.id, m_str), [])
-            amt_due = rcpts[0].amount_due if rcpts else stu.monthly_fee_amount
+            if not rcpts and is_non_billing_month(
+                non_billing_set, batch_id=stu.batch_id, fee_month=m_str
+            ):
+                continue
+            resolved_due = resolve_month_amount_due(
+                stu_hist, fee_month=m_str, fallback_amount=stu.monthly_fee_amount
+            )
+            if not rcpts and resolved_due is None:
+                continue
+            amt_due = rcpts[0].amount_due if rcpts else (resolved_due or stu.monthly_fee_amount)
             amt_paid = sum((r.amount_paid for r in rcpts), Decimal("0.00"))
             amt_disc = sum(
                 (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00") for r in rcpts),

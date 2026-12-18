@@ -7,8 +7,11 @@ from app.models.exam import Exam
 from app.models.exam_score import ExamScore
 from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
+from app.models.non_billing_month import NonBillingMonth
 from app.models.registration_otp import RegistrationOtp
+from app.models.rollover import RolloverRun, StudentPromotion
 from app.models.student import Student
+from app.models.student_fee_history import StudentFeeHistory
 from app.models.user import User
 
 __all__ = [
@@ -22,4 +25,8 @@ __all__ = [
     "AuditLog",
     "Exam",
     "ExamScore",
+    "StudentFeeHistory",
+    "NonBillingMonth",
+    "RolloverRun",
+    "StudentPromotion",
 ]

@@ -23,6 +23,7 @@ import { useAuth } from '../context/AuthContext';
 import type {
   BatchItem,
   StudentDetail,
+  StudentFeeHistoryItem,
   StudentItem,
   StudentStatus,
 } from '../types/api';
@@ -49,7 +50,7 @@ export function StudentsPage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [batchFilter, setBatchFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'' | StudentStatus>('');
+  const [statusFilter, setStatusFilter] = useState<'' | StudentStatus>('Active');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -71,6 +72,7 @@ export function StudentsPage() {
 
   // Detail modal
   const [detailStudent, setDetailStudent] = useState<StudentDetail | null>(null);
+  const [detailFeeHistory, setDetailFeeHistory] = useState<StudentFeeHistoryItem[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
 
   // Deactivate/Reactivate confirmation
@@ -256,9 +258,14 @@ export function StudentsPage() {
   const openDetailModal = async (studentId: string) => {
     setDetailLoading(true);
     setDetailStudent(null);
+    setDetailFeeHistory([]);
     try {
-      const detail = await studentsApi.get(studentId);
+      const [detail, historyRes] = await Promise.all([
+        studentsApi.get(studentId),
+        studentsApi.getFeeHistory(studentId).catch(() => ({ student_id: studentId, items: [] })),
+      ]);
       setDetailStudent(detail);
+      setDetailFeeHistory(historyRes.items);
     } catch (err) {
       showToast(err instanceof ApiError ? err.message : 'Unable to load student details.', 'error');
     } finally {
@@ -374,13 +381,13 @@ export function StudentsPage() {
               }
               actionLabel={canEdit && !debouncedSearch && !batchFilter && !statusFilter ? 'Add Student' : 'Clear Filters'}
               onAction={() => {
-                if (canEdit && !debouncedSearch && !batchFilter && !statusFilter) {
+                if (canEdit && !debouncedSearch && !batchFilter && statusFilter === 'Active') {
                   openCreateModal();
                 } else {
                   setSearch('');
                   setDebouncedSearch('');
                   setBatchFilter('');
-                  setStatusFilter('');
+                  setStatusFilter('Active');
                   setPage(1);
                 }
               }}
@@ -844,6 +851,47 @@ export function StudentsPage() {
                     {formatDateTimeIST(detailStudent.updated_at)}
                   </p>
                 </div>
+              </div>
+
+              {/* Fee History Timeline */}
+              <div className="pt-2 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Fee History Timeline
+                </h3>
+                {detailFeeHistory.length === 0 ? (
+                  <p className="text-xs text-slate-500 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                    No fee history entries recorded yet.
+                  </p>
+                ) : (
+                  <div className="relative pl-4 border-l-2 border-slate-200 space-y-3">
+                    {detailFeeHistory.map((item) => (
+                      <div key={item.id} className="relative">
+                        <span
+                          className={`absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-white ${
+                            item.effective_to === null ? 'bg-brand-600' : 'bg-slate-400'
+                          }`}
+                        />
+                        <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {formatDisplayDate(item.effective_from)} –{' '}
+                              {item.effective_to
+                                ? formatDisplayDate(item.effective_to)
+                                : 'Present'}
+                            </span>
+                            <span className="text-xs font-bold text-brand-700">
+                              {formatINR(item.monthly_fee_amount)}/mo
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600">{item.batch_name}</p>
+                          {item.reason && (
+                            <p className="text-[11px] text-slate-500 italic">{item.reason}</p>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )

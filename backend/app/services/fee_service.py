@@ -28,7 +28,9 @@ def _q(val: Decimal) -> Decimal:
     return val.quantize(TWO_PLACES)
 from app.models.batch import Batch
 from app.models.fee_receipt import FeeReceipt
+from app.models.non_billing_month import NonBillingMonth
 from app.models.student import Student
+from app.models.student_fee_history import StudentFeeHistory
 from app.models.user import User
 from app.schemas.fee import (
     FeeLedgerReceiptItem,
@@ -45,6 +47,7 @@ from app.schemas.fee import (
     PriorDueStudentItem,
 )
 from app.services.audit_service import add_audit_log
+from app.services.fee_history_service import is_non_billing_month, resolve_month_amount_due
 from app.services.pdf_service import generate_fee_receipt_pdf
 from app.services.settings_service import get_institute_by_id
 
@@ -101,6 +104,8 @@ async def get_monthly_fee_ledger(
 
     student_ids = [stu.id for stu, _ in student_rows]
     receipts_by_student: dict[UUID, list[FeeReceipt]] = {sid: [] for sid in student_ids}
+    history_by_student: dict[UUID, list[StudentFeeHistory]] = {sid: [] for sid in student_ids}
+    non_billing_set: set[tuple[UUID | None, str]] = set()
     if student_ids:
         receipt_rows = (
             await db.execute(
@@ -115,11 +120,47 @@ async def get_monthly_fee_ledger(
         for rcpt in receipt_rows:
             receipts_by_student[rcpt.student_id].append(rcpt)
 
+        hist_rows = (
+            await db.execute(
+                select(StudentFeeHistory)
+                .where(
+                    StudentFeeHistory.institute_id == institute_id,
+                    StudentFeeHistory.student_id.in_(student_ids),
+                )
+                .order_by(StudentFeeHistory.effective_from.asc())
+            )
+        ).scalars().all()
+        for hr in hist_rows:
+            history_by_student[hr.student_id].append(hr)
+
+        nb_rows = (
+            await db.execute(
+                select(NonBillingMonth.batch_id, NonBillingMonth.fee_month).where(
+                    NonBillingMonth.institute_id == institute_id,
+                    NonBillingMonth.fee_month == fee_month,
+                )
+            )
+        ).all()
+        for nb_bid, nb_month in nb_rows:
+            if isinstance(nb_month, str):
+                non_billing_set.add((nb_bid, nb_month))
+
     ledger_items: list[FeeLedgerStudentItem] = []
     for stu, batch_name in student_rows:
         stu_receipts = receipts_by_student.get(stu.id, [])
         non_voided = [r for r in stu_receipts if r.status != "Voided"]
-        amount_due = _q(non_voided[0].amount_due if non_voided else stu.monthly_fee_amount)
+        if not non_voided and is_non_billing_month(
+            non_billing_set, batch_id=stu.batch_id, fee_month=fee_month
+        ):
+            continue
+        resolved_due = resolve_month_amount_due(
+            history_by_student.get(stu.id, []),
+            fee_month=fee_month,
+            fallback_amount=stu.monthly_fee_amount,
+        )
+        if not non_voided and resolved_due is None:
+            continue
+        amount_due = _q(non_voided[0].amount_due if non_voided else (resolved_due or stu.monthly_fee_amount))
         total_paid = _q(sum((r.amount_paid for r in non_voided), Decimal("0.00")))
         total_discount = _q(
             sum(
@@ -345,9 +386,25 @@ async def create_fee_receipt(
             )
         ).scalars().all()
 
-        amount_due = _q(
-            existing_valid[0].amount_due if existing_valid else student.monthly_fee_amount
-        )
+        if existing_valid:
+            amount_due = _q(existing_valid[0].amount_due)
+        else:
+            hist_rows = (
+                await db.execute(
+                    select(StudentFeeHistory)
+                    .where(
+                        StudentFeeHistory.institute_id == actor.institute_id,
+                        StudentFeeHistory.student_id == student.id,
+                    )
+                    .order_by(StudentFeeHistory.effective_from.asc())
+                )
+            ).scalars().all()
+            resolved = resolve_month_amount_due(
+                list(hist_rows),
+                fee_month=payload.fee_month,
+                fallback_amount=student.monthly_fee_amount,
+            )
+            amount_due = _q(resolved if resolved is not None else student.monthly_fee_amount)
         total_paid_before = _q(sum((r.amount_paid for r in existing_valid), Decimal("0.00")))
         total_discount_before = _q(
             sum(
@@ -722,7 +779,48 @@ async def get_fee_reminder_link(
             )
         )
     ).scalars().all()
-    amount_due = _q(valid_receipts[0].amount_due if valid_receipts else student.monthly_fee_amount)
+    if valid_receipts:
+        amount_due = _q(valid_receipts[0].amount_due)
+    else:
+        nb_rows = (
+            await db.execute(
+                select(NonBillingMonth.batch_id, NonBillingMonth.fee_month).where(
+                    NonBillingMonth.institute_id == institute_id,
+                    NonBillingMonth.fee_month == fee_month,
+                )
+            )
+        ).all()
+        nb_set = {
+            (nb_bid, nb_month) for nb_bid, nb_month in nb_rows if isinstance(nb_month, str)
+        }
+        if is_non_billing_month(nb_set, batch_id=student.batch_id, fee_month=fee_month):
+            raise AppException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No remaining balance due for this student and fee_month.",
+                error_code="NO_BALANCE_DUE",
+            )
+        hist_rows = (
+            await db.execute(
+                select(StudentFeeHistory)
+                .where(
+                    StudentFeeHistory.institute_id == institute_id,
+                    StudentFeeHistory.student_id == student.id,
+                )
+                .order_by(StudentFeeHistory.effective_from.asc())
+            )
+        ).scalars().all()
+        resolved_due = resolve_month_amount_due(
+            list(hist_rows),
+            fee_month=fee_month,
+            fallback_amount=student.monthly_fee_amount,
+        )
+        if resolved_due is None:
+            raise AppException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No remaining balance due for this student and fee_month.",
+                error_code="NO_BALANCE_DUE",
+            )
+        amount_due = _q(resolved_due)
     total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
     total_discount = _q(
         sum(
@@ -801,6 +899,8 @@ async def get_prior_dues(
 
     student_ids = [stu.id for stu, _ in student_rows]
     receipts_by_stu_month: dict[tuple[UUID, str], list[FeeReceipt]] = defaultdict(list)
+    history_by_student: dict[UUID, list[StudentFeeHistory]] = defaultdict(list)
+    non_billing_set: set[tuple[UUID | None, str]] = set()
     if student_ids:
         receipt_rows = (
             await db.execute(
@@ -817,14 +917,49 @@ async def get_prior_dues(
         for rcpt in receipt_rows:
             receipts_by_stu_month[(rcpt.student_id, rcpt.fee_month)].append(rcpt)
 
+        hist_rows = (
+            await db.execute(
+                select(StudentFeeHistory)
+                .where(
+                    StudentFeeHistory.institute_id == institute_id,
+                    StudentFeeHistory.student_id.in_(student_ids),
+                )
+                .order_by(StudentFeeHistory.effective_from.asc())
+            )
+        ).scalars().all()
+        for hr in hist_rows:
+            history_by_student[hr.student_id].append(hr)
+
+        nb_rows = (
+            await db.execute(
+                select(NonBillingMonth.batch_id, NonBillingMonth.fee_month).where(
+                    NonBillingMonth.institute_id == institute_id,
+                    NonBillingMonth.fee_month < before_month,
+                )
+            )
+        ).all()
+        for nb_bid, nb_month in nb_rows:
+            if isinstance(nb_month, str):
+                non_billing_set.add((nb_bid, nb_month))
+
     items: list[PriorDueStudentItem] = []
     total_prior_due = Decimal("0.00")
     for stu, batch_name in student_rows:
         overdue_months: list[str] = []
         stu_prior_due = Decimal("0.00")
+        stu_hist = history_by_student.get(stu.id, [])
         for m_str in iter_months_inclusive(stu.enrollment_date, max_prior_month):
             rcpts = receipts_by_stu_month.get((stu.id, m_str), [])
-            amt_due = _q(rcpts[0].amount_due if rcpts else stu.monthly_fee_amount)
+            if not rcpts and is_non_billing_month(
+                non_billing_set, batch_id=stu.batch_id, fee_month=m_str
+            ):
+                continue
+            resolved_due = resolve_month_amount_due(
+                stu_hist, fee_month=m_str, fallback_amount=stu.monthly_fee_amount
+            )
+            if not rcpts and resolved_due is None:
+                continue
+            amt_due = _q(rcpts[0].amount_due if rcpts else (resolved_due or stu.monthly_fee_amount))
             paid = _q(sum((r.amount_paid for r in rcpts), Decimal("0.00")))
             disc = _q(
                 sum(
