@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarCheck2, Download, FileSpreadsheet, IndianRupee, Lock } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { batchesApi, reportsApi } from '../api/endpoints';
@@ -38,6 +38,30 @@ export function ReportsPage() {
   useEffect(() => {
     void loadBatches();
   }, [loadBatches]);
+
+  const filteredBatches = useMemo(() => {
+    return batches.filter((b) => {
+      if (!b.is_active) return false;
+      if (b.start_date && FEE_MONTH_REGEX.test(feeMonth)) {
+        if (b.start_date.slice(0, 7) > feeMonth) return false;
+      }
+      if (b.academic_year && /^[0-9]{4}-[0-9]{2}$/.test(b.academic_year) && FEE_MONTH_REGEX.test(feeMonth)) {
+        const startYear = Number(b.academic_year.slice(0, 4));
+        const ayStartMonth = `${startYear}-06`;
+        const ayEndMonth = `${startYear + 1}-05`;
+        if (feeMonth < ayStartMonth || feeMonth > ayEndMonth) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [batches, feeMonth]);
+
+  useEffect(() => {
+    if (batchId && !filteredBatches.some((b) => b.id === batchId)) {
+      setBatchId('');
+    }
+  }, [batchId, filteredBatches]);
 
   const handleExport = async (type: 'attendance' | 'fees', format: ExportFormat) => {
     if (!FEE_MONTH_REGEX.test(feeMonth)) {
@@ -115,8 +139,8 @@ export function ReportsPage() {
                 onChange={(e) => setBatchId(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
               >
-                <option value="">All Batches</option>
-                {batches.map((b) => (
+                <option value="">All Active Batches</option>
+                {filteredBatches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.batch_name}
                   </option>

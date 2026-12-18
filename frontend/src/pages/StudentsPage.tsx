@@ -340,10 +340,10 @@ export function StudentsPage() {
           }}
           className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
         >
-          <option value="">All Batches</option>
-          {batches.map((b) => (
+          <option value="">All Active Batches</option>
+          {activeBatches.map((b) => (
             <option key={b.id} value={b.id}>
-              {b.batch_name} {!b.is_active ? '(Archived)' : ''}
+              {b.batch_name}
             </option>
           ))}
         </select>

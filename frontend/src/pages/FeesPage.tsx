@@ -121,7 +121,7 @@ export function FeesPage() {
 
   useEffect(() => {
     batchesApi
-      .list({ is_active: true })
+      .list()
       .then((res) => setBatches(res.items))
       .catch(() => {});
     settingsApi
@@ -475,12 +475,14 @@ export function FeesPage() {
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
               >
-                <option value="">All Batches</option>
-                {batches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.batch_name}
-                  </option>
-                ))}
+                <option value="">All Active Batches</option>
+                {batches
+                  .filter((b) => b.is_active)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.batch_name}
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -815,12 +817,14 @@ export function FeesPage() {
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
               >
-                <option value="">All Batches</option>
-                {batches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.batch_name}
-                  </option>
-                ))}
+                <option value="">All Active Batches</option>
+                {batches
+                  .filter((b) => b.is_active)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.batch_name}
+                    </option>
+                  ))}
               </select>
             </div>
 
