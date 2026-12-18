@@ -20,6 +20,21 @@ export function formatDisplayDate(isoDate: string): string {
 }
 
 /**
+ * Formats an ISO-8601 timestamp into a compact IST time label (e.g. "12:15 PM").
+ */
+export function formatSentTime(isoDatetime: string | null | undefined): string {
+  if (!isoDatetime) return '';
+  const parsed = new Date(isoDatetime);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return new Intl.DateTimeFormat('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  }).format(parsed);
+}
+
+/**
  * Formats a fee month string ("YYYY-MM") as "Month - YYYY" (e.g. "December - 2026")
  * using en-IN month names without timezone day-shift.
  */

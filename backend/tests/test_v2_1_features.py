@@ -17,6 +17,7 @@ from app.models.audit_log import AuditLog
 from app.models.exam import Exam
 from app.models.exam_score import ExamScore
 from app.models.fee_receipt import FeeReceipt
+from app.models.message_log import MessageLog
 
 
 class _FakeResult:
@@ -371,19 +372,44 @@ async def test_api_042_birthdays_and_api_043_message_recipients() -> None:
         status="Active",
     )
 
+    sent_ts = datetime.now(timezone.utc)
+    recorded_logs: list[MessageLog] = []
+    current_actor = viewer
+
     def exec_fn(stmt):
         sql = str(stmt)
         if "FROM users" in sql:
-            return _FakeResult(value=viewer)
+            return _FakeResult(value=current_actor)
         if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "FROM batches" in sql:
             return _FakeResult(value=batch_id)
+        if "FROM message_logs" in sql:
+            if "message_logs.context_key IN" in sql:
+                return _FakeResult(
+                    rows=[
+                        (m.student_id, m.context_key, m.sent_at)
+                        for m in recorded_logs
+                        if m.message_type == "birthday"
+                    ]
+                )
+            if "message_logs.student_id IN" in sql:
+                return _FakeResult(
+                    rows=[
+                        (m.student_id, m.sent_at)
+                        for m in recorded_logs
+                        if m.message_type == "broadcast"
+                    ]
+                )
+            return _FakeResult(value=recorded_logs[0] if recorded_logs else None)
         if "FROM students" in sql:
+            if "students.id =" in sql:
+                return _FakeResult(value=stu_soon)
             return _FakeResult(rows=[(stu_soon, "Batch A"), (stu_later, "Batch A")])
         return _FakeResult(rows=[])
 
-    _override_db(_FakeSession(exec_fn))
+    session = _FakeSession(exec_fn)
+    _override_db(session)
     headers = _auth_headers(viewer)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         r_bday = await client.get("/api/v1/students/birthdays?days_ahead=7", headers=headers)
@@ -392,12 +418,62 @@ async def test_api_042_birthdays_and_api_043_message_recipients() -> None:
         assert len(bday_items) == 1
         assert bday_items[0]["student_code"] == "CP-2026-0001"
         assert bday_items[0]["turns_age"] >= 1
+        assert bday_items[0]["last_sent_at"] is None
 
+        # Viewer forbidden on POST /messages/log-sent
+        r_forbidden = await client.post(
+            "/api/v1/messages/log-sent",
+            json={
+                "student_id": str(stu_soon.id),
+                "message_type": "birthday",
+                "context_key": str(today.year),
+            },
+            headers=headers,
+        )
+        assert r_forbidden.status_code == 403
+
+        # Operator logs birthday message -> last_sent_at appears in GET /birthdays
+        op = _make_user("operator", institute_id=viewer.institute_id)
+        current_actor = op
+        op_headers = _auth_headers(op)
+        bday_ctx = str(in_3_days.year if in_3_days >= today else today.year + 1)
+        r_log_bday = await client.post(
+            "/api/v1/messages/log-sent",
+            json={
+                "student_id": str(stu_soon.id),
+                "message_type": "birthday",
+                "context_key": bday_ctx,
+            },
+            headers=op_headers,
+        )
+        assert r_log_bday.status_code == 200
+        assert r_log_bday.json()["student_id"] == str(stu_soon.id)
+        assert r_log_bday.json()["message_type"] == "birthday"
+        assert r_log_bday.json()["context_key"] == bday_ctx
+        recorded_logs.extend(o for o in session.added if isinstance(o, MessageLog))
+
+        current_actor = viewer
+        r_bday_after = await client.get("/api/v1/students/birthdays?days_ahead=7", headers=headers)
+        assert r_bday_after.status_code == 200
+        assert r_bday_after.json()["items"][0]["last_sent_at"] is not None
+
+        # Log broadcast message and verify GET /messages/recipients returns last_sent_at
+        recorded_logs.append(
+            SimpleNamespace(
+                student_id=stu_soon.id,
+                message_type="broadcast",
+                context_key="holiday-2026",
+                sent_at=sent_ts,
+            )
+        )
         r_msg = await client.get(
-            f"/api/v1/messages/recipients?batch_id={batch_id}", headers=headers
+            f"/api/v1/messages/recipients?batch_id={batch_id}&message_type=broadcast&context_key=holiday-2026",
+            headers=headers,
         )
         assert r_msg.status_code == 200
         assert r_msg.json()["total"] == 2
+        assert r_msg.json()["items"][0]["last_sent_at"] is not None
+        assert r_msg.json()["items"][1]["last_sent_at"] is None
 
     app.dependency_overrides.clear()
 
@@ -462,6 +538,8 @@ async def test_api_044_to_048_exams_scores_and_rbac() -> None:
             if "exam_scores.student_id =" in sql and "exam_scores.exam_id =" in sql:
                 return _FakeResult(value=saved_scores[0] if saved_scores else None)
             return _FakeResult(rows=saved_scores)
+        if "FROM attendance" in sql:
+            return _FakeResult(rows=[(stu.id, "Present")])
         return _FakeResult(rows=[])
 
     session = _FakeSession(exec_fn)
@@ -519,6 +597,26 @@ async def test_api_044_to_048_exams_scores_and_rbac() -> None:
         r_scores = await client.get(f"/api/v1/exams/{exam_obj.id}/scores", headers=op_headers)
         assert r_scores.status_code == 200
         assert Decimal(str(r_scores.json()["items"][0]["marks_obtained"])) == Decimal("88.50")
+        assert r_scores.json()["items"][0]["attendance_status"] == "Present"
+
+        # Explicit makeup/retest override updates is_absent and marks_obtained cleanly
+        r_override = await client.put(
+            f"/api/v1/exams/{exam_obj.id}/scores/bulk",
+            json={
+                "scores": [
+                    {
+                        "student_id": str(stu.id),
+                        "marks_obtained": 92,
+                        "is_absent": False,
+                        "remarks": "Retest",
+                    }
+                ]
+            },
+            headers=op_headers,
+        )
+        assert r_override.status_code == 200
+        assert Decimal(str(r_override.json()["items"][0]["marks_obtained"])) == Decimal("92.00")
+        assert r_override.json()["items"][0]["is_absent"] is False
 
         # 5. Mark alert sent -> 200 with wa.me URL and ALERT_SENT audit log
         r_alert = await client.patch(

@@ -4,20 +4,22 @@
   "contract_version": "2.1.0",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 88,
-  "tests_passed": 88,
+  "tests_executed": 93,
+  "tests_passed": 93,
   "tests_failed": 0,
+  "frontend_build_status": "PASS",
   "parity_summary": {
-    "database_models_vs_contract": "PASS (v2.1.0 parity verified across Student.date_of_birth, FeeReceipt.discount_amount & discount_reason with check constraint discount_amount >= 0 AND (amount_paid + discount_amount) <= amount_due, and Exam / ExamScore models with FKs ON DELETE RESTRICT and indexes)",
-    "pydantic_schemas_vs_contract": "PASS (v2.1.0 schemas verified across student.py, fee.py, dashboard.py, and exam.py for discount_amount, discount_reason, total_discount, prior-dues API-039, birthdays API-042, recipients API-043, and exams/exam_scores API-044..API-048)",
-    "typescript_interfaces_vs_contract": "PASS (frontend/src/types/api.ts matches 02_system_contract.yaml v2.1.0 field-for-field across StudentItem, FeeLedgerItem, LedgerReceiptSummary, FeeReceiptItem, DashboardSummaryResponse, PriorDuesResponse, StudentBirthdaysResponse, MessageRecipientsResponse, and Exam* interfaces)",
-    "pytest_verification": "PASS (88/88 tests passed in backend via .\\.venv\\Scripts\\python.exe -m pytest)"
+    "backend_vs_frontend_delta_parity": "PASS (MessageLog model, MessageLogSentRequest/Response, last_sent_at on birthdays/recipients, attendance_status on ExamScoreRosterItem/ExamScoreItem, and MessagesPage.tsx Test Marks lock/unlock UI match end-to-end)",
+    "contract_vs_implementation_delta_parity": "PASS (QA-005 resolved: 02_system_contract.yaml v2.1.0 documents message_logs table, API-049 POST /api/v1/messages/log-sent, last_sent_at + message_type/context_key query params on API-042/API-043, and attendance_status on API-046)",
+    "pytest_verification": "PASS (93/93 tests passed in backend via .\\.venv\\Scripts\\python.exe -m pytest)",
+    "frontend_build_verification": "PASS (tsc -b && vite build succeeded in 2.96s)"
   },
   "resolved_defects": [
     "QA-001",
     "QA-002",
     "QA-003",
-    "QA-004"
+    "QA-004",
+    "QA-005"
   ],
   "defects": []
 }

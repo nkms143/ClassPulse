@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.utils import build_whatsapp_url, normalize_whitespace, now_ist
+from app.models.attendance import Attendance
 from app.models.batch import Batch
 from app.models.exam import Exam
 from app.models.exam_score import ExamScore
@@ -221,6 +222,20 @@ async def get_exam_scores(
         )
     ).scalars().all()
 
+    student_ids = [stu.id for stu in students]
+    attendance_by_student: dict[UUID, str] = {}
+    if student_ids:
+        att_rows = (
+            await db.execute(
+                select(Attendance.student_id, Attendance.status).where(
+                    Attendance.institute_id == institute_id,
+                    Attendance.attendance_date == exam.exam_date,
+                    Attendance.student_id.in_(student_ids),
+                )
+            )
+        ).all()
+        attendance_by_student = {sid: st for sid, st in att_rows}
+
     items: list[ExamScoreRosterItem] = []
     for stu in students:
         sc = score_by_student.get(stu.id)
@@ -236,6 +251,7 @@ async def get_exam_scores(
                 remarks=sc.remarks if sc is not None else None,
                 alert_sent=sc.alert_sent if sc is not None else False,
                 alert_sent_at=sc.alert_sent_at if sc is not None else None,
+                attendance_status=attendance_by_student.get(stu.id),
                 updated_at=sc.updated_at if sc is not None else None,
             )
         )

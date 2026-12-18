@@ -12,9 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.core.utils import escape_ilike, normalize_name, normalize_whitespace, now_ist, today_ist
 from app.models.batch import Batch
+from app.models.message_log import MessageLog
 from app.models.student import Student
 from app.models.user import User
 from app.schemas.student import (
+    MessageLogSentRequest,
+    MessageLogSentResponse,
     MessageRecipientItem,
     MessageRecipientsResponse,
     StudentBirthdayItem,
@@ -430,6 +433,24 @@ async def list_student_birthdays(
             )
 
     items.sort(key=lambda item: (item.birthday_date, item.student_code))
+
+    if items:
+        student_ids = [item.student_id for item in items]
+        context_keys = {str(item.birthday_date.year) for item in items}
+        log_rows = (
+            await db.execute(
+                select(MessageLog.student_id, MessageLog.context_key, MessageLog.sent_at).where(
+                    MessageLog.institute_id == institute_id,
+                    MessageLog.message_type == "birthday",
+                    MessageLog.student_id.in_(student_ids),
+                    MessageLog.context_key.in_(context_keys),
+                )
+            )
+        ).all()
+        log_map = {(sid, ctx): ts for sid, ctx, ts in log_rows}
+        for item in items:
+            item.last_sent_at = log_map.get((item.student_id, str(item.birthday_date.year)))
+
     return StudentBirthdaysResponse(today_date=today, days_ahead=days_ahead, items=items)
 
 
@@ -438,6 +459,8 @@ async def list_message_recipients(
     *,
     institute_id: UUID,
     batch_id: UUID | None = None,
+    message_type: str | None = None,
+    context_key: str | None = None,
 ) -> MessageRecipientsResponse:
     """List institute-scoped student/parent WhatsApp messaging recipients (API-043)."""
     if batch_id is not None:
@@ -479,4 +502,83 @@ async def list_message_recipients(
         )
         for stu, batch_name in rows
     ]
+
+    if items and message_type and context_key:
+        student_ids = [item.student_id for item in items]
+        log_rows = (
+            await db.execute(
+                select(MessageLog.student_id, MessageLog.sent_at).where(
+                    MessageLog.institute_id == institute_id,
+                    MessageLog.message_type == message_type.strip(),
+                    MessageLog.context_key == context_key.strip(),
+                    MessageLog.student_id.in_(student_ids),
+                )
+            )
+        ).all()
+        log_map = {sid: ts for sid, ts in log_rows}
+        for item in items:
+            item.last_sent_at = log_map.get(item.student_id)
+
     return MessageRecipientsResponse(items=items, total=len(items))
+
+
+async def log_message_sent(
+    db: AsyncSession, payload: MessageLogSentRequest, actor: User
+) -> MessageLogSentResponse:
+    """Upsert sent_at = NOW() in message_logs for (institute_id, student_id, message_type, context_key)."""
+    now = now_ist()
+    async with db.begin():
+        student = (
+            await db.execute(
+                select(Student).where(
+                    Student.id == payload.student_id,
+                    Student.institute_id == actor.institute_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if student is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Student not found.",
+                error_code="STUDENT_NOT_FOUND",
+            )
+
+        existing = (
+            await db.execute(
+                select(MessageLog)
+                .where(
+                    MessageLog.institute_id == actor.institute_id,
+                    MessageLog.student_id == student.id,
+                    MessageLog.message_type == payload.message_type,
+                    MessageLog.context_key == payload.context_key,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            existing.sent_by = actor.id
+            existing.sent_at = now
+            existing.updated_at = now
+            row = existing
+        else:
+            row = MessageLog(
+                institute_id=actor.institute_id,
+                student_id=student.id,
+                message_type=payload.message_type,
+                context_key=payload.context_key,
+                sent_by=actor.id,
+                sent_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(row)
+        await db.flush()
+
+    return MessageLogSentResponse(
+        id=row.id,
+        student_id=row.student_id,
+        message_type=row.message_type,
+        context_key=row.context_key,
+        sent_by=row.sent_by,
+        sent_at=row.sent_at,
+    )

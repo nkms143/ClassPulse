@@ -39,6 +39,8 @@ import type {
   LedgerStatus,
   LoginRequest,
   LoginResponse,
+  MessageLogSentRequest,
+  MessageLogSentResponse,
   MessageRecipientsResponse,
   PaginatedResponse,
   PaymentMode,
@@ -320,10 +322,18 @@ export const superAdminApi = {
     ),
 };
 
-// API-043: Messages Recipients
+// API-043: Messages Recipients & Unified Sent Log
 export const messagesApi = {
-  listRecipients: (params?: { batch_id?: string }) =>
-    apiRequest<MessageRecipientsResponse>('/api/v1/messages/recipients', { query: params }),
+  listRecipients: (params?: {
+    batch_id?: string;
+    message_type?: string;
+    context_key?: string;
+  }) => apiRequest<MessageRecipientsResponse>('/api/v1/messages/recipients', { query: params }),
+  logSent: (payload: MessageLogSentRequest) =>
+    apiRequest<MessageLogSentResponse>('/api/v1/messages/log-sent', {
+      method: 'POST',
+      body: payload,
+    }),
 };
 
 // API-044..048: Exams & Test Marks

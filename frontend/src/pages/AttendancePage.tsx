@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { attendanceApi, batchesApi, studentsApi } from '../api/endpoints';
+import { attendanceApi, batchesApi, messagesApi, studentsApi } from '../api/endpoints';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import {
@@ -371,6 +371,19 @@ export function AttendancePage() {
     setAlertLoadingId(attendanceId);
     try {
       const res = await attendanceApi.sendAbsentAlert(attendanceId);
+      const sheetMatch = sheet?.students.find((s) => s.attendance_id === attendanceId);
+      const logMatch = logs.find((l) => l.id === attendanceId);
+      const targetStudentId = sheetMatch?.student_id ?? logMatch?.student_id;
+      const targetDate = sheet?.attendance_date ?? logMatch?.attendance_date ?? todayIST();
+      if (targetStudentId) {
+        void messagesApi
+          .logSent({
+            student_id: targetStudentId,
+            message_type: 'absent_alert',
+            context_key: targetDate,
+          })
+          .catch(() => {});
+      }
       setSheet((prev) => {
         if (!prev) return prev;
         return {

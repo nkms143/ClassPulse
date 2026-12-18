@@ -805,6 +805,55 @@ database_tables:
         unique: false
         columns: ["student_id"]
 
+  message_logs:
+    description: "Institute-scoped WhatsApp message dispatch tracking per student, message_type, and context_key."
+    maps_to_req: ["REQ-004", "REQ-012"]
+    maps_to_edge: ["EDGE-017"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      message_type:
+        type: "VARCHAR(30)"
+        nullable: false
+        check: "LENGTH(BTRIM(message_type)) >= 1"
+      context_key:
+        type: "VARCHAR(64)"
+        nullable: false
+        check: "LENGTH(BTRIM(context_key)) >= 1"
+      sent_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      sent_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_message_logs_inst_student_type_ctx"
+        unique: true
+        columns: ["institute_id", "student_id", "message_type", "context_key"]
+      - name: "idx_message_logs_inst_type_ctx"
+        unique: false
+        columns: ["institute_id", "message_type", "context_key"]
+
 standard_error_schema:
   type: "object"
   properties:
@@ -2624,6 +2673,7 @@ api_endpoints:
             date_of_birth: "string (YYYY-MM-DD)"
             birthday_date: "string (YYYY-MM-DD)"
             turns_age: "integer"
+            last_sent_at: "string (ISO-8601 datetime) | null"
     error_responses:
       401: "Unauthorized."
       422: "Invalid days_ahead parameter (must be 0..30)."
@@ -2640,6 +2690,14 @@ api_endpoints:
       batch_id:
         type: "string (uuid)"
         required: false
+      message_type:
+        type: "string"
+        required: false
+        max_length: 30
+      context_key:
+        type: "string"
+        required: false
+        max_length: 64
     success_response:
       status_code: 200
       schema:
@@ -2652,6 +2710,7 @@ api_endpoints:
             batch_id: "string (uuid)"
             batch_name: "string"
             status: "string ('Active' | 'Inactive')"
+            last_sent_at: "string (ISO-8601 datetime) | null"
         total: "integer"
     error_responses:
       401: "Unauthorized."
@@ -2784,6 +2843,7 @@ api_endpoints:
             remarks: "string | null"
             alert_sent: "boolean"
             alert_sent_at: "string (ISO-8601 datetime) | null"
+            attendance_status: "string ('Present' | 'Late' | 'Absent') | null"
             updated_at: "string (ISO-8601 datetime) | null"
     error_responses:
       401: "Unauthorized."
@@ -2863,6 +2923,46 @@ api_endpoints:
       403: "Forbidden for viewer."
       404: "Exam or exam score not found."
 
+  - id: "API-049"
+    maps_to_req: ["REQ-004", "REQ-012"]
+    maps_to_edge: ["EDGE-008", "EDGE-017"]
+    method: "POST"
+    path: "/api/v1/messages/log-sent"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    description: "Record or refresh message_logs.sent_at for an institute-scoped student, message_type, and context_key."
+    concurrency_control: "Upsert on uq_message_logs_inst_student_type_ctx updating sent_by and sent_at."
+    request_schema:
+      student_id:
+        type: "string (uuid)"
+        required: true
+      message_type:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 30
+        pattern: "^.*\\S.*$"
+      context_key:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 64
+        pattern: "^.*\\S.*$"
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        student_id: "string (uuid)"
+        message_type: "string"
+        context_key: "string"
+        sent_by: "string (uuid)"
+        sent_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Student not found."
+      422: "Validation error in message log payload."
+
 requirements_traceability:
   requirements:
     REQ-001:
@@ -2875,8 +2975,8 @@ requirements_traceability:
       tables: ["batches", "institutes", "audit_logs"]
       endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010"]
     REQ-004:
-      tables: ["students", "batches", "audit_logs"]
-      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043"]
+      tables: ["students", "batches", "message_logs", "audit_logs"]
+      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043", "API-049"]
     REQ-005:
       tables: ["students", "audit_logs"]
       endpoints: ["API-011", "API-012", "API-014", "API-042"]
@@ -2899,8 +2999,8 @@ requirements_traceability:
       tables: ["fee_receipts", "institutes", "students", "batches"]
       endpoints: ["API-021", "API-026"]
     REQ-012:
-      tables: ["fee_receipts", "institutes", "students"]
-      endpoints: ["API-019", "API-027"]
+      tables: ["fee_receipts", "institutes", "students", "message_logs"]
+      endpoints: ["API-019", "API-027", "API-043", "API-049"]
     REQ-013:
       tables: ["students", "batches", "attendance", "fee_receipts", "institutes"]
       endpoints: ["API-019", "API-028"]
@@ -2956,7 +3056,7 @@ requirements_traceability:
       endpoints: ["API-022", "API-023", "API-024", "API-025"]
     EDGE-008:
       constraints: ["RBAC allowed_roles excluding 'viewer' from all mutating/alert endpoints"]
-      endpoints: ["API-013", "API-014", "API-016", "API-018", "API-021", "API-027"]
+      endpoints: ["API-013", "API-014", "API-016", "API-018", "API-021", "API-027", "API-045", "API-047", "API-048", "API-049"]
     EDGE-009:
       constraints: ["RBAC allowed_roles + operator attendance date window check"]
       endpoints: ["API-003", "API-004", "API-005", "API-007", "API-009", "API-010", "API-016", "API-029", "API-031"]
@@ -2983,7 +3083,7 @@ requirements_traceability:
       endpoints: ["API-008", "API-011", "API-015", "API-019", "API-028"]
     EDGE-017:
       constraints: ["Strict server-side institute_id = current_user.institute_id filtering across all tenant queries"]
-      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031", "API-039", "API-042", "API-043", "API-044", "API-045", "API-046", "API-047", "API-048"]
+      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031", "API-039", "API-042", "API-043", "API-044", "API-045", "API-046", "API-047", "API-048", "API-049"]
     EDGE-018:
       constraints: ["auth_spec.token_validation_rules (derive institute_id exclusively from PostgreSQL users row; ignore/reject client-supplied institute_id)"]
       endpoints: ["API-002", "API-004", "API-009", "API-013", "API-016", "API-021"]

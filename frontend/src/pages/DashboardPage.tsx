@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { attendanceApi, dashboardApi, studentsApi } from '../api/endpoints';
+import { attendanceApi, dashboardApi, messagesApi, studentsApi } from '../api/endpoints';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -27,6 +27,7 @@ import {
   buildWhatsAppDirectUrl,
   formatDisplayDate,
   formatFeeMonth,
+  formatSentTime,
   formatWhatsAppReminderUrl,
 } from '../utils/dateFormat';
 import {
@@ -74,6 +75,18 @@ export function DashboardPage() {
     setAlertSendingId(attendanceId);
     try {
       const res = await attendanceApi.sendAbsentAlert(attendanceId);
+      const absentStudent = summary?.today_attendance.absent_students.find(
+        (s) => s.attendance_id === attendanceId,
+      );
+      if (absentStudent && summary?.today_date) {
+        void messagesApi
+          .logSent({
+            student_id: absentStudent.student_id,
+            message_type: 'absent_alert',
+            context_key: summary.today_date,
+          })
+          .catch(() => {});
+      }
       setSummary((prev) => {
         if (!prev) return prev;
         return {
@@ -278,6 +291,7 @@ export function DashboardPage() {
                 {birthdays.map((b) => {
                   const wishText = `Happy Birthday ${b.full_name}! Wishing you a wonderful year ahead filled with learning and success. Warm wishes from all of us!`;
                   const waUrl = buildWhatsAppDirectUrl(b.parent_whatsapp, wishText);
+                  const sentTimeLabel = formatSentTime(b.last_sent_at);
                   return (
                     <div
                       key={b.student_id}
@@ -288,17 +302,45 @@ export function DashboardPage() {
                           {b.full_name}
                         </p>
                         <p className="text-xs text-slate-500 truncate">
-                          {b.batch_name} • Turning {b.turns_age}
+                          {b.batch_name}
+                          {b.turns_age > 0 ? ` • Turning ${b.turns_age}` : ''}
                         </p>
+                        {sentTimeLabel && (
+                          <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
+                            Sent at {sentTimeLabel}
+                          </p>
+                        )}
                       </div>
                       <a
                         href={waUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 shrink-0"
+                        onClick={() => {
+                          void messagesApi
+                            .logSent({
+                              student_id: b.student_id,
+                              message_type: 'birthday',
+                              context_key: b.birthday_date.slice(0, 4),
+                            })
+                            .then((logRes) => {
+                              setBirthdays((prev) =>
+                                prev.map((item) =>
+                                  item.student_id === b.student_id
+                                    ? { ...item, last_sent_at: logRes.sent_at }
+                                    : item,
+                                ),
+                              );
+                            })
+                            .catch(() => {});
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 min-h-[38px] text-xs font-semibold shrink-0 transition-colors ${
+                          sentTimeLabel
+                            ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
-                        Wish
+                        {sentTimeLabel ? 'Re-send' : 'Wish'}
                       </a>
                     </div>
                   );
@@ -595,6 +637,15 @@ export function DashboardPage() {
                                     )}
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    onClick={() => {
+                                      void messagesApi
+                                        .logSent({
+                                          student_id: item.student_id,
+                                          message_type: 'fee_reminder',
+                                          context_key: item.fee_month,
+                                        })
+                                        .catch(() => {});
+                                    }}
                                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 min-h-[40px] text-xs font-semibold text-white hover:bg-emerald-700"
                                   >
                                     <MessageCircle className="h-3.5 w-3.5" />
@@ -681,6 +732,15 @@ export function DashboardPage() {
                               )}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => {
+                                void messagesApi
+                                  .logSent({
+                                    student_id: item.student_id,
+                                    message_type: 'fee_reminder',
+                                    context_key: item.fee_month,
+                                  })
+                                  .catch(() => {});
+                              }}
                               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-emerald-700"
                             >
                               <MessageCircle className="h-4 w-4" />

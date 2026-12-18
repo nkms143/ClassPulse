@@ -5,11 +5,14 @@ import {
   Cake,
   Check,
   Copy,
+  Lock,
   MessageCircle,
   Plus,
   Save,
   Send,
+  Unlock,
   Users,
+  X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { batchesApi, examsApi, messagesApi, studentsApi } from '../api/endpoints';
@@ -18,13 +21,14 @@ import { useToast } from '../components/Toast';
 import { EmptyState, ErrorBanner, LoadingSkeleton } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
 import type {
+  AttendanceStatus,
   BatchItem,
   ExamItem,
   ExamScoreItem,
   MessageRecipientItem,
   StudentBirthdayItem,
 } from '../types/api';
-import { buildWhatsAppDirectUrl, formatDisplayDate } from '../utils/dateFormat';
+import { buildWhatsAppDirectUrl, formatDisplayDate, formatSentTime } from '../utils/dateFormat';
 import { formatWhatsAppDisplay, todayIST, YMD_REGEX } from '../utils/format';
 
 type PresetKey = 'holiday' | 'birthday' | 'timing' | 'general';
@@ -98,6 +102,13 @@ function buildExamResultMessage(
   return `Dear Parent, test result for ${row.student_name} in ${exam.exam_name} (${dateLabel}): Scored ${marks}/${exam.max_marks} (${pct}%).${remarksSuffix}`;
 }
 
+function attendanceBadgeClass(status: AttendanceStatus | null | undefined): string {
+  if (status === 'Present') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (status === 'Late') return 'bg-amber-50 text-amber-700 border-amber-200';
+  if (status === 'Absent') return 'bg-rose-50 text-rose-700 border-rose-200';
+  return 'bg-slate-50 text-slate-600 border-slate-200';
+}
+
 export function MessagesPage() {
   const { hasRole } = useAuth();
   const { showToast } = useToast();
@@ -116,7 +127,6 @@ export function MessagesPage() {
   const [birthdayRecipients, setBirthdayRecipients] = useState<StudentBirthdayItem[]>([]);
   const [recipientsLoading, setRecipientsLoading] = useState(true);
   const [recipientsError, setRecipientsError] = useState<unknown>(null);
-  const [sentQueueIds, setSentQueueIds] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
 
   // Test Marks / Exams state
@@ -134,6 +144,9 @@ export function MessagesPage() {
     max_marks: number;
   } | null>(null);
   const [scoreRows, setScoreRows] = useState<EditableScoreRow[]>([]);
+  const [savedScoreRows, setSavedScoreRows] = useState<EditableScoreRow[]>([]);
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
   const [scoresLoading, setScoresLoading] = useState(false);
   const [scoresError, setScoresError] = useState<unknown>(null);
   const [savingScores, setSavingScores] = useState(false);
@@ -161,6 +174,8 @@ export function MessagesPage() {
       .catch(() => {});
   }, []);
 
+  const broadcastContextKey = todayIST();
+
   const loadBroadcastRecipients = useCallback(async () => {
     setRecipientsLoading(true);
     setRecipientsError(null);
@@ -172,6 +187,8 @@ export function MessagesPage() {
       } else {
         const res = await messagesApi.listRecipients({
           batch_id: audienceMode === 'batch' && selectedBatchId ? selectedBatchId : undefined,
+          message_type: preset,
+          context_key: broadcastContextKey,
         });
         setRecipients(res.items.filter((item) => item.status === 'Active'));
         setBirthdayRecipients([]);
@@ -181,7 +198,7 @@ export function MessagesPage() {
     } finally {
       setRecipientsLoading(false);
     }
-  }, [audienceMode, selectedBatchId, birthdayDaysAhead]);
+  }, [audienceMode, selectedBatchId, birthdayDaysAhead, preset, broadcastContextKey]);
 
   useEffect(() => {
     if (activeTab === 'broadcasts') {
@@ -205,6 +222,8 @@ export function MessagesPage() {
         setSelectedExamId('');
         setExamMeta(null);
         setScoreRows([]);
+        setSavedScoreRows([]);
+        setIsUnlocked(false);
       }
     } catch (err) {
       setExamsError(err);
@@ -223,16 +242,29 @@ export function MessagesPage() {
     if (!examId) return;
     setScoresLoading(true);
     setScoresError(null);
+    setIsUnlocked(false);
     try {
       const res = await examsApi.getScores(examId);
       setExamMeta(res.exam);
-      setScoreRows(
-        res.items.map((item) => ({
+      const mapped: EditableScoreRow[] = res.items.map((item) => {
+        // Apply attendance_status defaults only on rows without saved overrides (item.id === null)
+        if (item.id === null) {
+          const isAbsentFromAttendance = item.attendance_status === 'Absent';
+          return {
+            ...item,
+            is_absent: isAbsentFromAttendance,
+            marksInput: isAbsentFromAttendance ? '0' : '',
+            remarksInput: item.remarks ?? '',
+          };
+        }
+        return {
           ...item,
           marksInput: item.marks_obtained !== null ? String(item.marks_obtained) : '',
           remarksInput: item.remarks ?? '',
-        })),
-      );
+        };
+      });
+      setScoreRows(mapped);
+      setSavedScoreRows(mapped);
     } catch (err) {
       setScoresError(err);
     } finally {
@@ -245,6 +277,16 @@ export function MessagesPage() {
       void loadExamScores(selectedExamId);
     }
   }, [activeTab, selectedExamId, loadExamScores]);
+
+  const hasSavedScores = useMemo(
+    () => scoreRows.some((row) => row.id !== null),
+    [scoreRows],
+  );
+  const isMarksLocked = hasSavedScores && !isUnlocked;
+  const allRowsAlertSent = useMemo(
+    () => scoreRows.length > 0 && scoreRows.every((row) => row.alert_sent),
+    [scoreRows],
+  );
 
   const handleSelectPreset = (key: PresetKey) => {
     setPreset(key);
@@ -275,7 +317,12 @@ export function MessagesPage() {
         parent_name: b.parent_name,
         parent_whatsapp: b.parent_whatsapp,
         batch_name: b.batch_name,
-        extra: `Turns ${b.turns_age} (${formatDisplayDate(b.birthday_date)})`,
+        last_sent_at: b.last_sent_at ?? null,
+        birthday_date: b.birthday_date,
+        extra:
+          b.turns_age > 0
+            ? `Turns ${b.turns_age} (${formatDisplayDate(b.birthday_date)})`
+            : formatDisplayDate(b.birthday_date),
       }));
     }
     return recipients.map((r) => ({
@@ -285,9 +332,42 @@ export function MessagesPage() {
       parent_name: r.parent_name,
       parent_whatsapp: r.parent_whatsapp,
       batch_name: r.batch_name,
+      last_sent_at: r.last_sent_at ?? null,
+      birthday_date: null as string | null,
       extra: null as string | null,
     }));
   }, [audienceMode, birthdayRecipients, recipients]);
+
+  const handleBroadcastSendClick = (item: (typeof queueItems)[number]) => {
+    const messageType = audienceMode === 'birthdays' ? 'birthday' : preset;
+    const contextKey =
+      audienceMode === 'birthdays' && item.birthday_date
+        ? item.birthday_date.slice(0, 4)
+        : broadcastContextKey;
+
+    void messagesApi
+      .logSent({
+        student_id: item.student_id,
+        message_type: messageType,
+        context_key: contextKey,
+      })
+      .then((res) => {
+        if (audienceMode === 'birthdays') {
+          setBirthdayRecipients((prev) =>
+            prev.map((b) =>
+              b.student_id === item.student_id ? { ...b, last_sent_at: res.sent_at } : b,
+            ),
+          );
+        } else {
+          setRecipients((prev) =>
+            prev.map((r) =>
+              r.student_id === item.student_id ? { ...r, last_sent_at: res.sent_at } : r,
+            ),
+          );
+        }
+      })
+      .catch(() => {});
+  };
 
   const handleCreateExam = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -338,8 +418,13 @@ export function MessagesPage() {
     );
   };
 
+  const handleCancelUnlock = () => {
+    setScoreRows(savedScoreRows);
+    setIsUnlocked(false);
+  };
+
   const handleSaveAllMarks = async () => {
-    if (!examMeta || scoreRows.length === 0) return;
+    if (!examMeta || scoreRows.length === 0 || isMarksLocked) return;
 
     const payloadScores: Array<{
       student_id: string;
@@ -383,6 +468,7 @@ export function MessagesPage() {
     try {
       const res = await examsApi.bulkSaveScores(examMeta.id, { scores: payloadScores });
       showToast(`Saved marks for ${res.updated_count} students.`, 'success');
+      setIsUnlocked(false);
       await loadExamScores(examMeta.id);
       await loadExams();
     } catch (err) {
@@ -399,7 +485,15 @@ export function MessagesPage() {
     }
     setSendingAlertStudentId(row.student_id);
     try {
-      await examsApi.sendScoreAlert(examMeta.id, row.student_id);
+      const alertRes = await examsApi.sendScoreAlert(examMeta.id, row.student_id);
+      void messagesApi
+        .logSent({
+          student_id: row.student_id,
+          message_type: 'exam_result',
+          context_key: examMeta.id,
+        })
+        .catch(() => {});
+
       const customText = buildExamResultMessage(resultTemplate, examMeta, {
         student_name: row.student_name,
         marks_obtained: row.marks_obtained,
@@ -407,7 +501,16 @@ export function MessagesPage() {
         remarks: row.remarksInput.trim() || row.remarks,
       });
       const waUrl = buildWhatsAppDirectUrl(row.parent_whatsapp, customText);
-      updateScoreRow(row.student_id, { alert_sent: true });
+
+      const patchRow = (items: EditableScoreRow[]) =>
+        items.map((item) =>
+          item.student_id === row.student_id
+            ? { ...item, alert_sent: true, alert_sent_at: alertRes.alert_sent_at }
+            : item,
+        );
+      setScoreRows(patchRow);
+      setSavedScoreRows(patchRow);
+
       window.open(waUrl, '_blank', 'noopener,noreferrer');
       showToast(`Opened WhatsApp result for ${row.student_name}.`, 'success');
     } catch (err) {
@@ -637,7 +740,7 @@ export function MessagesPage() {
                     batch: item.batch_name,
                   });
                   const waUrl = buildWhatsAppDirectUrl(item.parent_whatsapp, personalized);
-                  const isSent = Boolean(sentQueueIds[item.student_id]);
+                  const sentTimeLabel = formatSentTime(item.last_sent_at);
 
                   return (
                     <div
@@ -657,6 +760,12 @@ export function MessagesPage() {
                               {item.extra}
                             </span>
                           )}
+                          {sentTimeLabel && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <Check className="h-3 w-3" />
+                              Sent at {sentTimeLabel}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
                           {item.batch_name} • Parent: {item.parent_name} (
@@ -668,17 +777,15 @@ export function MessagesPage() {
                         href={waUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() =>
-                          setSentQueueIds((prev) => ({ ...prev, [item.student_id]: true }))
-                        }
+                        onClick={() => handleBroadcastSendClick(item)}
                         className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[44px] text-xs font-semibold shrink-0 transition-colors ${
-                          isSent
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          sentTimeLabel
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
                             : 'bg-emerald-600 text-white hover:bg-emerald-700'
                         }`}
                       >
-                        {isSent ? <Check className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-                        {isSent ? 'Opened in WhatsApp' : 'Send on WhatsApp'}
+                        <Send className="h-4 w-4" />
+                        {sentTimeLabel ? 'Re-send' : 'Send on WhatsApp'}
                       </a>
                     </div>
                   );
@@ -781,8 +888,16 @@ export function MessagesPage() {
               {!scoresLoading && !scoresError && examMeta && (
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-4">
                   <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-200 pb-4">
-                    <div>
-                      <h2 className="text-lg font-bold text-slate-900">{examMeta.exam_name}</h2>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-lg font-bold text-slate-900">{examMeta.exam_name}</h2>
+                        {isMarksLocked && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-300 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                            <Lock className="h-3 w-3" />
+                            Marks Locked
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500">
                         {examMeta.batch_name} • Date: {formatDisplayDate(examMeta.exam_date)} • Max
                         Marks: {examMeta.max_marks}
@@ -807,15 +922,44 @@ export function MessagesPage() {
                       ))}
 
                       {canMutate && scoreRows.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={savingScores}
-                          onClick={() => void handleSaveAllMarks()}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
-                        >
-                          <Save className="h-4 w-4" />
-                          {savingScores ? 'Saving...' : 'Save All Marks'}
-                        </button>
+                        <>
+                          {isMarksLocked && !allRowsAlertSent && (
+                            <button
+                              type="button"
+                              onClick={() => setUnlockModalOpen(true)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-amber-900 hover:bg-amber-100"
+                            >
+                              <Unlock className="h-4 w-4" />
+                              Unlock to Edit
+                            </button>
+                          )}
+
+                          {hasSavedScores && isUnlocked && (
+                            <button
+                              type="button"
+                              disabled={savingScores}
+                              onClick={handleCancelUnlock}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <X className="h-4 w-4" />
+                              Cancel
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={savingScores || isMarksLocked || allRowsAlertSent}
+                            onClick={() => void handleSaveAllMarks()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <Save className="h-4 w-4" />
+                            {savingScores
+                              ? 'Saving...'
+                              : isUnlocked
+                                ? 'Save Changes'
+                                : 'Save Marks'}
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -843,6 +987,7 @@ export function MessagesPage() {
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {scoreRows.map((row) => {
+                              const rowLocked = !canMutate || isMarksLocked || row.alert_sent;
                               const numMarks = Number(row.marksInput);
                               const livePct =
                                 row.is_absent
@@ -852,11 +997,29 @@ export function MessagesPage() {
                                       examMeta.max_marks > 0
                                     ? `${((numMarks / examMeta.max_marks) * 100).toFixed(1)}%`
                                     : '—';
+                              const sentTimeLabel = formatSentTime(row.alert_sent_at);
 
                               return (
                                 <tr key={row.student_id}>
                                   <td className="py-3 pr-3">
-                                    <p className="font-medium text-slate-900">{row.student_name}</p>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="font-medium text-slate-900">{row.student_name}</p>
+                                      {row.attendance_status && (
+                                        <span
+                                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${attendanceBadgeClass(
+                                            row.attendance_status,
+                                          )}`}
+                                        >
+                                          {row.attendance_status}
+                                        </span>
+                                      )}
+                                      {row.alert_sent && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                          <Lock className="h-2.5 w-2.5" />
+                                          Locked
+                                        </span>
+                                      )}
+                                    </div>
                                     <p className="text-xs text-slate-500">{row.student_code}</p>
                                   </td>
                                   <td className="py-3 px-3">
@@ -865,28 +1028,33 @@ export function MessagesPage() {
                                       step="0.01"
                                       min={0}
                                       max={examMeta.max_marks}
-                                      disabled={!canMutate || row.is_absent}
+                                      disabled={rowLocked || row.is_absent}
                                       value={row.is_absent ? '0' : row.marksInput}
                                       onChange={(e) =>
                                         updateScoreRow(row.student_id, {
                                           marksInput: e.target.value,
                                         })
                                       }
-                                      className="w-full rounded-lg border border-slate-300 px-2.5 min-h-[38px] text-sm disabled:bg-slate-100"
+                                      className="w-full rounded-lg border border-slate-300 px-2.5 min-h-[38px] text-sm disabled:bg-slate-100 disabled:text-slate-500"
                                     />
                                   </td>
                                   <td className="py-3 px-3">
                                     <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
                                       <input
                                         type="checkbox"
-                                        disabled={!canMutate}
+                                        disabled={rowLocked}
                                         checked={row.is_absent}
                                         onChange={(e) =>
                                           updateScoreRow(row.student_id, {
                                             is_absent: e.target.checked,
+                                            marksInput: e.target.checked
+                                              ? '0'
+                                              : row.marksInput === '0'
+                                                ? ''
+                                                : row.marksInput,
                                           })
                                         }
-                                        className="h-4 w-4 rounded border-slate-300 text-rose-600"
+                                        className="h-4 w-4 rounded border-slate-300 text-rose-600 disabled:opacity-60"
                                       />
                                       Absent
                                     </label>
@@ -898,7 +1066,7 @@ export function MessagesPage() {
                                     <input
                                       type="text"
                                       maxLength={255}
-                                      disabled={!canMutate}
+                                      disabled={rowLocked}
                                       value={row.remarksInput}
                                       onChange={(e) =>
                                         updateScoreRow(row.student_id, {
@@ -906,27 +1074,34 @@ export function MessagesPage() {
                                         })
                                       }
                                       placeholder="Optional remarks..."
-                                      className="w-full rounded-lg border border-slate-300 px-2.5 min-h-[38px] text-xs"
+                                      className="w-full rounded-lg border border-slate-300 px-2.5 min-h-[38px] text-xs disabled:bg-slate-100 disabled:text-slate-500"
                                     />
                                   </td>
                                   <td className="py-3 pl-3 text-right">
-                                    {canMutate && (
-                                      <button
-                                        type="button"
-                                        disabled={
-                                          !row.id || sendingAlertStudentId === row.student_id
-                                        }
-                                        onClick={() => void handleSendExamWhatsApp(row)}
-                                        className={`inline-flex items-center gap-1 rounded-lg px-3 min-h-[38px] text-xs font-semibold disabled:opacity-50 ${
-                                          row.alert_sent
-                                            ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
-                                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                        }`}
-                                      >
-                                        <MessageCircle className="h-3.5 w-3.5" />
-                                        {row.alert_sent ? 'Sent' : 'Send on WhatsApp'}
-                                      </button>
-                                    )}
+                                    <div className="inline-flex flex-col items-end gap-1">
+                                      {canMutate && (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            !row.id || sendingAlertStudentId === row.student_id
+                                          }
+                                          onClick={() => void handleSendExamWhatsApp(row)}
+                                          className={`inline-flex items-center gap-1 rounded-lg px-3 min-h-[38px] text-xs font-semibold disabled:opacity-50 ${
+                                            row.alert_sent
+                                              ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                          }`}
+                                        >
+                                          <MessageCircle className="h-3.5 w-3.5" />
+                                          {row.alert_sent ? 'Re-send' : 'Send on WhatsApp'}
+                                        </button>
+                                      )}
+                                      {sentTimeLabel && (
+                                        <span className="text-[11px] font-medium text-emerald-700">
+                                          Sent at {sentTimeLabel}
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                 </tr>
                               );
@@ -938,6 +1113,7 @@ export function MessagesPage() {
                       {/* Mobile Cards */}
                       <div className="lg:hidden space-y-3">
                         {scoreRows.map((row) => {
+                          const rowLocked = !canMutate || isMarksLocked || row.alert_sent;
                           const numMarks = Number(row.marksInput);
                           const livePct =
                             row.is_absent
@@ -947,6 +1123,7 @@ export function MessagesPage() {
                                   examMeta.max_marks > 0
                                 ? `${((numMarks / examMeta.max_marks) * 100).toFixed(1)}%`
                                 : '—';
+                          const sentTimeLabel = formatSentTime(row.alert_sent_at);
 
                           return (
                             <div
@@ -955,7 +1132,20 @@ export function MessagesPage() {
                             >
                               <div className="flex items-start justify-between gap-2">
                                 <div>
-                                  <p className="font-semibold text-slate-900">{row.student_name}</p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="font-semibold text-slate-900">
+                                      {row.student_name}
+                                    </p>
+                                    {row.attendance_status && (
+                                      <span
+                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${attendanceBadgeClass(
+                                          row.attendance_status,
+                                        )}`}
+                                      >
+                                        {row.attendance_status}
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-xs text-slate-500">{row.student_code}</p>
                                 </div>
                                 <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-800">
@@ -973,27 +1163,32 @@ export function MessagesPage() {
                                     step="0.01"
                                     min={0}
                                     max={examMeta.max_marks}
-                                    disabled={!canMutate || row.is_absent}
+                                    disabled={rowLocked || row.is_absent}
                                     value={row.is_absent ? '0' : row.marksInput}
                                     onChange={(e) =>
                                       updateScoreRow(row.student_id, {
                                         marksInput: e.target.value,
                                       })
                                     }
-                                    className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-sm disabled:bg-slate-100"
+                                    className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-sm disabled:bg-slate-100 disabled:text-slate-500"
                                   />
                                 </div>
                                 <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 pt-5">
                                   <input
                                     type="checkbox"
-                                    disabled={!canMutate}
+                                    disabled={rowLocked}
                                     checked={row.is_absent}
                                     onChange={(e) =>
                                       updateScoreRow(row.student_id, {
                                         is_absent: e.target.checked,
+                                        marksInput: e.target.checked
+                                          ? '0'
+                                          : row.marksInput === '0'
+                                            ? ''
+                                            : row.marksInput,
                                       })
                                     }
-                                    className="h-5 w-5 rounded border-slate-300 text-rose-600"
+                                    className="h-5 w-5 rounded border-slate-300 text-rose-600 disabled:opacity-60"
                                   />
                                   Absent
                                 </label>
@@ -1002,7 +1197,7 @@ export function MessagesPage() {
                               <input
                                 type="text"
                                 maxLength={255}
-                                disabled={!canMutate}
+                                disabled={rowLocked}
                                 value={row.remarksInput}
                                 onChange={(e) =>
                                   updateScoreRow(row.student_id, {
@@ -1010,8 +1205,14 @@ export function MessagesPage() {
                                   })
                                 }
                                 placeholder="Remarks (optional)"
-                                className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-xs"
+                                className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-xs disabled:bg-slate-100 disabled:text-slate-500"
                               />
+
+                              {sentTimeLabel && (
+                                <p className="text-[11px] font-medium text-emerald-700">
+                                  Sent at {sentTimeLabel}
+                                </p>
+                              )}
 
                               {canMutate && (
                                 <button
@@ -1020,12 +1221,12 @@ export function MessagesPage() {
                                   onClick={() => void handleSendExamWhatsApp(row)}
                                   className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 min-h-[44px] text-xs font-semibold disabled:opacity-50 ${
                                     row.alert_sent
-                                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                                       : 'bg-emerald-600 text-white hover:bg-emerald-700'
                                   }`}
                                 >
                                   <MessageCircle className="h-4 w-4" />
-                                  {row.alert_sent ? 'Result Sent on WhatsApp' : 'Send on WhatsApp'}
+                                  {row.alert_sent ? 'Re-send' : 'Send on WhatsApp'}
                                 </button>
                               )}
                             </div>
@@ -1040,6 +1241,44 @@ export function MessagesPage() {
           )}
         </div>
       )}
+
+      {/* Unlock Marks Confirmation Modal */}
+      <Modal
+        isOpen={unlockModalOpen}
+        onClose={() => setUnlockModalOpen(false)}
+        title="Unlock Saved Marks?"
+        subtitle={
+          examMeta ? `${examMeta.exam_name} • ${examMeta.batch_name}` : undefined
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            Saved marks are locked to prevent accidental edits. Unlocking allows you to update
+            scores or absent status (for example, after a makeup or retest). Rows where a WhatsApp
+            result has already been sent remain locked.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setUnlockModalOpen(false)}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Keep Locked
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsUnlocked(true);
+                setUnlockModalOpen(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 min-h-[44px] text-sm font-semibold text-white hover:bg-amber-700"
+            >
+              <Unlock className="h-4 w-4" />
+              Unlock to Edit
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Create Exam Modal */}
       <Modal

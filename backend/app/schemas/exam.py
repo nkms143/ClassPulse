@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.common import NON_WHITESPACE_REGEX, MoneyDecimal, strip_if_str
+from app.schemas.common import AttendanceStatusType, NON_WHITESPACE_REGEX, MoneyDecimal, strip_if_str
 
 STRICT_DATE_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
 
@@ -95,6 +95,7 @@ class ExamScoreRosterItem(BaseModel):
     remarks: str | None = None
     alert_sent: bool = False
     alert_sent_at: datetime | None = None
+    attendance_status: AttendanceStatusType | None = None
     updated_at: datetime | None = None
 
 

@@ -220,6 +220,7 @@ class StudentBirthdayItem(BaseModel):
     date_of_birth: date
     birthday_date: date
     turns_age: int
+    last_sent_at: datetime | None = None
 
 
 class StudentBirthdaysResponse(BaseModel):
@@ -241,6 +242,7 @@ class MessageRecipientItem(BaseModel):
     batch_id: UUID
     batch_name: str
     status: StudentStatusType
+    last_sent_at: datetime | None = None
 
 
 class MessageRecipientsResponse(BaseModel):
@@ -248,3 +250,27 @@ class MessageRecipientsResponse(BaseModel):
 
     items: list[MessageRecipientItem]
     total: int
+
+
+class MessageLogSentRequest(BaseModel):
+    """POST /api/v1/messages/log-sent payload."""
+
+    student_id: UUID
+    message_type: str = Field(min_length=1, max_length=30, pattern=NON_WHITESPACE_REGEX)
+    context_key: str = Field(min_length=1, max_length=64, pattern=NON_WHITESPACE_REGEX)
+
+    @field_validator("message_type", "context_key", mode="before")
+    @classmethod
+    def _strip_fields(cls, v: object) -> object:
+        return strip_if_str(v)
+
+
+class MessageLogSentResponse(BaseModel):
+    """POST /api/v1/messages/log-sent response."""
+
+    id: UUID
+    student_id: UUID
+    message_type: str
+    context_key: str
+    sent_by: UUID
+    sent_at: datetime

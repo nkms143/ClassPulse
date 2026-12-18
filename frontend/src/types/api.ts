@@ -700,6 +700,7 @@ export interface StudentBirthdayItem {
   date_of_birth: string;
   birthday_date: string;
   turns_age: number;
+  last_sent_at?: string | null;
 }
 
 export interface StudentBirthdaysResponse {
@@ -718,11 +719,27 @@ export interface MessageRecipientItem {
   batch_id: string;
   batch_name: string;
   status: StudentStatus;
+  last_sent_at?: string | null;
 }
 
 export interface MessageRecipientsResponse {
   items: MessageRecipientItem[];
   total: number;
+}
+
+export interface MessageLogSentRequest {
+  student_id: string;
+  message_type: string;
+  context_key: string;
+}
+
+export interface MessageLogSentResponse {
+  id: string;
+  student_id: string;
+  message_type: string;
+  context_key: string;
+  sent_by: string;
+  sent_at: string;
 }
 
 // API-044..048: Exams & Test Marks
@@ -769,6 +786,7 @@ export interface ExamScoreItem {
   remarks: string | null;
   alert_sent: boolean;
   alert_sent_at: string | null;
+  attendance_status?: AttendanceStatus | null;
   updated_at: string | null;
 }
 

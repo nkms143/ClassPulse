@@ -21,6 +21,7 @@ from app.models import (
     Student,
     User,
 )
+from app.models.message_log import MessageLog
 from app.schemas.batch import BatchCreateRequest, BatchUpdateRequest
 from app.schemas.institute_settings import InstituteSettingsUpdateRequest
 from app.schemas.student import StudentCreateRequest, StudentUpdateRequest
@@ -40,6 +41,7 @@ MODEL_MAP = {
     "audit_logs": AuditLog,
     "exams": Exam,
     "exam_scores": ExamScore,
+    "message_logs": MessageLog,
 }
 
 

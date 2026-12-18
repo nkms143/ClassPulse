@@ -14,7 +14,7 @@ import {
   Share2,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { batchesApi, feesApi, settingsApi, studentsApi } from '../api/endpoints';
+import { batchesApi, feesApi, messagesApi, settingsApi, studentsApi } from '../api/endpoints';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -285,6 +285,13 @@ export function FeesPage() {
         ? buildWhatsAppDirectUrl(parentWhatsapp, message)
         : `https://wa.me/?text=${encodeURIComponent(message)}`;
       window.open(waUrl, '_blank', 'noopener,noreferrer');
+      void messagesApi
+        .logSent({
+          student_id: receipt.student_id,
+          message_type: 'fee_receipt',
+          context_key: receipt.receipt_no,
+        })
+        .catch(() => {});
       showToast(`Opened WhatsApp receipt for ${receipt.student_name}.`, 'success');
     };
 
@@ -349,6 +356,13 @@ export function FeesPage() {
         });
         const directUrl = buildWhatsAppDirectUrl(row.parent_whatsapp, message);
         window.open(directUrl, '_blank', 'noopener,noreferrer');
+        void messagesApi
+          .logSent({
+            student_id: row.student_id,
+            message_type: 'fee_reminder',
+            context_key: row.fee_month,
+          })
+          .catch(() => {});
         showToast(`Opened WhatsApp arrears reminder for ${row.full_name}.`, 'success');
       } else {
         const res = await feesApi.getReminderLink({
@@ -357,6 +371,13 @@ export function FeesPage() {
         });
         const formattedUrl = formatWhatsAppReminderUrl(res.whatsapp_url, res.fee_month);
         window.open(formattedUrl, '_blank', 'noopener,noreferrer');
+        void messagesApi
+          .logSent({
+            student_id: row.student_id,
+            message_type: 'fee_reminder',
+            context_key: row.fee_month,
+          })
+          .catch(() => {});
         showToast(`Opened WhatsApp reminder for ${res.student_name}.`, 'success');
       }
     } catch (err) {
