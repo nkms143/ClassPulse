@@ -13,6 +13,8 @@ from app.models import (
     Attendance,
     AuditLog,
     Batch,
+    Exam,
+    ExamScore,
     FeeReceipt,
     Institute,
     RegistrationOtp,
@@ -36,6 +38,8 @@ MODEL_MAP = {
     "attendance": Attendance,
     "fee_receipts": FeeReceipt,
     "audit_logs": AuditLog,
+    "exams": Exam,
+    "exam_scores": ExamScore,
 }
 
 
@@ -73,13 +77,10 @@ def test_sqlalchemy_models_match_contract_tables_and_columns() -> None:
 
 def test_alembic_migration_contains_all_tables_and_sequences() -> None:
     """Verify Alembic migrations define all contract tables and sequences."""
-    m1 = (ROOT_DIR / "backend" / "migrations" / "versions" / "0001_initial_schema.py").read_text(
-        encoding="utf-8"
+    versions_dir = ROOT_DIR / "backend" / "migrations" / "versions"
+    combined = "\n".join(
+        p.read_text(encoding="utf-8") for p in sorted(versions_dir.glob("*.py"))
     )
-    m2 = (ROOT_DIR / "backend" / "migrations" / "versions" / "0002_multitenant_v2.py").read_text(
-        encoding="utf-8"
-    )
-    combined = m1 + "\n" + m2
 
     for seq in CONTRACT["database_sequences"]:
         assert seq["name"] in combined, f"Sequence {seq['name']} missing in migration"

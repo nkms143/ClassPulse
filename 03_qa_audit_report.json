@@ -1,20 +1,17 @@
 {
   "audit_status": "PASS",
-  "audit_date": "2026-12-11",
-  "contract_version": "2.0.0",
+  "audit_date": "2026-12-18",
+  "contract_version": "2.1.0",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 73,
-  "tests_passed": 73,
+  "tests_executed": 88,
+  "tests_passed": 88,
   "tests_failed": 0,
-  "frontend_build_status": "PASS",
   "parity_summary": {
-    "database_models_vs_contract": "PASS (all 8 tables: institutes, users, batches, students, attendance, fee_receipts, audit_logs, registration_otps — columns, nullability, FKs with ON DELETE RESTRICT, checks, and indexes match v2.0.0)",
-    "alembic_migration_vs_contract": "PASS (0001_initial_schema.py + 0002_multitenant_v2.py define all 8 tables, 3 global sequences, composite per-institute unique indexes, and super_admin seed)",
-    "openapi_routes_and_schemas_vs_contract": "PASS (all 38 endpoints API-001 through API-038, methods, status codes, request fields, and nested response keys match 02_system_contract.yaml v2.0.0)",
-    "typescript_interfaces_vs_contract": "PASS (QA-004 resolved: AuditAction union in frontend/src/types/api.ts updated to 'INSTITUTE_ACTIVATED' | 'INSTITUTE_SUSPENDED' matching 02_system_contract.yaml API-031)",
-    "requirements_and_edge_cases_coverage": "PASS (REQ-001 through REQ-022 and EDGE-001 through EDGE-022 verified across backend and frontend)",
-    "transactions_and_rollbacks": "PASS (Flow A, Flow B, fee receipts, and bulk attendance roll back cleanly on failure; duplicate inserts return HTTP 409)"
+    "database_models_vs_contract": "PASS (v2.1.0 parity verified across Student.date_of_birth, FeeReceipt.discount_amount & discount_reason with check constraint discount_amount >= 0 AND (amount_paid + discount_amount) <= amount_due, and Exam / ExamScore models with FKs ON DELETE RESTRICT and indexes)",
+    "pydantic_schemas_vs_contract": "PASS (v2.1.0 schemas verified across student.py, fee.py, dashboard.py, and exam.py for discount_amount, discount_reason, total_discount, prior-dues API-039, birthdays API-042, recipients API-043, and exams/exam_scores API-044..API-048)",
+    "typescript_interfaces_vs_contract": "PASS (frontend/src/types/api.ts matches 02_system_contract.yaml v2.1.0 field-for-field across StudentItem, FeeLedgerItem, LedgerReceiptSummary, FeeReceiptItem, DashboardSummaryResponse, PriorDuesResponse, StudentBirthdaysResponse, MessageRecipientsResponse, and Exam* interfaces)",
+    "pytest_verification": "PASS (88/88 tests passed in backend via .\\.venv\\Scripts\\python.exe -m pytest)"
   },
   "resolved_defects": [
     "QA-001",

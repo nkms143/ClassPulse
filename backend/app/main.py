@@ -15,8 +15,10 @@ from app.routers import (
     auth,
     batches,
     dashboard,
+    exams,
     fees,
     health,
+    messages,
     reports,
     settings as settings_router,
     students,
@@ -83,6 +85,8 @@ def create_app() -> FastAPI:
     app.include_router(reports.router, prefix=prefix)
     app.include_router(audit_logs.router, prefix=prefix)
     app.include_router(super_admin.router, prefix=prefix)
+    app.include_router(messages.router, prefix=prefix)
+    app.include_router(exams.router, prefix=prefix)
 
     return app
 

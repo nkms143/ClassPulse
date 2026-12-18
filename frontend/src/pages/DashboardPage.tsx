@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  Cake,
   CalendarCheck2,
   CheckCircle2,
   Clock,
@@ -11,7 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { attendanceApi, dashboardApi } from '../api/endpoints';
+import { attendanceApi, dashboardApi, studentsApi } from '../api/endpoints';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -21,8 +22,9 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
-import type { DashboardSummaryResponse } from '../types/api';
+import type { DashboardSummaryResponse, StudentBirthdayItem } from '../types/api';
 import {
+  buildWhatsAppDirectUrl,
   formatDisplayDate,
   formatFeeMonth,
   formatWhatsAppReminderUrl,
@@ -40,6 +42,7 @@ export function DashboardPage() {
 
   const [feeMonth, setFeeMonth] = useState(currentMonthIST());
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [birthdays, setBirthdays] = useState<StudentBirthdayItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [attendanceTab, setAttendanceTab] = useState<'absent' | 'present'>('absent');
@@ -50,8 +53,12 @@ export function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await dashboardApi.getSummary({ fee_month: feeMonth });
+      const [data, bdayRes] = await Promise.all([
+        dashboardApi.getSummary({ fee_month: feeMonth }),
+        studentsApi.getBirthdays({ days_ahead: 0 }).catch(() => ({ items: [] })),
+      ]);
       setSummary(data);
+      setBirthdays(bdayRes.items);
     } catch (err) {
       setError(err);
     } finally {
@@ -239,6 +246,66 @@ export function DashboardPage() {
               })()}
             </div>
           </div>
+
+          {/* Today's Birthdays Compact Card */}
+          <section className="rounded-2xl border border-pink-200/80 bg-gradient-to-r from-pink-50/70 via-white to-amber-50/50 p-4 sm:p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="h-8 w-8 rounded-xl bg-pink-100 text-pink-600 flex items-center justify-center shrink-0">
+                  <Cake className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                    Today&apos;s Birthdays
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {birthdays.length > 0
+                      ? `${birthdays.length} student${birthdays.length > 1 ? 's' : ''} celebrating today`
+                      : 'No student birthdays today'}
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/messages"
+                className="text-xs font-semibold text-brand-600 hover:text-brand-700 hover:underline shrink-0"
+              >
+                Open Messages →
+              </Link>
+            </div>
+
+            {birthdays.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {birthdays.map((b) => {
+                  const wishText = `Happy Birthday ${b.full_name}! Wishing you a wonderful year ahead filled with learning and success. Warm wishes from all of us!`;
+                  const waUrl = buildWhatsAppDirectUrl(b.parent_whatsapp, wishText);
+                  return (
+                    <div
+                      key={b.student_id}
+                      className="rounded-xl border border-pink-200 bg-white px-3.5 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {b.full_name}
+                        </p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {b.batch_name} • Turning {b.turns_age}
+                        </p>
+                      </div>
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 shrink-0"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        Wish
+                      </a>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Unmarked Batches Alert Banner */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">

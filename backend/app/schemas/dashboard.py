@@ -1,6 +1,7 @@
 """Dashboard summary schemas (API-028)."""
 
 from datetime import date
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -57,6 +58,7 @@ class CurrentMonthFeesSummary(BaseModel):
 
     fee_month: str
     total_collected: MoneyDecimal
+    total_discount: MoneyDecimal = Decimal("0.00")
     total_pending: MoneyDecimal
     collection_percentage: float
 
@@ -76,6 +78,7 @@ class OverdueStudentItem(BaseModel):
     days_overdue: int
     amount_due: MoneyDecimal
     amount_paid: MoneyDecimal
+    discount_amount: MoneyDecimal = Decimal("0.00")
     balance_remaining: MoneyDecimal
     whatsapp_reminder_url: str | None
 

@@ -159,6 +159,10 @@ async def get_dashboard_summary(
         month_receipts_by_student[r.student_id].append(r)
 
     total_collected = sum((r.amount_paid for r in month_receipts), Decimal("0.00"))
+    total_discount = sum(
+        (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00") for r in month_receipts),
+        Decimal("0.00"),
+    )
     total_pending = Decimal("0.00")
 
     # Evaluate active students enrolled on or before target_month_end plus any student with valid receipts in target_month
@@ -177,9 +181,13 @@ async def get_dashboard_summary(
         else:
             amt_due = active_student_map[sid].monthly_fee_amount
         paid = sum((r.amount_paid for r in rcpts), Decimal("0.00"))
-        total_pending += max(Decimal("0.00"), amt_due - paid)
+        disc = sum(
+            (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00") for r in rcpts),
+            Decimal("0.00"),
+        )
+        total_pending += max(Decimal("0.00"), amt_due - (paid + disc))
 
-    total_billed = total_collected + total_pending
+    total_billed = total_collected + total_discount + total_pending
     collection_pct = (
         0.0 if total_billed == Decimal("0.00") else round(float(total_collected / total_billed * 100), 2)
     )
@@ -209,7 +217,11 @@ async def get_dashboard_summary(
             rcpts = receipts_by_stu_month.get((stu.id, m_str), [])
             amt_due = rcpts[0].amount_due if rcpts else stu.monthly_fee_amount
             amt_paid = sum((r.amount_paid for r in rcpts), Decimal("0.00"))
-            bal = max(Decimal("0.00"), amt_due - amt_paid)
+            amt_disc = sum(
+                (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00") for r in rcpts),
+                Decimal("0.00"),
+            )
+            bal = max(Decimal("0.00"), amt_due - (amt_paid + amt_disc))
             all_time_pending_amount += bal
             overdue, due_date, days_overdue = is_month_overdue(
                 m_str, stu.billing_cycle_day, bal, today
@@ -240,6 +252,7 @@ async def get_dashboard_summary(
                         days_overdue=days_overdue,
                         amount_due=amt_due,
                         amount_paid=amt_paid,
+                        discount_amount=amt_disc,
                         balance_remaining=bal,
                         whatsapp_reminder_url=wa_url,
                     )
@@ -263,6 +276,7 @@ async def get_dashboard_summary(
         current_month_fees=CurrentMonthFeesSummary(
             fee_month=target_month,
             total_collected=total_collected,
+            total_discount=total_discount,
             total_pending=total_pending,
             collection_percentage=collection_pct,
         ),

@@ -48,6 +48,7 @@ class Student(Base):
     )
     monthly_fee_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     billing_cycle_day: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
     enrollment_date: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="Active", server_default=text("'Active'")

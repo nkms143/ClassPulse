@@ -27,6 +27,8 @@ export function RecordPaymentModal({
   onSuccess: (receipt: CreateFeeReceiptResponse) => void;
 }) {
   const [amountPaid, setAmountPaid] = useState('');
+  const [discountAmount, setDiscountAmount] = useState('0');
+  const [discountReason, setDiscountReason] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
   const [transactionRefNo, setTransactionRefNo] = useState('');
   const [paymentDate, setPaymentDate] = useState(todayIST());
@@ -37,6 +39,8 @@ export function RecordPaymentModal({
   useEffect(() => {
     if (target) {
       setAmountPaid(target.balance_remaining.toFixed(2));
+      setDiscountAmount('0');
+      setDiscountReason('');
       setPaymentMode('UPI');
       setTransactionRefNo('');
       setPaymentDate(todayIST());
@@ -55,14 +59,23 @@ export function RecordPaymentModal({
     }
 
     const parsedAmount = Number(amountPaid);
+    const parsedDiscount = discountAmount.trim() === '' ? 0 : Number(discountAmount);
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 1000000) {
       setErrorMsg('Amount paid must be greater than ₹0 and at most ₹10,00,000.');
       return;
     }
-    if (parsedAmount > target.balance_remaining + 0.001) {
+    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0 || parsedDiscount > 1000000) {
+      setErrorMsg('Discount / Rebate must be ₹0 or greater and at most ₹10,00,000.');
+      return;
+    }
+    if (parsedAmount + parsedDiscount > target.balance_remaining + 0.001) {
       setErrorMsg(
-        `Amount paid cannot exceed remaining balance (${formatINR(target.balance_remaining)}).`,
+        `Paying Now + Discount (${formatINR(parsedAmount + parsedDiscount)}) cannot exceed remaining balance (${formatINR(target.balance_remaining)}).`,
       );
+      return;
+    }
+    if (discountReason.trim().length > 255) {
+      setErrorMsg('Discount Reason cannot exceed 255 characters.');
       return;
     }
     if (!YMD_REGEX.test(paymentDate) || paymentDate > todayIST()) {
@@ -85,6 +98,8 @@ export function RecordPaymentModal({
         student_id: target.student_id,
         fee_month: target.fee_month,
         amount_paid: Number(parsedAmount.toFixed(2)),
+        ...(parsedDiscount > 0 ? { discount_amount: Number(parsedDiscount.toFixed(2)) } : {}),
+        ...(discountReason.trim() ? { discount_reason: discountReason.trim() } : {}),
         payment_mode: paymentMode,
         transaction_ref_no: transactionRefNo.trim() || undefined,
         payment_date: paymentDate,
@@ -188,6 +203,80 @@ export function RecordPaymentModal({
               />
             </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="payment-discount"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Discount / Rebate (₹)
+              </label>
+              <input
+                id="payment-discount"
+                type="number"
+                step="0.01"
+                min="0"
+                max={target.balance_remaining}
+                value={discountAmount}
+                onChange={(e) => setDiscountAmount(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="payment-discount-reason"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Discount Reason <span className="text-xs text-slate-400">(Optional)</span>
+              </label>
+              <input
+                id="payment-discount-reason"
+                type="text"
+                maxLength={255}
+                placeholder="e.g. Sibling concession, scholarship"
+                value={discountReason}
+                onChange={(e) => setDiscountReason(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              />
+            </div>
+          </div>
+
+          {(() => {
+            const alreadySettled = Math.max(0, target.amount_due - target.balance_remaining);
+            const payingNow = Number.isFinite(Number(amountPaid)) ? Math.max(0, Number(amountPaid)) : 0;
+            const discountNow = Number.isFinite(Number(discountAmount))
+              ? Math.max(0, Number(discountAmount))
+              : 0;
+            const remainingAfter = target.amount_due - alreadySettled - payingNow - discountNow;
+            return (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
+                <p className="font-semibold text-slate-800">Settlement Summary</p>
+                <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px]">
+                  <span>Due {formatINR(target.amount_due)}</span>
+                  <span>−</span>
+                  <span>Already Settled {formatINR(alreadySettled)}</span>
+                  <span>−</span>
+                  <span>Paying Now {formatINR(payingNow)}</span>
+                  <span>−</span>
+                  <span>Discount {formatINR(discountNow)}</span>
+                  <span>=</span>
+                  <span
+                    className={`font-bold ${
+                      remainingAfter < -0.001
+                        ? 'text-rose-700'
+                        : remainingAfter <= 0.001
+                          ? 'text-emerald-700'
+                          : 'text-brand-700'
+                    }`}
+                  >
+                    Remaining {formatINR(Math.max(0, remainingAfter))}
+                  </span>
+                </p>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>

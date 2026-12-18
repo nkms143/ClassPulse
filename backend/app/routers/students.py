@@ -10,6 +10,7 @@ from app.core.dependencies import require_roles
 from app.models.user import User
 from app.schemas.common import StudentStatusType
 from app.schemas.student import (
+    StudentBirthdaysResponse,
     StudentCreateRequest,
     StudentCreateResponse,
     StudentDetailResponse,
@@ -20,6 +21,7 @@ from app.schemas.student import (
 from app.services.student_service import (
     create_student,
     get_student_detail,
+    list_student_birthdays,
     list_students,
     update_student,
 )
@@ -46,6 +48,20 @@ async def get_students(
         search=search,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.get("/birthdays", response_model=StudentBirthdaysResponse, status_code=status.HTTP_200_OK)
+async def get_student_birthdays(
+    days_ahead: int = Query(default=0, ge=0, le=30),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+) -> StudentBirthdaysResponse:
+    """List active students with birthdays in [today_ist, today_ist + days_ahead] (REQ-004, REQ-005, API-042)."""
+    return await list_student_birthdays(
+        db,
+        institute_id=current_user.institute_id,
+        days_ahead=days_ahead,
     )
 
 

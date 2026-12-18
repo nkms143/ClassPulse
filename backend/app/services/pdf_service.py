@@ -51,6 +51,8 @@ def generate_fee_receipt_pdf(
     payment_date: str,
     status_value: str,
     remarks: str | None,
+    discount_amount: Decimal = Decimal("0.00"),
+    discount_reason: str | None = None,
     void_reason: str | None = None,
     persist_to_disk: bool = True,
 ) -> tuple[bytes, str]:
@@ -94,6 +96,10 @@ def generate_fee_receipt_pdf(
         ("Transaction Ref No", transaction_ref_no or "-"),
         ("Receipt Status", status_value),
         ("Amount Due (INR)", f"INR {amount_due:,.2f}"),
+        (
+            "Discount (INR)",
+            f"INR {discount_amount:,.2f}" + (f" ({discount_reason})" if discount_reason else ""),
+        ),
         ("Amount Paid (INR)", f"INR {amount_paid:,.2f}"),
         ("Balance Remaining (INR)", f"INR {balance_remaining:,.2f}"),
         ("Remarks", remarks or "-"),

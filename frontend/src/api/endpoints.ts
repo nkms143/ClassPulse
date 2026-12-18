@@ -13,12 +13,19 @@ import type {
   BatchUpdateResponse,
   BulkAttendanceRequest,
   BulkAttendanceResponse,
+  BulkExamScoresRequest,
+  BulkExamScoresResponse,
   CreateBatchRequest,
+  CreateExamRequest,
+  CreateExamResponse,
   CreateFeeReceiptRequest,
   CreateFeeReceiptResponse,
   CreateStudentRequest,
   CreateUserRequest,
   DashboardSummaryResponse,
+  ExamItem,
+  ExamScoreAlertResponse,
+  ExamScoresResponse,
   ExportFormat,
   FeeLedgerResponse,
   FeeReceiptItem,
@@ -32,13 +39,16 @@ import type {
   LedgerStatus,
   LoginRequest,
   LoginResponse,
+  MessageRecipientsResponse,
   PaginatedResponse,
   PaymentMode,
   PlanStatus,
+  PriorDuesResponse,
   ReceiptStatus,
   SendInstituteOtpRequest,
   SendInstituteOtpResponse,
   StaffUserItem,
+  StudentBirthdaysResponse,
   StudentDetail,
   StudentItem,
   StudentStatus,
@@ -165,6 +175,8 @@ export const studentsApi = {
       method: 'PATCH',
       body: payload,
     }),
+  getBirthdays: (params?: { days_ahead?: number }) =>
+    apiRequest<StudentBirthdaysResponse>('/api/v1/students/birthdays', { query: params }),
 };
 
 // API-015..018: Attendance
@@ -229,6 +241,8 @@ export const feesApi = {
     fetchBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
   getReminderLink: (params: { student_id: string; fee_month: string }) =>
     apiRequest<FeeReminderLinkResponse>('/api/v1/fees/reminder-link', { query: params }),
+  getPriorDues: (params: { before_month: string; batch_id?: string }) =>
+    apiRequest<PriorDuesResponse>('/api/v1/fees/prior-dues', { query: params }),
 };
 
 // API-028: Dashboard
@@ -302,6 +316,43 @@ export const superAdminApi = {
       {
         method: 'PATCH',
         body: payload,
+      },
+    ),
+};
+
+// API-043: Messages Recipients
+export const messagesApi = {
+  listRecipients: (params?: { batch_id?: string }) =>
+    apiRequest<MessageRecipientsResponse>('/api/v1/messages/recipients', { query: params }),
+};
+
+// API-044..048: Exams & Test Marks
+export const examsApi = {
+  list: (params?: {
+    batch_id?: string;
+    date_from?: string;
+    date_to?: string;
+    page?: number;
+    page_size?: number;
+  }) => apiRequest<PaginatedResponse<ExamItem>>('/api/v1/exams', { query: params }),
+  create: (payload: CreateExamRequest) =>
+    apiRequest<CreateExamResponse>('/api/v1/exams', {
+      method: 'POST',
+      body: payload,
+    }),
+  getScores: (examId: string) =>
+    apiRequest<ExamScoresResponse>(`/api/v1/exams/${examId}/scores`),
+  bulkSaveScores: (examId: string, payload: BulkExamScoresRequest) =>
+    apiRequest<BulkExamScoresResponse>(`/api/v1/exams/${examId}/scores/bulk`, {
+      method: 'PUT',
+      body: payload,
+    }),
+  sendScoreAlert: (examId: string, studentId: string) =>
+    apiRequest<ExamScoreAlertResponse>(
+      `/api/v1/exams/${examId}/scores/${studentId}/alert-sent`,
+      {
+        method: 'PATCH',
+        body: {},
       },
     ),
 };

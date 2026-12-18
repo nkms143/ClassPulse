@@ -3,6 +3,8 @@
 from app.models.attendance import Attendance
 from app.models.audit_log import AuditLog
 from app.models.batch import Batch
+from app.models.exam import Exam
+from app.models.exam_score import ExamScore
 from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
 from app.models.registration_otp import RegistrationOtp
@@ -18,4 +20,6 @@ __all__ = [
     "Attendance",
     "FeeReceipt",
     "AuditLog",
+    "Exam",
+    "ExamScore",
 ]

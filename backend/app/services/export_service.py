@@ -95,12 +95,16 @@ async def export_monthly_fee_ledger(
         )
     ).all()
 
-    # Compute valid total paid per student in fee_month to report accurate month balance
+    # Compute valid total paid + discount per student in fee_month to report accurate month balance
     paid_by_student: dict[UUID, Decimal] = defaultdict(Decimal)
+    discount_by_student: dict[UUID, Decimal] = defaultdict(Decimal)
     due_by_student: dict[UUID, Decimal] = {}
     for rcpt, _, _, _ in rows:
         if rcpt.status != "Voided":
             paid_by_student[rcpt.student_id] += rcpt.amount_paid
+            discount_by_student[rcpt.student_id] += (
+                getattr(rcpt, "discount_amount", Decimal("0.00")) or Decimal("0.00")
+            )
             due_by_student.setdefault(rcpt.student_id, rcpt.amount_due)
 
     headers = [
@@ -117,11 +121,16 @@ async def export_monthly_fee_ledger(
         "Payment Date",
         "Status",
         "Void Reason",
+        "Discount",
     ]
     data_rows: list[list[Any]] = []
     for rcpt, student_code, student_name, batch_name in rows:
         amt_due = due_by_student.get(rcpt.student_id, rcpt.amount_due)
-        balance = max(Decimal("0.00"), amt_due - paid_by_student.get(rcpt.student_id, Decimal("0.00")))
+        settled = paid_by_student.get(rcpt.student_id, Decimal("0.00")) + discount_by_student.get(
+            rcpt.student_id, Decimal("0.00")
+        )
+        balance = max(Decimal("0.00"), amt_due - settled)
+        disc_amt = getattr(rcpt, "discount_amount", Decimal("0.00")) or Decimal("0.00")
         data_rows.append(
             [
                 rcpt.receipt_no,
@@ -137,6 +146,7 @@ async def export_monthly_fee_ledger(
                 format_display_date(rcpt.payment_date),
                 rcpt.status,
                 rcpt.void_reason or "",
+                float(disc_amt),
             ]
         )
 

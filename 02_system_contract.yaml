@@ -2111,7 +2111,7 @@ api_endpoints:
       entity_type:
         type: "string"
         required: false
-        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt"]
+        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score"]
       actor_user_id:
         type: "string (uuid)"
         required: false

@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquareText,
   Settings,
   ShieldCheck,
   UserCog,
@@ -70,6 +71,13 @@ const NAV_ITEMS: NavItem[] = [
     to: '/batches',
     label: 'Batches & Classes',
     icon: BookOpen,
+    roles: ['admin', 'operator', 'viewer'],
+  },
+  {
+    to: '/messages',
+    label: 'Messages & Marks',
+    shortLabel: 'Messages',
+    icon: MessageSquareText,
     roles: ['admin', 'operator', 'viewer'],
   },
   {

@@ -34,13 +34,11 @@ import type {
   LedgerStatus,
   PaymentMode,
   ReceiptStatus,
-  StudentItem,
 } from '../types/api';
 import {
   buildArrearsFeeReminderMessage,
   buildWhatsAppDirectUrl,
   buildWhatsAppReceiptMessage,
-  enumeratePriorMonths,
   formatDisplayDate,
   formatFeeMonth,
   formatWhatsAppReminderUrl,
@@ -184,7 +182,7 @@ export function FeesPage() {
     }
   }, [activeTab, loadLedger, loadReceipts]);
 
-  // Frontend lookup of prior unpaid/partial months per displayed active student
+  // Single-call API-039 lookup of prior unpaid/partial months per student
   useEffect(() => {
     if (activeTab !== 'ledger' || ledgerLoading || ledgerItems.length === 0 || !ledgerMonth) {
       if (ledgerItems.length === 0) {
@@ -197,110 +195,24 @@ export function FeesPage() {
 
     const fetchPriorDues = async () => {
       try {
-        const firstStudents = await studentsApi.list({
+        const res = await feesApi.getPriorDues({
+          before_month: ledgerMonth,
           batch_id: ledgerBatchId || undefined,
-          status: 'Active',
-          page: 1,
-          page_size: 100,
         });
-        let allActiveStudents: StudentItem[] = firstStudents.items;
-        const totalStudentPages = Math.ceil(firstStudents.total / 100);
-        if (totalStudentPages > 1) {
-          const restPages = await Promise.all(
-            Array.from({ length: totalStudentPages - 1 }, (_, i) =>
-              studentsApi.list({
-                batch_id: ledgerBatchId || undefined,
-                status: 'Active',
-                page: i + 2,
-                page_size: 100,
-              }),
-            ),
-          );
-          for (const pageRes of restPages) {
-            allActiveStudents = allActiveStudents.concat(pageRes.items);
-          }
-        }
-
-        if (cancelled) return;
-
-        const displayedStudentIds = new Set(ledgerItems.map((item) => item.student_id));
-        const enrollmentMonthByStudent = new Map<string, string>();
-        const priorMonthsSet = new Set<string>();
-
-        for (const st of allActiveStudents) {
-          if (!displayedStudentIds.has(st.id)) continue;
-          const enrollmentMonth = st.enrollment_date.slice(0, 7);
-          if (enrollmentMonth < ledgerMonth) {
-            enrollmentMonthByStudent.set(st.id, enrollmentMonth);
-            for (const m of enumeratePriorMonths(enrollmentMonth, ledgerMonth)) {
-              priorMonthsSet.add(m);
-            }
-          }
-        }
-
-        const priorMonthsToFetch = Array.from(priorMonthsSet).sort();
-        if (priorMonthsToFetch.length === 0) {
-          if (!cancelled) setPriorDuesByStudent({});
-          return;
-        }
-
-        const ledgerResponses = await Promise.all(
-          priorMonthsToFetch.map(async (month) => {
-            const firstPage = await feesApi.getLedger({
-              fee_month: month,
-              batch_id: ledgerBatchId || undefined,
-              page: 1,
-              page_size: 100,
-            });
-            let items = firstPage.items;
-            const pages = Math.ceil(firstPage.total / 100);
-            if (pages > 1) {
-              const extraPages = await Promise.all(
-                Array.from({ length: pages - 1 }, (_, i) =>
-                  feesApi.getLedger({
-                    fee_month: month,
-                    batch_id: ledgerBatchId || undefined,
-                    page: i + 2,
-                    page_size: 100,
-                  }),
-                ),
-              );
-              for (const extra of extraPages) {
-                items = items.concat(extra.items);
-              }
-            }
-            return { month, items };
-          }),
-        );
-
         if (cancelled) return;
 
         const nextMap: Record<string, { months: PriorUnpaidMonth[]; priorDueTotal: number }> = {};
-
-        for (const { month, items } of ledgerResponses) {
-          for (const entry of items) {
-            const studentEnrMonth = enrollmentMonthByStudent.get(entry.student_id);
-            if (!studentEnrMonth || month < studentEnrMonth) continue;
-            const balance = Number(entry.balance_remaining || 0);
-            if (balance <= 0 || entry.ledger_status === 'Paid') continue;
-
-            if (!nextMap[entry.student_id]) {
-              nextMap[entry.student_id] = { months: [], priorDueTotal: 0 };
-            }
-            nextMap[entry.student_id].months.push({
-              month,
-              monthLabel: formatFeeMonth(month),
-              balance,
-            });
-            nextMap[entry.student_id].priorDueTotal += balance;
-          }
+        for (const item of res.items) {
+          const sortedMonths = [...item.overdue_months].sort();
+          nextMap[item.student_id] = {
+            months: sortedMonths.map((m) => ({
+              month: m,
+              monthLabel: formatFeeMonth(m),
+              balance: 0,
+            })),
+            priorDueTotal: Number(item.prior_due_amount || 0),
+          };
         }
-
-        for (const sid of Object.keys(nextMap)) {
-          nextMap[sid].months.sort((a, b) => a.month.localeCompare(b.month));
-          nextMap[sid].priorDueTotal = Number(nextMap[sid].priorDueTotal.toFixed(2));
-        }
-
         setPriorDuesByStudent(nextMap);
       } catch {
         // Non-blocking lookup: preserve current month ledger cleanly if prior lookup fails
@@ -645,6 +557,11 @@ export function FeesPage() {
                               </span>
                               <StatusBadge value={row.ledger_status} />
                               {row.is_overdue && <StatusBadge value="Overdue" />}
+                              {(row.total_discount ?? 0) > 0 && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border border-indigo-200 bg-indigo-50 text-indigo-800">
+                                  Discount: {formatINR(row.total_discount ?? 0)}
+                                </span>
+                              )}
                               {priorDueTotal > 0 && (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-800">
                                   <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -771,6 +688,14 @@ export function FeesPage() {
                                     <span className="text-sm font-bold text-slate-900">
                                       {formatINR(rcpt.amount_paid)}
                                     </span>
+                                    {(rcpt.discount_amount ?? 0) > 0 && (
+                                      <span
+                                        title={rcpt.discount_reason || undefined}
+                                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border border-indigo-200 bg-indigo-50 text-indigo-700"
+                                      >
+                                        -{formatINR(rcpt.discount_amount ?? 0)} discount
+                                      </span>
+                                    )}
                                   </div>
                                   <p className="text-xs text-slate-600">
                                     {rcpt.payment_mode}
@@ -999,6 +924,14 @@ export function FeesPage() {
                               <p className="text-xs text-slate-500">
                                 of {formatINR(r.amount_due)}
                               </p>
+                              {(r.discount_amount ?? 0) > 0 && (
+                                <span
+                                  title={r.discount_reason || undefined}
+                                  className="inline-flex items-center mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border border-indigo-200 bg-indigo-50 text-indigo-700"
+                                >
+                                  Discount {formatINR(r.discount_amount ?? 0)}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3">
                               <p className="text-slate-800">{r.payment_mode}</p>
@@ -1089,6 +1022,11 @@ export function FeesPage() {
                             <span className="font-bold text-slate-900">
                               {formatINR(r.amount_paid)}
                             </span>
+                            {(r.discount_amount ?? 0) > 0 && (
+                              <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold border border-indigo-200 bg-indigo-50 text-indigo-700">
+                                -{formatINR(r.discount_amount ?? 0)} disc.
+                              </span>
+                            )}
                           </div>
                           <div>
                             <span className="text-slate-400">Month: </span>

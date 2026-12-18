@@ -14,7 +14,9 @@ export type AuditEntityType =
   | 'batch'
   | 'student'
   | 'attendance'
-  | 'fee_receipt';
+  | 'fee_receipt'
+  | 'exam'
+  | 'exam_score';
 export type AuditAction =
   | 'CREATE'
   | 'UPDATE'
@@ -192,6 +194,7 @@ export interface StudentItem {
   batch_name: string;
   monthly_fee_amount: number;
   billing_cycle_day: number;
+  date_of_birth?: string | null;
   enrollment_date: string;
   status: StudentStatus;
   created_at: string;
@@ -210,6 +213,7 @@ export interface CreateStudentRequest {
   batch_id: string;
   monthly_fee_amount?: number;
   billing_cycle_day: number;
+  date_of_birth?: string;
   enrollment_date: string;
   status?: StudentStatus;
 }
@@ -221,6 +225,7 @@ export interface UpdateStudentRequest {
   batch_id?: string;
   monthly_fee_amount?: number;
   billing_cycle_day?: number;
+  date_of_birth?: string | null;
   enrollment_date?: string;
   status?: StudentStatus;
 }
@@ -235,6 +240,7 @@ export interface StudentUpdateResponse {
   batch_name: string;
   monthly_fee_amount: number;
   billing_cycle_day: number;
+  date_of_birth?: string | null;
   enrollment_date: string;
   status: StudentStatus;
   updated_by: string;
@@ -323,6 +329,8 @@ export interface LedgerReceiptSummary {
   id: string;
   receipt_no: string;
   amount_paid: number;
+  discount_amount?: number;
+  discount_reason?: string | null;
   payment_mode: PaymentMode;
   transaction_ref_no: string | null;
   payment_date: string;
@@ -344,6 +352,7 @@ export interface FeeLedgerItem {
   is_overdue: boolean;
   amount_due: number;
   total_paid: number;
+  total_discount?: number;
   balance_remaining: number;
   ledger_status: LedgerStatus;
   receipts: LedgerReceiptSummary[];
@@ -368,6 +377,8 @@ export interface FeeReceiptItem {
   fee_month: string;
   amount_due: number;
   amount_paid: number;
+  discount_amount?: number;
+  discount_reason?: string | null;
   payment_mode: PaymentMode;
   transaction_ref_no: string | null;
   payment_date: string;
@@ -384,6 +395,8 @@ export interface CreateFeeReceiptRequest {
   student_id: string;
   fee_month: string;
   amount_paid: number;
+  discount_amount?: number;
+  discount_reason?: string;
   payment_mode: PaymentMode;
   transaction_ref_no?: string;
   payment_date: string;
@@ -401,6 +414,8 @@ export interface CreateFeeReceiptResponse {
   fee_month: string;
   amount_due: number;
   amount_paid: number;
+  discount_amount?: number;
+  discount_reason?: string | null;
   balance_remaining: number;
   payment_mode: PaymentMode;
   transaction_ref_no: string | null;
@@ -475,6 +490,7 @@ export interface DashboardOverdueStudent {
   days_overdue: number;
   amount_due: number;
   amount_paid: number;
+  discount_amount?: number;
   balance_remaining: number;
   whatsapp_reminder_url: string | null;
 }
@@ -495,6 +511,7 @@ export interface DashboardSummaryResponse {
   current_month_fees: {
     fee_month: string;
     total_collected: number;
+    total_discount?: number;
     total_pending: number;
     collection_percentage: number;
   };
@@ -651,4 +668,154 @@ export interface ForgotPasswordResetRequest {
 
 export interface ForgotPasswordResetResponse {
   message: string;
+}
+
+// API-039: Prior Dues
+export interface PriorDueStudentItem {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  batch_id: string;
+  batch_name: string;
+  prior_due_amount: number;
+  overdue_months: string[];
+}
+
+export interface PriorDuesResponse {
+  before_month: string;
+  total_prior_due_amount: number;
+  total_students_with_prior_dues: number;
+  items: PriorDueStudentItem[];
+}
+
+// API-042: Student Birthdays
+export interface StudentBirthdayItem {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  date_of_birth: string;
+  birthday_date: string;
+  turns_age: number;
+}
+
+export interface StudentBirthdaysResponse {
+  today_date: string;
+  days_ahead: number;
+  items: StudentBirthdayItem[];
+}
+
+// API-043: WhatsApp Message Recipients
+export interface MessageRecipientItem {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  status: StudentStatus;
+}
+
+export interface MessageRecipientsResponse {
+  items: MessageRecipientItem[];
+  total: number;
+}
+
+// API-044..048: Exams & Test Marks
+export interface ExamItem {
+  id: string;
+  batch_id: string;
+  batch_name: string;
+  exam_name: string;
+  exam_date: string;
+  max_marks: number;
+  scored_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateExamRequest {
+  batch_id: string;
+  exam_name: string;
+  exam_date: string;
+  max_marks: number;
+}
+
+export interface CreateExamResponse {
+  id: string;
+  batch_id: string;
+  batch_name: string;
+  exam_name: string;
+  exam_date: string;
+  max_marks: number;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExamScoreItem {
+  id: string | null;
+  student_id: string;
+  student_code: string;
+  student_name: string;
+  parent_whatsapp: string;
+  marks_obtained: number | null;
+  is_absent: boolean;
+  remarks: string | null;
+  alert_sent: boolean;
+  alert_sent_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ExamScoresResponse {
+  exam: {
+    id: string;
+    batch_id: string;
+    batch_name: string;
+    exam_name: string;
+    exam_date: string;
+    max_marks: number;
+  };
+  items: ExamScoreItem[];
+}
+
+export interface BulkExamScoreInput {
+  student_id: string;
+  marks_obtained: number;
+  is_absent?: boolean;
+  remarks?: string;
+}
+
+export interface BulkExamScoresRequest {
+  scores: BulkExamScoreInput[];
+}
+
+export interface BulkExamScoreOutput {
+  id: string;
+  student_id: string;
+  marks_obtained: number;
+  is_absent: boolean;
+  remarks: string | null;
+  alert_sent: boolean;
+  alert_sent_at: string | null;
+  updated_at: string;
+}
+
+export interface BulkExamScoresResponse {
+  exam_id: string;
+  updated_count: number;
+  items: BulkExamScoreOutput[];
+}
+
+export interface ExamScoreAlertResponse {
+  exam_id: string;
+  student_id: string;
+  alert_sent: boolean;
+  alert_sent_at: string;
+  whatsapp_url: string;
 }

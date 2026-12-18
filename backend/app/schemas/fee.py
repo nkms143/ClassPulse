@@ -25,6 +25,8 @@ class FeeLedgerReceiptItem(BaseModel):
     id: UUID
     receipt_no: str
     amount_paid: MoneyDecimal
+    discount_amount: MoneyDecimal = Decimal("0.00")
+    discount_reason: str | None = None
     payment_mode: PaymentModeType
     transaction_ref_no: str | None
     payment_date: date
@@ -48,6 +50,7 @@ class FeeLedgerStudentItem(BaseModel):
     is_overdue: bool
     amount_due: MoneyDecimal
     total_paid: MoneyDecimal
+    total_discount: MoneyDecimal = Decimal("0.00")
     balance_remaining: MoneyDecimal
     ledger_status: LedgerStatusType
     receipts: list[FeeLedgerReceiptItem]
@@ -76,6 +79,8 @@ class FeeReceiptListItem(BaseModel):
     fee_month: str
     amount_due: MoneyDecimal
     amount_paid: MoneyDecimal
+    discount_amount: MoneyDecimal = Decimal("0.00")
+    discount_reason: str | None = None
     payment_mode: PaymentModeType
     transaction_ref_no: str | None
     payment_date: date
@@ -103,6 +108,8 @@ class FeeReceiptCreateRequest(BaseModel):
     student_id: UUID
     fee_month: str = Field(pattern=FEE_MONTH_REGEX)
     amount_paid: Decimal = Field(gt=0, le=1000000, decimal_places=2)
+    discount_amount: Decimal = Field(default=Decimal("0.00"), ge=0, le=1000000, decimal_places=2)
+    discount_reason: str | None = Field(default=None, max_length=255)
     payment_mode: PaymentModeType
     transaction_ref_no: str | None = Field(default=None, max_length=100)
     payment_date: date
@@ -129,6 +136,8 @@ class FeeReceiptCreateResponse(BaseModel):
     fee_month: str
     amount_due: MoneyDecimal
     amount_paid: MoneyDecimal
+    discount_amount: MoneyDecimal = Decimal("0.00")
+    discount_reason: str | None = None
     balance_remaining: MoneyDecimal
     payment_mode: PaymentModeType
     transaction_ref_no: str | None
@@ -169,3 +178,24 @@ class FeeReminderLinkResponse(BaseModel):
     pending_amount: MoneyDecimal
     upi_id: str
     whatsapp_url: str
+
+
+class PriorDueStudentItem(BaseModel):
+    """Per-student prior-month unpaid balance item (API-039)."""
+
+    student_id: UUID
+    student_code: str
+    full_name: str
+    batch_id: UUID
+    batch_name: str
+    prior_due_amount: MoneyDecimal
+    overdue_months: list[str]
+
+
+class PriorDuesResponse(BaseModel):
+    """GET /api/v1/fees/prior-dues response (API-039)."""
+
+    before_month: str
+    total_prior_due_amount: MoneyDecimal
+    total_students_with_prior_dues: int
+    items: list[PriorDueStudentItem]

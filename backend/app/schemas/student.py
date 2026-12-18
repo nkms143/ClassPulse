@@ -30,6 +30,7 @@ class StudentListItem(BaseModel):
     batch_name: str
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
+    date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
     created_at: datetime
@@ -57,6 +58,7 @@ class StudentDetailResponse(BaseModel):
     batch_name: str
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
+    date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
     created_by: UUID
@@ -74,6 +76,7 @@ class StudentCreateRequest(BaseModel):
     batch_id: UUID
     monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
     billing_cycle_day: int = Field(ge=1, le=31)
+    date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType = "Active"
 
@@ -87,11 +90,18 @@ class StudentCreateRequest(BaseModel):
     def validate_and_normalize_phone(cls, v: str) -> str:
         return normalize_indian_phone(v)
 
-    @field_validator("enrollment_date", mode="before")
+    @field_validator("enrollment_date", "date_of_birth", mode="before")
     @classmethod
     def validate_date_format(cls, v: object) -> object:
         if isinstance(v, str) and not STRICT_DATE_RE.fullmatch(v):
-            raise ValueError("enrollment_date must follow YYYY-MM-DD format")
+            raise ValueError("Date must follow YYYY-MM-DD format")
+        return v
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def validate_dob_bounds(cls, v: date | None) -> date | None:
+        if v is not None and v > today_ist():
+            raise ValueError("date_of_birth cannot be in the future")
         return v
 
     @field_validator("enrollment_date")
@@ -116,6 +126,7 @@ class StudentCreateResponse(BaseModel):
     batch_name: str
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
+    date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
     created_by: UUID
@@ -137,6 +148,7 @@ class StudentUpdateRequest(BaseModel):
     batch_id: UUID | None = None
     monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
     billing_cycle_day: int | None = Field(default=None, ge=1, le=31)
+    date_of_birth: date | None = None
     enrollment_date: date | None = None
     status: StudentStatusType | None = None
 
@@ -152,11 +164,18 @@ class StudentUpdateRequest(BaseModel):
             return None
         return normalize_indian_phone(v)
 
-    @field_validator("enrollment_date", mode="before")
+    @field_validator("enrollment_date", "date_of_birth", mode="before")
     @classmethod
     def validate_date_format(cls, v: object) -> object:
         if isinstance(v, str) and not STRICT_DATE_RE.fullmatch(v):
-            raise ValueError("enrollment_date must follow YYYY-MM-DD format")
+            raise ValueError("Date must follow YYYY-MM-DD format")
+        return v
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def validate_dob_bounds(cls, v: date | None) -> date | None:
+        if v is not None and v > today_ist():
+            raise ValueError("date_of_birth cannot be in the future")
         return v
 
     @field_validator("enrollment_date")
@@ -181,7 +200,51 @@ class StudentUpdateResponse(BaseModel):
     batch_name: str
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
+    date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
     updated_by: UUID
     updated_at: datetime
+
+
+class StudentBirthdayItem(BaseModel):
+    """Upcoming/today student birthday entry (API-042)."""
+
+    student_id: UUID
+    student_code: str
+    full_name: str
+    parent_name: str
+    parent_whatsapp: str
+    batch_id: UUID
+    batch_name: str
+    date_of_birth: date
+    birthday_date: date
+    turns_age: int
+
+
+class StudentBirthdaysResponse(BaseModel):
+    """GET /api/v1/students/birthdays response (API-042)."""
+
+    today_date: date
+    days_ahead: int
+    items: list[StudentBirthdayItem]
+
+
+class MessageRecipientItem(BaseModel):
+    """Student/parent WhatsApp messaging recipient row (API-043)."""
+
+    student_id: UUID
+    student_code: str
+    full_name: str
+    parent_name: str
+    parent_whatsapp: str
+    batch_id: UUID
+    batch_name: str
+    status: StudentStatusType
+
+
+class MessageRecipientsResponse(BaseModel):
+    """GET /api/v1/messages/recipients response (API-043)."""
+
+    items: list[MessageRecipientItem]
+    total: int

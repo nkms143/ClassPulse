@@ -1,5 +1,7 @@
 """Student directory, enrollment, and deactivation service (REQ-004, REQ-005, REQ-015)."""
 
+import calendar
+from datetime import date, timedelta
 from uuid import UUID
 
 from fastapi import status
@@ -13,6 +15,10 @@ from app.models.batch import Batch
 from app.models.student import Student
 from app.models.user import User
 from app.schemas.student import (
+    MessageRecipientItem,
+    MessageRecipientsResponse,
+    StudentBirthdayItem,
+    StudentBirthdaysResponse,
     StudentCreateRequest,
     StudentCreateResponse,
     StudentDetailResponse,
@@ -74,6 +80,7 @@ async def list_students(
             batch_name=batch_name,
             monthly_fee_amount=student.monthly_fee_amount,
             billing_cycle_day=student.billing_cycle_day,
+            date_of_birth=getattr(student, "date_of_birth", None),
             enrollment_date=student.enrollment_date,
             status=student.status,
             created_at=student.created_at,
@@ -186,6 +193,7 @@ async def create_student(
                 batch_id=batch.id,
                 monthly_fee_amount=fee_amount,
                 billing_cycle_day=payload.billing_cycle_day,
+                date_of_birth=payload.date_of_birth,
                 enrollment_date=payload.enrollment_date,
                 status=payload.status,
                 created_by=actor.id,
@@ -303,6 +311,10 @@ async def update_student(
                 student.billing_cycle_day = payload.billing_cycle_day
                 changed_fields.append("billing_cycle_day")
 
+            if "date_of_birth" in payload.model_fields_set:
+                student.date_of_birth = payload.date_of_birth
+                changed_fields.append("date_of_birth")
+
             if payload.enrollment_date is not None:
                 student.enrollment_date = payload.enrollment_date
                 changed_fields.append("enrollment_date")
@@ -363,3 +375,108 @@ async def update_student(
         updated_by=student.updated_by,
         updated_at=student.updated_at,
     )
+
+
+def _birthday_in_year(dob: date, year: int) -> date:
+    day = 28 if (dob.month == 2 and dob.day == 29 and not calendar.isleap(year)) else dob.day
+    return date(year, dob.month, day)
+
+
+async def list_student_birthdays(
+    db: AsyncSession,
+    *,
+    institute_id: UUID,
+    days_ahead: int = 0,
+) -> StudentBirthdaysResponse:
+    """List active students in institute_id with birthdays in [today_ist, today_ist + days_ahead] (API-042)."""
+    today = today_ist()
+    end_date = today + timedelta(days=days_ahead)
+
+    rows = (
+        await db.execute(
+            select(Student, Batch.batch_name)
+            .join(Batch, Student.batch_id == Batch.id)
+            .where(
+                Student.institute_id == institute_id,
+                Student.status == "Active",
+                Student.date_of_birth.is_not(None),
+            )
+            .order_by(Student.student_code.asc())
+        )
+    ).all()
+
+    items: list[StudentBirthdayItem] = []
+    for stu, batch_name in rows:
+        dob = stu.date_of_birth
+        if dob is None:
+            continue
+        bday = _birthday_in_year(dob, today.year)
+        if bday < today:
+            bday = _birthday_in_year(dob, today.year + 1)
+        if today <= bday <= end_date:
+            items.append(
+                StudentBirthdayItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    full_name=stu.full_name,
+                    parent_name=stu.parent_name,
+                    parent_whatsapp=stu.parent_whatsapp,
+                    batch_id=stu.batch_id,
+                    batch_name=batch_name,
+                    date_of_birth=dob,
+                    birthday_date=bday,
+                    turns_age=bday.year - dob.year,
+                )
+            )
+
+    items.sort(key=lambda item: (item.birthday_date, item.student_code))
+    return StudentBirthdaysResponse(today_date=today, days_ahead=days_ahead, items=items)
+
+
+async def list_message_recipients(
+    db: AsyncSession,
+    *,
+    institute_id: UUID,
+    batch_id: UUID | None = None,
+) -> MessageRecipientsResponse:
+    """List institute-scoped student/parent WhatsApp messaging recipients (API-043)."""
+    if batch_id is not None:
+        batch_exists = (
+            await db.execute(
+                select(Batch.id).where(Batch.id == batch_id, Batch.institute_id == institute_id)
+            )
+        ).scalar_one_or_none()
+        if batch_exists is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Batch not found.",
+                error_code="BATCH_NOT_FOUND",
+            )
+
+    conditions = [Student.institute_id == institute_id]
+    if batch_id is not None:
+        conditions.append(Student.batch_id == batch_id)
+
+    rows = (
+        await db.execute(
+            select(Student, Batch.batch_name)
+            .join(Batch, Student.batch_id == Batch.id)
+            .where(*conditions)
+            .order_by(Student.status.asc(), Student.student_code.asc(), Student.full_name.asc())
+        )
+    ).all()
+
+    items = [
+        MessageRecipientItem(
+            student_id=stu.id,
+            student_code=stu.student_code,
+            full_name=stu.full_name,
+            parent_name=stu.parent_name,
+            parent_whatsapp=stu.parent_whatsapp,
+            batch_id=stu.batch_id,
+            batch_name=batch_name,
+            status=stu.status,
+        )
+        for stu, batch_name in rows
+    ]
+    return MessageRecipientsResponse(items=items, total=len(items))

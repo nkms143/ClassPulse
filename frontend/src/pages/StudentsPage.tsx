@@ -63,6 +63,7 @@ export function StudentsPage() {
   const [monthlyFee, setMonthlyFee] = useState('');
   const [feeOverridden, setFeeOverridden] = useState(false);
   const [billingCycleDay, setBillingCycleDay] = useState('5');
+  const [dateOfBirth, setDateOfBirth] = useState('');
   const [enrollmentDate, setEnrollmentDate] = useState(todayIST());
   const [status, setStatus] = useState<StudentStatus>('Active');
   const [formSubmitting, setFormSubmitting] = useState(false);
@@ -133,6 +134,7 @@ export function StudentsPage() {
     setMonthlyFee(defaultBatch ? String(defaultBatch.default_monthly_fee) : '');
     setFeeOverridden(false);
     setBillingCycleDay('5');
+    setDateOfBirth('');
     setEnrollmentDate(todayIST());
     setStatus('Active');
     setFormError(null);
@@ -148,6 +150,7 @@ export function StudentsPage() {
     setMonthlyFee(String(student.monthly_fee_amount));
     setFeeOverridden(true);
     setBillingCycleDay(String(student.billing_cycle_day));
+    setDateOfBirth(student.date_of_birth ?? '');
     setEnrollmentDate(student.enrollment_date);
     setStatus(student.status);
     setFormError(null);
@@ -201,6 +204,11 @@ export function StudentsPage() {
       setFormError('Enrollment Date must be a valid YYYY-MM-DD date.');
       return;
     }
+    const cleanDob = dateOfBirth.trim();
+    if (cleanDob && !YMD_REGEX.test(cleanDob)) {
+      setFormError('Date of Birth must be a valid YYYY-MM-DD date.');
+      return;
+    }
 
     setFormSubmitting(true);
     setFormError(null);
@@ -213,6 +221,7 @@ export function StudentsPage() {
           batch_id: batchId,
           monthly_fee_amount: Number(feeNum.toFixed(2)),
           billing_cycle_day: cycleNum,
+          date_of_birth: cleanDob || null,
           enrollment_date: enrollmentDate,
           status,
         });
@@ -225,6 +234,7 @@ export function StudentsPage() {
           batch_id: batchId,
           monthly_fee_amount: Number(feeNum.toFixed(2)),
           billing_cycle_day: cycleNum,
+          ...(cleanDob ? { date_of_birth: cleanDob } : {}),
           enrollment_date: enrollmentDate,
           status,
         });
@@ -654,7 +664,7 @@ export function StudentsPage() {
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label htmlFor="st-fee" className="block text-sm font-medium text-slate-700">
-                  Monthly Fee (INR) <span className="text-rose-600">*</span>
+                  Monthly Fee (₹) <span className="text-rose-600">*</span>
                 </label>
                 {selectedBatchDefaultFee !== undefined &&
                   Number(monthlyFee) !== selectedBatchDefaultFee && (
@@ -684,6 +694,9 @@ export function StudentsPage() {
                 }}
                 className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
               />
+              <p className="text-xs text-slate-500 mt-1">
+                Auto-filled from batch default; edit to set a custom fee for this student
+              </p>
             </div>
 
             <div>
@@ -706,7 +719,7 @@ export function StudentsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label htmlFor="st-enroll" className="block text-sm font-medium text-slate-700 mb-1">
                 Enrollment Date <span className="text-rose-600">*</span>
@@ -717,6 +730,19 @@ export function StudentsPage() {
                 required
                 value={enrollmentDate}
                 onChange={(e) => setEnrollmentDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="st-dob" className="block text-sm font-medium text-slate-700 mb-1">
+                Date of Birth <span className="text-xs text-slate-400">(Optional)</span>
+              </label>
+              <input
+                id="st-dob"
+                type="date"
+                value={dateOfBirth}
+                onChange={(e) => setDateOfBirth(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
               />
             </div>

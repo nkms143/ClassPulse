@@ -10,6 +10,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { FeesPage } from './pages/FeesPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { LoginPage } from './pages/LoginPage';
+import { MessagesPage } from './pages/MessagesPage';
 import { RegisterInstitutePage } from './pages/RegisterInstitutePage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -88,6 +89,14 @@ export function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
                     <BatchesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="messages"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <MessagesPage />
                   </ProtectedRoute>
                 }
               />

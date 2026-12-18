@@ -23,17 +23,35 @@ from app.schemas.fee import (
     FeeReceiptVoidRequest,
     FeeReceiptVoidResponse,
     FeeReminderLinkResponse,
+    PriorDuesResponse,
 )
 from app.services.fee_service import (
     create_fee_receipt,
     get_fee_receipt_pdf,
     get_fee_reminder_link,
     get_monthly_fee_ledger,
+    get_prior_dues,
     list_fee_receipts,
     void_fee_receipt,
 )
 
 router = APIRouter(prefix="/fees", tags=["Fees & Receipts"])
+
+
+@router.get("/prior-dues", response_model=PriorDuesResponse, status_code=status.HTTP_200_OK)
+async def get_fees_prior_dues(
+    before_month: str = Query(..., pattern=FEE_MONTH_REGEX),
+    batch_id: UUID | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+) -> PriorDuesResponse:
+    """Compute unpaid/partial fee balances for active students strictly prior to before_month (REQ-009, REQ-013, API-039)."""
+    return await get_prior_dues(
+        db,
+        institute_id=current_user.institute_id,
+        before_month=before_month,
+        batch_id=batch_id,
+    )
 
 
 @router.get("/ledger", response_model=FeeLedgerResponse, status_code=status.HTTP_200_OK)

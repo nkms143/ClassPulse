@@ -49,6 +49,13 @@ class FeeReceipt(Base):
     fee_month: Mapped[str] = mapped_column(String(7), nullable=False)
     amount_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     amount_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    discount_amount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2),
+        nullable=False,
+        default=Decimal("0.00"),
+        server_default=text("0.00"),
+    )
+    discount_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     payment_mode: Mapped[str] = mapped_column(String(20), nullable=False)
     transaction_ref_no: Mapped[str | None] = mapped_column(String(100), nullable=True)
     payment_date: Mapped[date] = mapped_column(Date, nullable=False)
@@ -86,6 +93,10 @@ class FeeReceipt(Base):
         CheckConstraint("amount_due > 0", name="ck_fee_receipts_amount_due"),
         CheckConstraint(
             "amount_paid > 0 AND amount_paid <= amount_due", name="ck_fee_receipts_amount_paid"
+        ),
+        CheckConstraint(
+            "discount_amount >= 0 AND (amount_paid + discount_amount) <= amount_due",
+            name="ck_fee_receipts_discount_amount",
         ),
         CheckConstraint(
             "payment_mode IN ('UPI', 'Cash', 'Bank Transfer')",
