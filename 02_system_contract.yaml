@@ -1,4 +1,4 @@
-contract_version: "2.0.0"
+contract_version: "2.1.0"
 project_name: "ClassPulse — Tuition Fee & Attendance Manager"
 charter_version: "2.0"
 requirements_ref: "01_requirements.json"
@@ -323,10 +323,14 @@ database_tables:
         type: "NUMERIC(10, 2)"
         nullable: false
         check: "monthly_fee_amount > 0"
+        note: "Authoritative per-student monthly fee; batches.default_monthly_fee is only a pre-fill default on enrollment."
       billing_cycle_day:
         type: "SMALLINT"
         nullable: false
         check: "billing_cycle_day BETWEEN 1 AND 31"
+      date_of_birth:
+        type: "DATE"
+        nullable: true
       enrollment_date:
         type: "DATE"
         nullable: false
@@ -479,6 +483,14 @@ database_tables:
         type: "NUMERIC(10, 2)"
         nullable: false
         check: "amount_paid > 0 AND amount_paid <= amount_due"
+      discount_amount:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        default: "0.00"
+        check: "discount_amount >= 0 AND (amount_paid + discount_amount) <= amount_due"
+      discount_reason:
+        type: "VARCHAR(255)"
+        nullable: true
       payment_mode:
         type: "VARCHAR(20)"
         nullable: false
@@ -569,7 +581,7 @@ database_tables:
       entity_type:
         type: "VARCHAR(50)"
         nullable: false
-        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt')"
+        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score')"
       entity_id:
         type: "UUID"
         nullable: false
@@ -673,6 +685,125 @@ database_tables:
       - name: "idx_registration_otps_expires_at"
         unique: false
         columns: ["expires_at"]
+
+  exams:
+    description: "Institute-scoped batch exams/tests with maximum marks and exam date."
+    maps_to_req: ["REQ-015", "REQ-022"]
+    maps_to_edge: ["EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      exam_name:
+        type: "VARCHAR(150)"
+        nullable: false
+        check: "LENGTH(BTRIM(exam_name)) >= 2"
+      exam_date:
+        type: "DATE"
+        nullable: false
+      max_marks:
+        type: "NUMERIC(7, 2)"
+        nullable: false
+        check: "max_marks > 0"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "idx_exams_institute_date"
+        unique: false
+        columns: ["institute_id", "exam_date"]
+      - name: "idx_exams_batch_date"
+        unique: false
+        columns: ["batch_id", "exam_date"]
+
+  exam_scores:
+    description: "Institute-scoped per-student exam scores, absence flags, remarks, and parent WhatsApp alert tracking."
+    maps_to_req: ["REQ-015", "REQ-022"]
+    maps_to_edge: ["EDGE-017", "EDGE-018"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      exam_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES exams(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      marks_obtained:
+        type: "NUMERIC(7, 2)"
+        nullable: false
+        default: "0.00"
+        check: "marks_obtained >= 0"
+      is_absent:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      remarks:
+        type: "VARCHAR(255)"
+        nullable: true
+      alert_sent:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      alert_sent_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_exam_scores_exam_student"
+        unique: true
+        columns: ["exam_id", "student_id"]
+      - name: "idx_exam_scores_institute_exam"
+        unique: false
+        columns: ["institute_id", "exam_id"]
+      - name: "idx_exam_scores_student"
+        unique: false
+        columns: ["student_id"]
 
 standard_error_schema:
   type: "object"
@@ -1110,6 +1241,7 @@ api_endpoints:
             batch_name: "string"
             monthly_fee_amount: "number (decimal, 2 places)"
             billing_cycle_day: "integer (1-31)"
+            date_of_birth: "string (YYYY-MM-DD) | null"
             enrollment_date: "string (YYYY-MM-DD)"
             status: "string ('Active' | 'Inactive')"
             created_at: "string (ISO-8601 datetime)"
@@ -1141,6 +1273,7 @@ api_endpoints:
         batch_name: "string"
         monthly_fee_amount: "number (decimal, 2 places)"
         billing_cycle_day: "integer (1-31)"
+        date_of_birth: "string (YYYY-MM-DD) | null"
         enrollment_date: "string (YYYY-MM-DD)"
         status: "string ('Active' | 'Inactive')"
         created_by: "string (uuid)"
@@ -1185,12 +1318,16 @@ api_endpoints:
         required: false
         exclusive_min: 0
         max: 1000000
-        description: "Optional override; if omitted, defaults to batches.default_monthly_fee."
+        description: "Authoritative per-student monthly fee; if omitted, pre-filled from batches.default_monthly_fee."
       billing_cycle_day:
         type: "integer"
         required: true
         min: 1
         max: 31
+      date_of_birth:
+        type: "string (YYYY-MM-DD)"
+        required: false
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
       enrollment_date:
         type: "string (YYYY-MM-DD)"
         required: true
@@ -1212,6 +1349,7 @@ api_endpoints:
         batch_name: "string"
         monthly_fee_amount: "number (decimal, 2 places)"
         billing_cycle_day: "integer"
+        date_of_birth: "string (YYYY-MM-DD) | null"
         enrollment_date: "string (YYYY-MM-DD)"
         status: "string ('Active' | 'Inactive')"
         created_by: "string (uuid)"
@@ -1264,6 +1402,10 @@ api_endpoints:
         required: false
         min: 1
         max: 31
+      date_of_birth:
+        type: "string (YYYY-MM-DD)"
+        required: false
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
       enrollment_date:
         type: "string (YYYY-MM-DD)"
         required: false
@@ -1284,6 +1426,7 @@ api_endpoints:
         batch_name: "string"
         monthly_fee_amount: "number (decimal, 2 places)"
         billing_cycle_day: "integer"
+        date_of_birth: "string (YYYY-MM-DD) | null"
         enrollment_date: "string (YYYY-MM-DD)"
         status: "string ('Active' | 'Inactive')"
         updated_by: "string (uuid)"
@@ -1520,12 +1663,15 @@ api_endpoints:
             is_overdue: "boolean"
             amount_due: "number (decimal, 2 places)"
             total_paid: "number (decimal, 2 places, excludes Voided)"
+            total_discount: "number (decimal, 2 places, excludes Voided)"
             balance_remaining: "number (decimal, 2 places)"
             ledger_status: "string ('Paid' | 'Partial' | 'Pending')"
             receipts:
               - id: "string (uuid)"
                 receipt_no: "string"
                 amount_paid: "number (decimal, 2 places)"
+                discount_amount: "number (decimal, 2 places)"
+                discount_reason: "string | null"
                 payment_mode: "string ('UPI' | 'Cash' | 'Bank Transfer')"
                 transaction_ref_no: "string | null"
                 payment_date: "string (YYYY-MM-DD)"
@@ -1594,6 +1740,8 @@ api_endpoints:
             fee_month: "string (YYYY-MM)"
             amount_due: "number (decimal, 2 places)"
             amount_paid: "number (decimal, 2 places)"
+            discount_amount: "number (decimal, 2 places)"
+            discount_reason: "string | null"
             payment_mode: "string ('UPI' | 'Cash' | 'Bank Transfer')"
             transaction_ref_no: "string | null"
             payment_date: "string (YYYY-MM-DD)"
@@ -1633,6 +1781,16 @@ api_endpoints:
         required: true
         exclusive_min: 0
         max: 1000000
+      discount_amount:
+        type: "number"
+        required: false
+        default: 0
+        min: 0
+        max: 1000000
+      discount_reason:
+        type: "string"
+        required: false
+        max_length: 255
       payment_mode:
         type: "string"
         required: true
@@ -1662,6 +1820,8 @@ api_endpoints:
         fee_month: "string (YYYY-MM)"
         amount_due: "number (decimal, 2 places)"
         amount_paid: "number (decimal, 2 places)"
+        discount_amount: "number (decimal, 2 places)"
+        discount_reason: "string | null"
         balance_remaining: "number (decimal, 2 places)"
         payment_mode: "string ('UPI' | 'Cash' | 'Bank Transfer')"
         transaction_ref_no: "string | null"
@@ -1673,12 +1833,12 @@ api_endpoints:
         created_at: "string (ISO-8601 datetime)"
         updated_at: "string (ISO-8601 datetime)"
     error_responses:
-      400: "amount_paid exceeds remaining balance for (student_id, fee_month)."
+      400: "amount_paid + discount_amount exceeds remaining balance for (student_id, fee_month)."
       401: "Unauthorized."
       403: "Forbidden for viewer."
       404: "Student not found."
-      409: "Fee for this student and fee_month is already fully paid (remaining balance = 0)."
-      422: "Validation error (amount_paid <= 0, invalid fee_month, invalid payment_mode, future payment_date)."
+      409: "Fee for this student and fee_month is already fully paid or (prior_paid + prior_discount + amount_paid + discount_amount) > amount_due."
+      422: "Validation error (amount_paid <= 0, discount_amount < 0, invalid fee_month, invalid payment_mode, future payment_date)."
 
   - id: "API-022"
     maps_to_req: ["REQ-010", "REQ-015"]
@@ -1856,6 +2016,7 @@ api_endpoints:
         current_month_fees:
           fee_month: "string (YYYY-MM)"
           total_collected: "number (decimal, 2 places, excludes Voided)"
+          total_discount: "number (decimal, 2 places, excludes Voided)"
           total_pending: "number (decimal, 2 places)"
           collection_percentage: "number (0.0 to 100.0)"
         overdue_students:
@@ -1871,6 +2032,7 @@ api_endpoints:
             days_overdue: "integer (> 7)"
             amount_due: "number (decimal, 2 places)"
             amount_paid: "number (decimal, 2 places)"
+            discount_amount: "number (decimal, 2 places)"
             balance_remaining: "number (decimal, 2 places)"
             whatsapp_reminder_url: "string | null (null for viewer role)"
     error_responses:
@@ -1901,7 +2063,7 @@ api_endpoints:
       content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet | text/csv | application/pdf"
       headers:
         Content-Disposition: "attachment; filename=\"fee_ledger_<fee_month>.<format>\""
-      schema: "Downloadable monthly financial fee ledger including Receipt No, Student ID, Student Name, Batch, Fee Month, Amount Due, Amount Paid, Balance, Payment Mode, Transaction Ref No, Payment Date, Status, and Void Reason (with CSV/Excel formula injection neutralization)."
+      schema: "Downloadable monthly financial fee ledger including Receipt No, Student ID, Student Name, Batch, Fee Month, Amount Due, Amount Paid, Discount Amount, Discount Reason, Total Discount, Balance, Payment Mode, Transaction Ref No, Payment Date, Status, and Void Reason (with CSV/Excel formula injection neutralization)."
     error_responses:
       401: "Unauthorized."
       403: "Forbidden for operator."
@@ -2335,6 +2497,42 @@ api_endpoints:
       404: "Institute not found."
       422: "Validation error (extend_days outside 1..365)."
 
+  - id: "API-039"
+    maps_to_req: ["REQ-009", "REQ-013", "REQ-016"]
+    maps_to_edge: ["EDGE-012", "EDGE-017"]
+    method: "GET"
+    path: "/api/v1/fees/prior-dues"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "Compute institute-scoped unpaid/partial fee balances for active students across months strictly prior to before_month (from enrollment month up to before_month - 1)."
+    query_params:
+      before_month:
+        type: "string (YYYY-MM)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      batch_id:
+        type: "string (uuid)"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        before_month: "string (YYYY-MM)"
+        total_prior_due_amount: "number (decimal, 2 places)"
+        total_students_with_prior_dues: "integer"
+        items:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            prior_due_amount: "number (decimal, 2 places)"
+            overdue_months:
+              - "string (YYYY-MM)"
+    error_responses:
+      401: "Unauthorized."
+      404: "Batch not found (when batch_id is supplied)."
+      422: "Invalid before_month or batch_id."
+
   - id: "API-040"
     maps_to_req: ["REQ-001", "REQ-020"]
     maps_to_edge: ["EDGE-010", "EDGE-020"]
@@ -2395,6 +2593,276 @@ api_endpoints:
       422: "Validation error in email, otp, or new_password payload."
       429: "Maximum OTP verification attempts (5) exceeded; request a new OTP (error_code: 'OTP_MAX_ATTEMPTS_EXCEEDED')."
 
+  - id: "API-042"
+    maps_to_req: ["REQ-004", "REQ-005"]
+    maps_to_edge: ["EDGE-017"]
+    method: "GET"
+    path: "/api/v1/students/birthdays"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "List active students in the authenticated user's institute whose birthday falls within [today_ist, today_ist + days_ahead]."
+    query_params:
+      days_ahead:
+        type: "integer"
+        required: false
+        default: 0
+        min: 0
+        max: 30
+    success_response:
+      status_code: 200
+      schema:
+        today_date: "string (YYYY-MM-DD)"
+        days_ahead: "integer"
+        items:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            date_of_birth: "string (YYYY-MM-DD)"
+            birthday_date: "string (YYYY-MM-DD)"
+            turns_age: "integer"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid days_ahead parameter (must be 0..30)."
+
+  - id: "API-043"
+    maps_to_req: ["REQ-004", "REQ-012"]
+    maps_to_edge: ["EDGE-015", "EDGE-017"]
+    method: "GET"
+    path: "/api/v1/messages/recipients"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "List institute-scoped student/parent WhatsApp messaging recipients, optionally filtered by batch_id."
+    query_params:
+      batch_id:
+        type: "string (uuid)"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            status: "string ('Active' | 'Inactive')"
+        total: "integer"
+    error_responses:
+      401: "Unauthorized."
+      404: "Batch not found (when batch_id is supplied)."
+      422: "Invalid batch_id."
+
+  - id: "API-044"
+    maps_to_req: ["REQ-016", "REQ-022"]
+    maps_to_edge: ["EDGE-017"]
+    method: "GET"
+    path: "/api/v1/exams"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "List institute-scoped exams with optional batch_id and date range filters."
+    query_params:
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      date_from:
+        type: "string (YYYY-MM-DD)"
+        required: false
+      date_to:
+        type: "string (YYYY-MM-DD)"
+        required: false
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            exam_name: "string"
+            exam_date: "string (YYYY-MM-DD)"
+            max_marks: "number (decimal, 2 places)"
+            scored_count: "integer"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      422: "Invalid query parameters."
+
+  - id: "API-045"
+    maps_to_req: ["REQ-015", "REQ-022"]
+    maps_to_edge: ["EDGE-008", "EDGE-017", "EDGE-018"]
+    method: "POST"
+    path: "/api/v1/exams"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    description: "Create an institute-scoped exam for a batch and record immutable audit_logs entry."
+    request_schema:
+      batch_id:
+        type: "string (uuid)"
+        required: true
+      exam_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 150
+        pattern: "^.*\\S.*$"
+      exam_date:
+        type: "string (YYYY-MM-DD)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      max_marks:
+        type: "number"
+        required: true
+        exclusive_min: 0
+        max: 10000
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        batch_id: "string (uuid)"
+        batch_name: "string"
+        exam_name: "string"
+        exam_date: "string (YYYY-MM-DD)"
+        max_marks: "number (decimal, 2 places)"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "Referenced batch is inactive."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Batch not found."
+      422: "Validation error (empty exam_name, max_marks <= 0, invalid exam_date)."
+
+  - id: "API-046"
+    maps_to_req: ["REQ-022"]
+    maps_to_edge: ["EDGE-017"]
+    method: "GET"
+    path: "/api/v1/exams/{exam_id}/scores"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer"]
+    description: "Fetch exam metadata and all student score entries for an institute-scoped exam."
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        exam:
+          id: "string (uuid)"
+          batch_id: "string (uuid)"
+          batch_name: "string"
+          exam_name: "string"
+          exam_date: "string (YYYY-MM-DD)"
+          max_marks: "number (decimal, 2 places)"
+        items:
+          - id: "string (uuid) | null"
+            student_id: "string (uuid)"
+            student_code: "string"
+            student_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            marks_obtained: "number (decimal, 2 places) | null"
+            is_absent: "boolean"
+            remarks: "string | null"
+            alert_sent: "boolean"
+            alert_sent_at: "string (ISO-8601 datetime) | null"
+            updated_at: "string (ISO-8601 datetime) | null"
+    error_responses:
+      401: "Unauthorized."
+      404: "Exam not found."
+
+  - id: "API-047"
+    maps_to_req: ["REQ-015", "REQ-022"]
+    maps_to_edge: ["EDGE-008", "EDGE-017", "EDGE-018"]
+    method: "PUT"
+    path: "/api/v1/exams/{exam_id}/scores/bulk"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    description: "Atomically upsert bulk student scores for an institute-scoped exam and write audit_logs entry (BULK_UPSERT)."
+    concurrency_control: "Atomic transaction acquiring row locks and upserting via uq_exam_scores_exam_student."
+    request_schema:
+      scores:
+        type: "array"
+        required: true
+        min_items: 1
+        items:
+          student_id:
+            type: "string (uuid)"
+            required: true
+          marks_obtained:
+            type: "number"
+            required: true
+            min: 0
+            max: 10000
+          is_absent:
+            type: "boolean"
+            required: false
+            default: false
+          remarks:
+            type: "string"
+            required: false
+            max_length: 255
+    success_response:
+      status_code: 200
+      schema:
+        exam_id: "string (uuid)"
+        updated_count: "integer"
+        items:
+          - id: "string (uuid)"
+            student_id: "string (uuid)"
+            marks_obtained: "number (decimal, 2 places)"
+            is_absent: "boolean"
+            remarks: "string | null"
+            alert_sent: "boolean"
+            alert_sent_at: "string (ISO-8601 datetime) | null"
+            updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "marks_obtained exceeds exam.max_marks or student does not belong to exam batch/institute."
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Exam or student not found."
+      422: "Validation error in scores payload."
+
+  - id: "API-048"
+    maps_to_req: ["REQ-015", "REQ-022"]
+    maps_to_edge: ["EDGE-008", "EDGE-015", "EDGE-017"]
+    method: "PATCH"
+    path: "/api/v1/exams/{exam_id}/scores/{student_id}/alert-sent"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    description: "Mark exam score parent alert as sent (alert_sent=true, alert_sent_at=NOW()), write audit_logs entry (ALERT_SENT), and return formatted WhatsApp URL."
+    request_schema: {}
+    success_response:
+      status_code: 200
+      schema:
+        exam_id: "string (uuid)"
+        student_id: "string (uuid)"
+        alert_sent: "boolean (true)"
+        alert_sent_at: "string (ISO-8601 datetime)"
+        whatsapp_url: "string (https://wa.me/91<10_digit_number>?text=<url_encoded_message>)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for viewer."
+      404: "Exam or exam score not found."
+
 requirements_traceability:
   requirements:
     REQ-001:
@@ -2408,10 +2876,10 @@ requirements_traceability:
       endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010"]
     REQ-004:
       tables: ["students", "batches", "audit_logs"]
-      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014"]
+      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043"]
     REQ-005:
       tables: ["students", "audit_logs"]
-      endpoints: ["API-011", "API-012", "API-014"]
+      endpoints: ["API-011", "API-012", "API-014", "API-042"]
     REQ-006:
       tables: ["attendance", "students", "batches", "audit_logs"]
       endpoints: ["API-015", "API-016"]
@@ -2423,7 +2891,7 @@ requirements_traceability:
       endpoints: ["API-018"]
     REQ-009:
       tables: ["fee_receipts", "students", "batches", "audit_logs"]
-      endpoints: ["API-019", "API-020", "API-021"]
+      endpoints: ["API-019", "API-020", "API-021", "API-039"]
     REQ-010:
       tables: ["fee_receipts", "audit_logs"]
       endpoints: ["API-020", "API-022", "API-023", "API-024", "API-025"]
@@ -2440,11 +2908,11 @@ requirements_traceability:
       tables: ["fee_receipts", "attendance", "students", "batches"]
       endpoints: ["API-029", "API-030"]
     REQ-015:
-      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "audit_logs"]
-      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038", "API-041"]
+      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "exams", "exam_scores", "audit_logs"]
+      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038", "API-041", "API-045", "API-047", "API-048"]
     REQ-016:
       tables: []
-      endpoints: ["API-011", "API-017", "API-019", "API-020", "API-028"]
+      endpoints: ["API-011", "API-017", "API-019", "API-020", "API-028", "API-039", "API-044"]
       note: "Pagination, search, and role metadata returned across list/dashboard endpoints support responsive desktop/mobile rendering without horizontal overflow."
     REQ-017:
       tables: ["institutes", "users", "batches", "students", "attendance", "fee_receipts", "audit_logs"]
@@ -2462,8 +2930,8 @@ requirements_traceability:
       tables: ["institutes", "users"]
       endpoints: ["API-001", "API-002", "API-037", "API-038"]
     REQ-022:
-      tables: ["batches", "students", "attendance", "fee_receipts"]
-      endpoints: ["API-009", "API-010", "API-013", "API-014", "API-034", "API-036"]
+      tables: ["batches", "students", "attendance", "fee_receipts", "exams", "exam_scores"]
+      endpoints: ["API-009", "API-010", "API-013", "API-014", "API-034", "API-036", "API-044", "API-045", "API-046", "API-047", "API-048"]
   edge_cases:
     EDGE-001:
       constraints: ["students.uq_students_institute_name_whatsapp", "students.parent_whatsapp CHECK"]
@@ -2515,7 +2983,7 @@ requirements_traceability:
       endpoints: ["API-008", "API-011", "API-015", "API-019", "API-028"]
     EDGE-017:
       constraints: ["Strict server-side institute_id = current_user.institute_id filtering across all tenant queries"]
-      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031"]
+      endpoints: ["API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009", "API-010", "API-011", "API-012", "API-013", "API-014", "API-015", "API-016", "API-017", "API-018", "API-019", "API-020", "API-021", "API-022", "API-026", "API-027", "API-028", "API-029", "API-030", "API-031", "API-039", "API-042", "API-043", "API-044", "API-045", "API-046", "API-047", "API-048"]
     EDGE-018:
       constraints: ["auth_spec.token_validation_rules (derive institute_id exclusively from PostgreSQL users row; ignore/reject client-supplied institute_id)"]
       endpoints: ["API-002", "API-004", "API-009", "API-013", "API-016", "API-021"]
