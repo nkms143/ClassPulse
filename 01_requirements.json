@@ -1,14 +1,16 @@
 {
   "project_name": "ClassPulse — Tuition Fee & Attendance Manager",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "charter_date": "2026-12-07",
   "v2_change_request_date": "2026-12-11",
+  "v3_change_request_date": "2026-12-19",
   "project_owner": "E.Amarnath",
   "gate_1_status": "APPROVED",
+  "gate_1_v3_status": "APPROVED",
   "gate_1_decisions": {
-    "OQ-001": "Canonical RBAC role enum in PostgreSQL and JWT claims is strictly ['admin', 'operator', 'viewer'].",
+    "OQ-001": "Canonical RBAC role enum in PostgreSQL and JWT claims is strictly ['admin', 'operator', 'viewer']. SUPERSEDED by v2.0.0 and v3.0.0: canonical RBAC role enum in PostgreSQL and JWT claims is strictly ['super_admin', 'admin', 'operator', 'viewer', 'teacher'].",
     "OQ-002": "Batch creation/editing is admin-only; student deactivation is permitted for admin + operator; financial ledger exports are admin + viewer only (operator may export attendance reports only).",
-    "OQ-003": "Multiple partial receipts per (student_id, fee_month) are allowed up to amount_due, each with a unique Receipt No; all confirmed receipts (Paid or Partial) are immutable to operator and can only be voided by admin.",
+    "OQ-003": "Multiple partial receipts per (student_id, fee_month) are allowed up to amount_due, each with a unique Receipt No; all confirmed receipts (Paid or Partial) are immutable to operator and can only be voided by admin. AMENDED by v3.0.0: monthly ledger balance key is now (student_id, fee_head_id, fee_month).",
     "OQ-004": "Voided receipts remain in PostgreSQL with status = 'Voided', restore pending balance, are excluded from collected revenue, and render a VOID watermark on PDF receipts.",
     "OQ-005": "Billing cycle days 29-31 clamp to the last day of shorter months; the overdue students list evaluates both current and prior unpaid months > 7 days past the clamped due date.",
     "OQ-006": "batches table carries default_monthly_fee to auto-fill student enrollment, while students.monthly_fee_amount supports per-student overrides.",
@@ -17,13 +19,22 @@
     "OQ-009": "Store institute_name, address, phone, and upi_id in an admin-editable institute_settings table seeded/defaulted from .env values.",
     "OQ-010": "Today's Attendance % = (Present + Late) / Total Marked Today * 100 (0% when Total Marked Today = 0), plus a dashboard indicator listing unmarked batches today.",
     "OQ-011": "When SMTP_HOST is unconfigured in non-production environments, fall back to structured event logging (never logging plaintext OTPs, passwords, or secrets); in production, dispatch via SMTP.",
-    "OQ-012": "Enforce a 60-second per-email OTP resend cooldown (HTTP 429) on Flow B send-OTP, and write an immutable audit_logs entry (INSTITUTE_PROVISIONED / INSTITUTE_SELF_REGISTERED) scoped to the new institute_id inside the atomic creation transaction."
+    "OQ-012": "Enforce a 60-second per-email OTP resend cooldown (HTTP 429) on Flow B send-OTP, and write an immutable audit_logs entry (INSTITUTE_PROVISIONED / INSTITUTE_SELF_REGISTERED) scoped to the new institute_id inside the atomic creation transaction.",
+    "OQ-013": "Reuse the existing institutes.institute_type column ('tuition' | 'school') to preserve v2.2.0/v2.3.0 schema compatibility.",
+    "OQ-014": "Add fee_head_id to fee_receipts (defaulting to the institute's Tuition Fee head). Introduce a fee_heads table with default_amount and is_monthly boolean: monthly Tuition uses students.monthly_fee_amount, while non-monthly heads (Exam, Lab, Bus/Transport, Admission/Donation) default to fee_heads.default_amount with per-entry override support. AMENDED by v3.0.0: Monthly non-Tuition heads (is_monthly = true and is_system_default = false, e.g., Bus/Transport) are opt-in per student via student_fee_overrides (is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0) prefilled from fee_heads.default_amount on assignment; updating fee_heads.default_amount only pre-fills new assignments while existing rows keep their snapshot amount unless Admin adds a new effective-dated row; latest effective_from <= first_day_of(fee_month) with is_enrolled = true bills amount, while no row or is_enrolled = false = not enrolled, zero due, not pending/overdue, no reminders); non-monthly heads (Exam, Lab, Admission/Donation) have is_monthly = false and are pay-on-demand only.",
+    "OQ-015": "teacher attendance marking follows the same date window as operator (today and yesterday only; older dates admin-only; future dates rejected). teacher has read-only access to student profiles in their assigned class(es) (cannot add, edit, or deactivate students).",
+    "OQ-016": "Institute type switching (tuition <-> school) is super_admin-only. Block school -> tuition downgrade with HTTP 409 Conflict if the institute has any fee head other than the system Tuition Fee head, active or not, or any receipt referencing a non-Tuition fee head.",
+    "OQ-017": "Fee-collecting teachers (can_collect_fees = true) can view balances for their permitted fee heads on students in their assigned classes, plus only the receipts they personally collected (created_by = current_user.id). No reminders, exports, institute-wide totals, or other teachers' receipts.",
+    "OQ-018": "Reuse existing fee_receipts.created_by for collector attribution; do NOT add a separate collected_by column.",
+    "OQ-019": "is_primary on teacher_class_assignments represents the teacher's default landing class/section, enforced by a partial unique index allowing at most one is_primary = true row per (institute_id, user_id).",
+    "OQ-020": "End-of-Day Handover day boundary is computed on fee_receipts.created_at converted to IST (Asia/Kolkata), covering all three payment modes (Cash, UPI, Bank Transfer) and excluding status = 'Voided'.",
+    "OQ-021": "When can_collect_fees = false (or for any unpermitted fee head), omit fee fields entirely using dedicated teacher response schemas (e.g., TeacherStudentResponse, TeacherDashboardResponse)—never reuse the admin schema or return 0 or 0.00 placeholders."
   },
   "target_stack": {
     "backend": "Python 3.11+ / FastAPI / SQLAlchemy / Alembic",
     "database": "PostgreSQL",
     "frontend": "React / TypeScript / Tailwind CSS",
-    "auth": "JWT Email/Password with canonical role claims ['super_admin', 'admin', 'operator', 'viewer']",
+    "auth": "JWT Email/Password with canonical role claims ['super_admin', 'admin', 'operator', 'viewer', 'teacher']",
     "hosting_and_storage": "Render or Google Cloud Run + Cloud Storage / local disk for generated PDF fee receipts"
   },
   "out_of_scope_v1": [
@@ -52,6 +63,11 @@
       "role_id": "viewer",
       "aliases": ["auditor", "Accountant", "Partner"],
       "description": "Strictly read-only access to executive dashboards, attendance logs, fee ledgers, generated PDF receipts, and exportable financial and attendance reports. Prohibited from creating, modifying, deleting, or voiding any records or triggering alert mutations."
+    },
+    {
+      "role_id": "teacher",
+      "aliases": ["Class Teacher", "Class Supervisor"],
+      "description": "Class-scoped operational role (UI label: 'Class Teacher' in School Mode, 'Class Supervisor' in Tuition Mode). Strictly scoped to assigned class(es)/batch(es) via teacher_class_assignments (maximum cap rule: allow_multiple_classes = false allows 0 or 1; true allows any count: 0, 1, or 2+). By default (can_collect_fees = false), has zero visibility into fee amounts, pending dues, or revenue totals, and can only view assigned class headcount, mark/view attendance for assigned classes, and generate WhatsApp absent alerts. When can_collect_fees = true, may record immutable fee receipts ONLY for permitted fee heads (teacher_fee_head_permissions) and view their own End-of-Day Handover Summary ('Collected by Me Today' split across Cash / UPI / Bank Transfer). Never permitted to edit, delete, or void any receipts."
     }
   ],
   "functional_requirements": [
@@ -60,13 +76,15 @@
       "module": "Authentication & Session Management",
       "title": "JWT Email/Password Login & Canonical Role Claims",
       "allowed_roles": {
+        "super_admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." },
         "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." },
         "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." },
-        "viewer": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." }
+        "viewer": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." },
+        "teacher": { "create": true, "read": true, "update": true, "delete": false, "notes": "Authenticate via email/password and read own profile/session claims." }
       },
-      "description": "Provide secure email and password authentication returning signed JWT access tokens containing user identity and canonical role claim from ['admin', 'operator', 'viewer']. All protected endpoints must validate the JWT signature, expiration, active user status, and role permissions.",
+      "description": "Provide secure email and password authentication returning signed JWT access tokens containing user identity and canonical role claim from ['super_admin', 'admin', 'operator', 'viewer', 'teacher']. All protected endpoints must validate the JWT signature, expiration, active user status, and role permissions.",
       "acceptance_criteria": [
-        "Users can log in with a valid email and password to receive a signed JWT containing user_id, email, and canonical role ('admin', 'operator', or 'viewer').",
+        "Users can log in with a valid email and password to receive a signed JWT containing user_id, email, and canonical role ('super_admin', 'admin', 'operator', 'viewer', or 'teacher').",
         "Invalid credentials return HTTP 401 Unauthorized without revealing whether email or password was incorrect.",
         "Deactivated user accounts are blocked from logging in and existing tokens are rejected on subsequent requests.",
         "Requests to protected endpoints without a valid bearer token return HTTP 401 Unauthorized.",
@@ -80,11 +98,12 @@
       "allowed_roles": {
         "admin": { "create": true, "read": true, "update": true, "delete": true, "notes": "Full CRUD (soft-deactivate preferred over hard delete to preserve audit trail references)." },
         "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
-        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "teacher": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
       },
-      "description": "Allow admin users to create, view, update roles/details, reset passwords, and activate/deactivate operator and viewer accounts.",
+      "description": "Allow admin users to create, view, update roles/details, reset passwords, and activate/deactivate operator and viewer accounts (see REQ-024 for teacher account creation, capability flags, and class assignment management).",
       "acceptance_criteria": [
-        "Admin can create a new user with Full Name, Email (unique, case-insensitive), Password, and Role ('admin', 'operator', or 'viewer').",
+        "Admin can create a new user with Full Name, Email (unique, case-insensitive), Password, and Role ('admin', 'operator', or 'viewer') (teacher accounts managed per REQ-024).",
         "Duplicate email registration is rejected with HTTP 409 Conflict.",
         "Admin can update a user's role or deactivate/reactivate their account.",
         "Non-admin users attempting any staff account endpoint receive HTTP 403 Forbidden.",
@@ -115,7 +134,8 @@
       "allowed_roles": {
         "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Create, read, update, and deactivate student profiles; hard deletion restricted to preserve financial/attendance history." },
         "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Add, edit, and deactivate student profiles and assign a single active batch." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to student directory and profiles." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to student directory and profiles." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to students in assigned class(es) only; fee fields omitted entirely when can_collect_fees = false." }
       },
       "description": "Register and manage student profiles with auto-generated Student ID, Full Name, Parent Name, normalized 10-digit Indian Parent WhatsApp Number, single active Batch assignment (auto-filling monthly_fee_amount from batches.default_monthly_fee with per-student override support), Billing Cycle Day (1-31), Enrollment Date, and Status (Active/Inactive), enforcing uniqueness on Full Name + Parent WhatsApp Number.",
       "acceptance_criteria": [
@@ -135,7 +155,8 @@
       "allowed_roles": {
         "admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Search, filter, and activate/deactivate students." },
         "operator": { "create": false, "read": true, "update": true, "delete": false, "notes": "Search, filter, edit, and deactivate/reactivate student profiles." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Search and filter student directory read-only." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Search and filter student directory read-only." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Search and filter students in assigned class(es) read-only; cannot deactivate/reactivate; fee fields omitted when can_collect_fees = false." }
       },
       "description": "Provide fast search and filtering across students by Batch/Class, Status (Active/Inactive), Student Name, or Parent WhatsApp Number, plus status toggling by admin or operator to deactivate/reactivate students without losing historical records.",
       "acceptance_criteria": [
@@ -151,7 +172,8 @@
       "allowed_roles": {
         "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Bulk-mark and edit daily attendance for today or any past date (future dates rejected)." },
         "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Bulk-mark and edit daily attendance for today and yesterday only (older dates and future dates rejected)." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to attendance logs." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to attendance logs." },
+        "teacher": { "create": true, "read": true, "update": true, "delete": false, "notes": "Bulk-mark and edit daily attendance for assigned class(es) only, for today and yesterday only (older dates admin-only, future dates rejected)." }
       },
       "description": "Enable tutors to select a Batch and Date, view all Active students in that batch defaulted to 'Present', toggle individual students to 'Absent' or 'Late', and save the entire batch attendance in a single atomic transaction designed to complete in under 60 seconds, enforcing operator date restrictions (today and yesterday only).",
       "acceptance_criteria": [
@@ -170,7 +192,8 @@
       "allowed_roles": {
         "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "View and filter all attendance logs." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "View and filter all attendance logs." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to attendance logs." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to attendance logs." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "View and filter attendance logs for assigned class(es) only." }
       },
       "description": "Provide searchable, filterable attendance history by date range, batch, student, status (Present/Absent/Late), and alert_sent flag.",
       "acceptance_criteria": [
@@ -186,7 +209,8 @@
       "allowed_roles": {
         "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Generate https://wa.me/91<number> absent alert links and mark alert_sent = true." },
         "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Generate https://wa.me/91<number> absent alert links and mark alert_sent = true." },
-        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role cannot trigger alerts or mutate alert_sent." }
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role cannot trigger alerts or mutate alert_sent." },
+        "teacher": { "create": true, "read": true, "update": true, "delete": false, "notes": "Generate https://wa.me/91<number> absent alert links and mark alert_sent = true for assigned class(es) only (today and yesterday only)." }
       },
       "description": "Generate pre-filled zero-cost https://wa.me/91<10_digit_number>?text=<encoded_message> deep links for students marked Absent so tutors can notify parents in 1 click without Meta Cloud API, and mark alert_sent = true when clicked.",
       "acceptance_criteria": [
@@ -203,16 +227,19 @@
       "allowed_roles": {
         "admin": { "create": true, "read": true, "update": false, "delete": false, "notes": "Record fee payments; all confirmed Paid or Partial receipts are immutable to edit/delete and can only be voided via REQ-010." },
         "operator": { "create": true, "read": true, "update": false, "delete": false, "notes": "Record fee payments; strictly prohibited from editing, deleting, or voiding any confirmed Paid or Partial receipts." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee ledgers and receipts." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee ledgers and receipts." },
+        "teacher": { "create": true, "read": true, "update": false, "delete": false, "notes": "ONLY when can_collect_fees = true: record receipts via existing create_fee_receipt service for assigned classes & permitted fee heads, and view own collected receipts (created_by = current_user.id); HTTP 403 when can_collect_fees = false." }
       },
-      "description": "Record monthly fee payments for a student and Fee Month & Year (YYYY-MM), supporting multiple Partial receipts up to Amount Due (each with a unique Receipt No), Payment Mode (UPI/Cash/Bank Transfer), Transaction Ref No, Payment Date, Status (Paid/Partial/Pending/Voided), and Remarks, while preventing overpayments and duplicate full payments.",
+      "description": "Record fee payments for a student, fee_head_id (head_name), and Fee Month & Year (YYYY-MM), keying monthly ledger balances on (student_id, fee_head_id, fee_month). Monthly Tuition Fee uses students.monthly_fee_amount; monthly non-Tuition heads (is_monthly = true and is_system_default = false, e.g., Bus/Transport) are opt-in per student via student_fee_overrides (id, institute_id, student_id, fee_head_id, is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0) prefilled from fee_heads.default_amount on assignment, effective_from, created_by, updated_by, created_at, updated_at, UNIQUE (student_id, fee_head_id, effective_from)): for any fee_month, resolve using the row with the latest effective_from <= first_day_of(fee_month)—if no row exists or is_enrolled = false, the student is NOT enrolled for that month (zero due); if is_enrolled = true, the student is billed amount. Updating fee_heads.default_amount only pre-fills new assignments; existing student_fee_overrides rows keep their snapshot amount unchanged unless Admin explicitly adds a new effective-dated row. Non-monthly heads (is_monthly = false, e.g., Exam, Lab, Admission/Donation) are pay-on-demand only (no due record, due date, or overdue calculation): they set amount_due = amount_paid, status = 'Paid', and fee_month = IST payment month (YYYY-MM), with a client-generated idempotency_key REQUIRED on POST /api/v1/fees/receipts for non-monthly heads (is_monthly = false) and optional for monthly heads, backed by a partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL (same idempotency_key + same payload returns the original receipt with HTTP 200/201; same idempotency_key + different payload rejects with HTTP 409 Conflict). Supports multiple Partial receipts up to Amount Due for monthly heads, Payment Mode (UPI/Cash/Bank Transfer), Transaction Ref No, Payment Date, Status (Paid/Partial/Pending/Voided), and Remarks, reusing fee_receipts.created_by for collector attribution (no collected_by column).",
       "acceptance_criteria": [
-        "System generates a unique Receipt No for every recorded payment transaction (including each partial installment).",
-        "Multiple Partial receipts are allowed for the same (student_id, fee_month) provided sum(valid non-voided amount_paid) + new_amount_paid <= amount_due.",
-        "Amount Paid must be strictly greater than 0 and cannot exceed the remaining balance due (amount_due minus sum of non-voided payments for that student and fee_month).",
-        "When cumulative valid payments equal amount_due, the monthly ledger status becomes Paid (remaining balance = 0), and any further payment attempt for that (student_id, fee_month) is rejected with HTTP 409 Conflict.",
+        "System generates a unique Receipt No for every recorded payment transaction (including each partial installment) and associates each receipt with fee_head_id (head_name) and created_by (no collected_by column).",
+        "Monthly ledger balances are keyed on (student_id, fee_head_id, fee_month): Tuition Fee uses students.monthly_fee_amount; monthly non-Tuition heads (is_monthly = true and is_system_default = false) are opt-in per student via student_fee_overrides (id, institute_id, student_id, fee_head_id, is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0), effective_from, created_by, updated_by, created_at, updated_at, UNIQUE (student_id, fee_head_id, effective_from)), resolved by the latest effective_from <= first_day_of(fee_month) where is_enrolled = true bills amount and no row or is_enrolled = false means not enrolled (zero due).",
+        "Prospective rate-change & override rules: updating fee_heads.default_amount only pre-fills new assignments (existing student_fee_overrides rows keep their snapshot amount unchanged unless Admin adds a new effective-dated row); only admin can create/update student_fee_overrides (operator, viewer, teacher denied HTTP 403) and all override mutations write immutable audit_logs entries.",
+        "Non-monthly fee heads (is_monthly = false, e.g., Exam, Lab, Admission/Donation) are pay-on-demand only with no due record, due date, or overdue calculation: receipts set amount_due = amount_paid, status = 'Paid', and fee_month = IST payment month (YYYY-MM). POST /api/v1/fees/receipts requires idempotency_key when is_monthly = false (optional when is_monthly = true), backed by a partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL: same key + same payload returns the original receipt (HTTP 200/201); same key + different payload returns HTTP 409 Conflict.",
+        "Amount Paid must be strictly greater than 0 and cannot exceed the remaining balance due for monthly heads.",
+        "When cumulative valid payments equal amount_due for (student_id, fee_head_id, fee_month), the monthly ledger status becomes Paid (remaining balance = 0), and any further payment attempt for that (student_id, fee_head_id, fee_month) is rejected with HTTP 409 Conflict.",
         "Payment Mode must be one of UPI, Cash, or Bank Transfer; Fee Month & Year must follow YYYY-MM format.",
-        "Ledger balance verification and receipt creation execute in an atomic PostgreSQL transaction with row-level locking (SELECT FOR UPDATE) to prevent race-condition overpayments.",
+        "Ledger balance verification and receipt creation execute in an atomic PostgreSQL transaction with row-level locking (SELECT FOR UPDATE on the student row) to prevent race-condition overpayments.",
         "Every recorded payment automatically logs created_by, updated_by, created_at, and updated_at."
       ]
     },
@@ -223,13 +250,14 @@
       "allowed_roles": {
         "admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Can void any confirmed Paid or Partial fee receipt only with a mandatory reason; cannot hard-delete or silently edit financial records." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Strictly prohibited from editing, deleting, or voiding any confirmed Paid or Partial fee receipts (HTTP 403)." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee receipts including Voided status and void reason." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee receipts including Voided status and void reason." },
+        "teacher": { "create": false, "read": false, "update": false, "delete": false, "notes": "Strictly prohibited from editing, deleting, or voiding any fee receipts (HTTP 403)." }
       },
       "description": "Enforce strict immutability on all confirmed fee receipts (both Paid and Partial) so operators cannot edit, delete, or void them, while allowing only admin users to void a receipt with a mandatory audit reason.",
       "acceptance_criteria": [
-        "Once any fee receipt is saved (Status = Paid or Partial), any PUT/PATCH/DELETE request by operator or viewer is rejected with HTTP 403 Forbidden.",
+        "Once any fee receipt is saved (Status = Paid or Partial), any PUT/PATCH/DELETE or void request by operator, viewer, or teacher is rejected with HTTP 403 Forbidden.",
         "Admin users cannot silently edit or hard-delete a confirmed Paid or Partial receipt; they must use the explicit void action with a non-empty mandatory void_reason.",
-        "Voiding a receipt executes atomically, retains the row in the database with status = 'Voided', records void_reason, voided_by, voided_at (and updated_by/updated_at), and restores the student's pending balance for that Fee Month & Year.",
+        "Voiding a receipt executes atomically, retains the row in the database with status = 'Voided', records void_reason, voided_by, voided_at (and updated_by/updated_at), and restores the student's pending balance for that (student_id, fee_head_id, fee_month).",
         "Voided receipts are excluded from collected revenue totals while remaining visible in ledger history and audit trails."
       ]
     },
@@ -240,13 +268,14 @@
       "allowed_roles": {
         "admin": { "create": true, "read": true, "update": false, "delete": false, "notes": "Generate and download PDF fee receipts." },
         "operator": { "create": true, "read": true, "update": false, "delete": false, "notes": "Generate and download PDF fee receipts." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Download/view existing PDF fee receipts read-only." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Download/view existing PDF fee receipts read-only." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "ONLY when can_collect_fees = true: download on-demand in-memory PDFs for own collected receipts (created_by = current_user.id) only; HTTP 403 otherwise." }
       },
-      "description": "Generate and serve downloadable PDF fee receipts stored on local disk or Cloud Storage containing Receipt No, institute_settings details (institute_name, address, phone, upi_id), Student Name & ID, Batch Name, Fee Month & Year, Amount Due, Amount Paid, Balance Remaining, Payment Mode, Transaction Ref No, Payment Date, Status, and Remarks—rendering a prominent VOID watermark if the receipt is voided.",
+      "description": "Generate and serve downloadable on-demand in-memory PDF fee receipts containing Receipt No, institute details (institute_name, address, phone, upi_id), Student Name & ID, Batch/Class Name, Fee Head (fee_head_id / head_name), Fee Month & Year, Amount Due, Amount Paid, Balance Remaining, Payment Mode, Transaction Ref No, Payment Date, Collector (created_by), Status, and Remarks—rendering a prominent VOID watermark if the receipt is voided.",
       "acceptance_criteria": [
-        "PDF receipt includes institute_name, address, phone, upi_id from institute_settings along with all student and payment fields.",
-        "Authorized users (admin, operator, viewer) can download the PDF receipt with Content-Type application/pdf.",
-        "PDF storage works cleanly with configured local disk or Cloud Storage path without exposing arbitrary filesystem paths (path-traversal safe).",
+        "PDF receipt includes institute_name, address, phone, upi_id along with fee_head_id / head_name, created_by, and all student and payment fields.",
+        "Authorized users (admin, operator, viewer, and teacher for own created_by receipts when can_collect_fees = true) can download the PDF receipt with Content-Type application/pdf.",
+        "PDFs are generated on demand in memory without relying on persistent local disk storage.",
         "If a receipt has status = 'Voided', downloading its PDF renders a prominent 'VOID' watermark and displays the void_reason."
       ]
     },
@@ -257,12 +286,14 @@
       "allowed_roles": {
         "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Generate pre-filled https://wa.me/91<number> fee reminder deep links." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Generate pre-filled https://wa.me/91<number> fee reminder deep links." },
-        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role does not trigger reminder links." }
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role does not trigger reminder links." },
+        "teacher": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
       },
-      "description": "Generate pre-filled https://wa.me/91<10_digit_number>?text=<encoded_message> WhatsApp fee reminder links for students with Pending or Partial fee balances, embedding student name, fee month, pending INR amount, and configured institute_settings.upi_id.",
+      "description": "Generate pre-filled https://wa.me/91<10_digit_number>?text=<encoded_message> WhatsApp fee reminder links per fee head for students with Pending or Partial monthly fee balances (is_monthly = true heads), embedding student name, fee head (head_name), fee month, pending INR amount, and configured upi_id.",
       "acceptance_criteria": [
-        "System calculates exact pending amount (Amount Due minus sum of valid non-voided Amount Paid) for the student and fee month.",
-        "Generated link follows https://wa.me/91<10_digit_parent_number>?text=<url_encoded_message> containing student name, Fee Month & Year, pending INR amount, and institute_settings.upi_id.",
+        "Reminders are sent per fee head (1-click reminder per overdue/pending monthly (student_id, fee_head_id, fee_month)) and inherit billing-cycle day clamping (29-31), non-billing holiday months, and enrollment-month start across every monthly head (is_monthly = true); monthly non-Tuition heads require a student_fee_overrides row with latest effective_from <= first_day_of(fee_month) and is_enrolled = true (no row or is_enrolled = false = not enrolled, never eligible for reminders).",
+        "System calculates exact pending amount (Amount Due minus sum of valid non-voided Amount Paid) for (student_id, fee_head_id, fee_month) on monthly heads (non-monthly is_monthly = false heads have no due record).",
+        "Generated link follows https://wa.me/91<10_digit_parent_number>?text=<url_encoded_message> containing student name, head_name, Fee Month & Year, pending INR amount, and upi_id.",
         "Fee reminder links are only generated for students with remaining balance > 0."
       ]
     },
@@ -273,14 +304,15 @@
       "allowed_roles": {
         "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Full dashboard access." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "View operational dashboard metrics and overdue students for follow-up." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to dashboard metrics and overdue list." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to dashboard metrics and overdue list." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Assigned class(es) headcount and today's attendance snapshot only; fee/dues/revenue/overdue fields omitted entirely when can_collect_fees = false; no institute-wide totals." }
       },
       "description": "Display real-time institute KPIs: Total Active Students, Today's Attendance % = (Present + Late) / Total Marked Today * 100 (with Present/Late vs. Absent lists and an indicator of unmarked batches today), Current Month Fee Collected vs. Pending Dues (INR), and Overdue Students List evaluating both current and prior unpaid months >7 days past each student's clamped Billing Cycle Day.",
       "acceptance_criteria": [
         "Total Active Students accurately reflects count of students with Status = Active.",
         "Today's Attendance % computes (Present + Late) / Total Marked Today * 100 (returning 0 when Total Marked Today is 0) and surfaces drill-down lists of Present/Late vs. Absent students plus a clear indicator listing active batches not yet marked today.",
-        "Current Month Fee Collected vs. Pending Dues displays accurate INR sums excluding Voided receipts.",
-        "Overdue Students List evaluates both the current month and prior months (from student Enrollment Date onward) where remaining balance > 0 and current_date > clamped_due_date + 7 days (clamping Billing Cycle Day 29-31 to the month's last day), with 1-tap WhatsApp fee reminder links for admin/operator."
+        "Current Month Fee Collected is broken down by fee head (both monthly and pay-on-demand receipts, excluding Voided), while 'Collected vs. Pending' comparisons and Pending Dues are evaluated strictly for monthly heads (is_monthly = true) where monthly non-Tuition heads require a student_fee_overrides row with latest effective_from <= first_day_of(fee_month) and is_enrolled = true (no row or is_enrolled = false = not enrolled, zero due), so non-enrolled or non-monthly pay-on-demand collections never distort monthly pending totals.",
+        "Overdue Students List evaluates both the current month and prior months (from student Enrollment Date onward, honoring billing-cycle day clamping 29-31, non-billing holiday months, and enrollment-month start) for every enrolled monthly head (is_monthly = true, with latest effective_from <= first_day_of(fee_month) and is_enrolled = true for non-Tuition monthly heads) keyed on (student_id, fee_head_id, fee_month) where remaining balance > 0 and current_date > clamped_due_date + 7 days, with 1-tap per-fee-head WhatsApp fee reminder links for admin/operator. Non-monthly heads (is_monthly = false) and un-enrolled monthly non-Tuition heads never appear in overdue calculations."
       ]
     },
     {
@@ -290,12 +322,13 @@
       "allowed_roles": {
         "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Export both monthly financial fee ledgers and monthly attendance reports (Excel/CSV/PDF)." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "May export monthly attendance reports ONLY; financial fee ledger exports are denied (HTTP 403)." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only export of both monthly financial fee ledgers and monthly attendance reports." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only export of both monthly financial fee ledgers and monthly attendance reports." },
+        "teacher": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403) for all financial and attendance exports." }
       },
       "description": "Provide downloadable monthly reports filtered by Fee Month & Year and optional Batch: Monthly Fee Collection Ledger (Excel .xlsx / CSV / PDF) restricted to admin and viewer, and Monthly Attendance Report (Excel .xlsx / CSV / PDF) accessible to admin, operator, and viewer.",
       "acceptance_criteria": [
         "Users can filter exports by Fee Month & Year (YYYY-MM) and optionally by Batch.",
-        "Monthly Fee Ledger export (admin and viewer only) includes Receipt No, Student ID, Student Name, Batch, Fee Month, Amount Due, Amount Paid, Balance, Payment Mode, Transaction Ref No, Payment Date, Status, and Void Reason (if Voided).",
+        "Monthly Fee Ledger export (admin and viewer only) includes Receipt No, Student ID, Student Name, Batch, Fee Head (head_name / fee_head_id), Fee Month, Amount Due, Amount Paid, Balance (showing 0.00 for pay-on-demand is_monthly = false receipts rather than synthetic overdue dues), Payment Mode, Transaction Ref No, Payment Date, Collected By (created_by), Status, and Void Reason (if Voided).",
         "Operator role requesting Monthly Fee Ledger export receives HTTP 403 Forbidden.",
         "Monthly Attendance Report export (admin, operator, and viewer) includes Student ID, Student Name, Batch, Total Sessions, Present Count, Late Count, Absent Count, and Attendance %.",
         "Exported Excel/CSV cells neutralize formula injection characters (=, +, -, @) for security."
@@ -343,13 +376,14 @@
         "super_admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Manages institutes table rows via platform endpoints; never accesses tenant-scoped student, attendance, or receipt records." },
         "admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Reads and updates own institute's profile/settings only; institute_id derived strictly from authenticated user row." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads own institute's settings and operational records only; institute_id derived strictly from authenticated user row." },
-        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to own institute's records only; institute_id derived strictly from authenticated user row." }
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to own institute's records only; institute_id derived strictly from authenticated user row." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads own institute's assigned classes and operational records only; institute_id derived strictly from authenticated user row." }
       },
       "description": "Evolve institute_settings into institutes by preserving all existing columns (id, institute_name, address, phone, upi_id, created_by, updated_by, created_at, updated_at, plus any existing default billing/settings columns), removing singleton_key, and adding plan_status (Trial/Active/Suspended), trial_ends_at, and is_active. Add institute_id foreign key (REFERENCES institutes(id) ON DELETE RESTRICT) to batches, students, attendance, fee_receipts, audit_logs (NOT NULL), and users (NULL permitted only when role = 'super_admin'), and enforce strict server-side institute_id scoping across all tenant queries.",
       "acceptance_criteria": [
         "institutes table preserves all existing institute_settings columns (id, institute_name, address, phone, upi_id, created_by, updated_by, created_at, updated_at), removes singleton_key, and adds plan_status (VARCHAR(20) NOT NULL DEFAULT 'Trial' CHECK IN ('Trial', 'Active', 'Suspended')), trial_ends_at (TIMESTAMPTZ NULL), and is_active (BOOLEAN NOT NULL DEFAULT TRUE).",
         "batches, students, attendance, fee_receipts, and audit_logs each add institute_id UUID NOT NULL REFERENCES institutes(id) ON DELETE RESTRICT while preserving all existing v1.0.4 columns intact.",
-        "users adds institute_id UUID NULL REFERENCES institutes(id) ON DELETE RESTRICT with CHECK ((role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer') AND institute_id IS NOT NULL)).",
+        "users enforces role CHECK (role IN ('super_admin', 'admin', 'operator', 'viewer', 'teacher')) and adds institute_id UUID NULL REFERENCES institutes(id) ON DELETE RESTRICT with CHECK ((role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer', 'teacher') AND institute_id IS NOT NULL)).",
         "Backend derives institute_id strictly from the authenticated user's PostgreSQL users row on every request and never accepts institute_id from client headers, query params, or request bodies.",
         "All tenant-scoped queries, exports, PDF receipts, and audit logs filter by institute_id = current_user.institute_id; cross-tenant resource IDs return HTTP 404 Not Found or HTTP 403 Forbidden without leaking existence."
       ]
@@ -419,11 +453,12 @@
         "super_admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Exempt from tenant trial/suspension lockout; can reactivate or extend trial for locked institutes." },
         "admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." },
         "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." },
-        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." }
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." },
+        "teacher": { "create": false, "read": false, "update": false, "delete": false, "notes": "Blocked with HTTP 403 on login and all protected APIs when institute is inactive, suspended, or trial expired." }
       },
-      "description": "Enforce SaaS subscription and trial lifecycle status on login and every protected API request for institute-scoped users (admin, operator, viewer), returning HTTP 403 Forbidden whenever the institute is inactive, suspended, or past its trial expiration.",
+      "description": "Enforce SaaS subscription and trial lifecycle status on login and every protected API request for any user with a non-null institute_id (admin, operator, viewer, teacher), returning HTTP 403 Forbidden whenever the institute is inactive, suspended, or past its trial expiration.",
       "acceptance_criteria": [
-        "Login and protected-endpoint authentication dependencies inspect the user's institutes row whenever role IN ('admin', 'operator', 'viewer').",
+        "Login and protected-endpoint authentication dependencies inspect the user's institutes row for any user with a non-null institute_id (role != 'super_admin').",
         "Requests are rejected with HTTP 403 Forbidden (with machine-readable error_code such as INSTITUTE_SUSPENDED or TRIAL_EXPIRED) when institutes.is_active == FALSE, institutes.plan_status == 'Suspended', or (institutes.plan_status == 'Trial' AND institutes.trial_ends_at < NOW()).",
         "Frontend displays a clear account-suspended or trial-expired notice with renewal contact instructions when receiving HTTP 403 lockout responses.",
         "super_admin login and /super-admin endpoints remain accessible regardless of any tenant's status."
@@ -445,6 +480,104 @@
         "students enforces composite uniqueness on (institute_id, normalized_full_name, parent_whatsapp), permitting identical student name + parent phone across different institutes while rejecting duplicates within the same institute with HTTP 409 Conflict.",
         "student_code_seq, attendance_code_seq, and receipt_no_seq remain globally unique across all institutes in PostgreSQL."
       ]
+    },
+    {
+      "id": "REQ-023",
+      "module": "Module 1 & 3: Institution Mode & Fee Heads",
+      "title": "Institution Mode (Tuition vs. School) Terminology & Multi-Fee-Head Configuration",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Exclusive authority to switch institutes.institute_type between 'tuition' and 'school' (blocking school -> tuition downgrade with HTTP 409 if any fee head other than the system Tuition Fee head exists, active or not, or non-Tuition receipts exist)." },
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Full CRUD (soft-deactivate only) on configurable fee_heads in 'school' mode; cannot change institute_type or deactivate/delete system Tuition Fee head." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads institute_type and active fee heads." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to institute_type and fee heads." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads institute_type for UI labeling; sees permitted fee heads ONLY when can_collect_fees = true." }
+      },
+      "description": "Support two institution modes on existing institutes.institute_type ('tuition' default, preserving single 'Tuition Fee' head and Batch terminology; 'school', unlocking Classes & Sections terminology and multiple configurable fee_heads such as Tuition, Exam, Bus/Transport, Lab, and Admission/Donation). Switching institute_type is super_admin-only, blocking school -> tuition downgrade (HTTP 409) if any fee head other than the system Tuition Fee head exists (active or not) or any non-Tuition receipt exists. System 'Tuition Fee' head is auto-created for every new institute and cannot be deleted or deactivated.",
+      "acceptance_criteria": [
+        "Reuses existing institutes.institute_type ('tuition' | 'school', defaulting to 'tuition') with a database CHECK constraint; only super_admin can switch institute_type.",
+        "Downgrading institute_type from 'school' to 'tuition' is rejected with HTTP 409 Conflict if the institute has any fee head other than the system Tuition Fee head, active or not, or any fee_receipts row referencing a non-Tuition fee head.",
+        "Attempting to create a second fee head while institute_type = 'tuition' is rejected with HTTP 409 Conflict.",
+        "fee_heads table includes id, institute_id, head_name, default_amount, is_monthly, is_system_default, is_active, created_by, updated_by, created_at, updated_at; system 'Tuition Fee' head is auto-created in Flow A, Flow B, and seed scripts, and existing fee_receipts are backfilled before setting fee_head_id NOT NULL.",
+        "Fee heads are soft-deactivated only (is_active = false); the system 'Tuition Fee' head cannot be deleted or deactivated."
+      ]
+    },
+    {
+      "id": "REQ-024",
+      "module": "Staff & User Account Management",
+      "title": "Class Teacher / Supervisor Role, Capability Flags & Class Assignments",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Tenant staff management is admin-only." },
+        "admin": { "create": true, "read": true, "update": true, "delete": true, "notes": "Create/update teacher accounts, toggle allow_multiple_classes and can_collect_fees, and manage teacher_class_assignments with audit logging." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads own assigned classes/sections and capability flags only." }
+      },
+      "description": "Extend canonical roles to include 'teacher' (UI label: 'Class Teacher' in School Mode, 'Class Supervisor' in Tuition Mode). Add allow_multiple_classes (BOOLEAN NOT NULL DEFAULT FALSE) and can_collect_fees (BOOLEAN NOT NULL DEFAULT FALSE) to users, plus many-to-many join table teacher_class_assignments (id, institute_id, user_id, batch_id, is_primary, created_by, updated_by, created_at, updated_at) with a partial unique index allowing at most one is_primary = true row per (institute_id, user_id) as the default landing class/section. allow_multiple_classes acts as a maximum cap (false permits 0 or 1 assignment; true permits 0, 1, or 2+).",
+      "acceptance_criteria": [
+        "users supports role = 'teacher' with allow_multiple_classes (BOOLEAN NOT NULL DEFAULT FALSE) and can_collect_fees (BOOLEAN NOT NULL DEFAULT FALSE).",
+        "teacher_class_assignments includes created_by and updated_by columns and enforces a partial unique index allowing at most one is_primary = true row per (institute_id, user_id).",
+        "allow_multiple_classes = false permits 0 or 1 class/section assignment (rejecting >= 2 assignments with HTTP 422 Unprocessable Entity, and rejecting flipping allow_multiple_classes to false while 2+ classes are assigned with HTTP 409 Conflict).",
+        "allow_multiple_classes = true permits any count (0, 1, or 2+) of class/section assignments.",
+        "Archiving a batch retains historical teacher_class_assignments rows while hiding them from active teacher dashboards and attendance; cloning batches in the Rollover Wizard via the existing execute_rollover payload (copy_teachers: bool = False) does NOT auto-copy teachers by default, and when copy_teachers = true executes inside the per-batch transaction, enforces allow_multiple_classes, and writes an audit_logs entry.",
+        "Every class assignment change and allow_multiple_classes / can_collect_fees flag toggle writes an immutable audit_logs entry."
+      ]
+    },
+    {
+      "id": "REQ-025",
+      "module": "Multi-Tenancy & Teacher RBAC Isolation",
+      "title": "Consolidated Teacher Permission Matrix, Deny-by-Default & Fee Field Omission",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Platform super_admin never accesses tenant student/attendance/fee rows." },
+        "admin": { "create": true, "read": true, "update": true, "delete": true, "notes": "Unrestricted within own institute_id." },
+        "operator": { "create": true, "read": true, "update": true, "delete": false, "notes": "Unrestricted within own institute_id per v1.0.4/v2.x rules." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only within own institute_id." },
+        "teacher": { "create": true, "read": true, "update": true, "delete": false, "notes": "Batches & students: assigned classes read-only; attendance & absent alerts: assigned classes today & yesterday only; fees: permitted heads only if can_collect_fees = true else 403; reminders, exports, audit logs, settings, users: HTTP 403." }
+      },
+      "description": "Enforce strict deny-by-default server-side isolation for 'teacher' across all FastAPI routes: batches & students are read-only for assigned classes; attendance & absent alerts are limited to assigned classes for today and yesterday only; fee endpoints return HTTP 403 when can_collect_fees = false; fee fields are omitted completely via dedicated teacher response schemas (e.g., TeacherStudentResponse, TeacherDashboardResponse)—never reusing admin schemas or returning 0 or 0.00 placeholders—when can_collect_fees = false or for unpermitted fee heads; reminders, exports, audit logs, settings, and users are denied with HTTP 403.",
+      "acceptance_criteria": [
+        "All teacher-accessible endpoints filter strictly by institute_id = current_user.institute_id AND batch_id IN (SELECT batch_id FROM teacher_class_assignments WHERE user_id = current_user.id AND institute_id = current_user.institute_id).",
+        "When can_collect_fees = false (or for any unpermitted fee head), dedicated teacher response schemas (e.g., TeacherStudentResponse, TeacherDashboardResponse) omit fee fields entirely—never reusing admin schemas or returning 0 or 0.00 placeholders—and fee/handover endpoints return HTTP 403 Forbidden.",
+        "Teacher requests to fee reminders, CSV/XLSX/PDF exports, audit logs, institute settings, or user management endpoints are rejected with HTTP 403 Forbidden.",
+        "Every FastAPI route using only get_current_user is audited so teacher cannot reach unscoped routes, verified by an automated test comparing the full FastAPI route list against an explicit teacher allowlist."
+      ]
+    },
+    {
+      "id": "REQ-026",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "Per-Teacher Fee Head Permissions, Reuse of created_by & On-Demand PDF Receipts",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "No tenant receipt access." },
+        "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Assigns teacher_fee_head_permissions (with audit logging) and retains exclusive receipt voiding authority." },
+        "operator": { "create": true, "read": true, "update": false, "delete": false, "notes": "Existing operator fee collection rules preserved." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to receipts." },
+        "teacher": { "create": true, "read": true, "update": false, "delete": false, "notes": "ONLY when can_collect_fees = true: record receipts via existing create_fee_receipt service for assigned students & permitted fee heads, view balances for permitted heads, view/download PDFs for own collected receipts (created_by = current_user.id); never edit, delete, or void." }
+      },
+      "description": "When can_collect_fees = true, restrict teacher fee collection and balance visibility to fee heads assigned in teacher_fee_head_permissions (id, institute_id, user_id, fee_head_id, created_by, updated_by, created_at, updated_at). Teachers record receipts through the existing create_fee_receipt service (preserving student-row SELECT ... FOR UPDATE lock order; no second code path), reuse fee_receipts.created_by for collector attribution (no separate collected_by column), and download on-demand in-memory PDFs only for receipts they personally collected.",
+      "acceptance_criteria": [
+        "teacher_fee_head_permissions includes created_by and updated_by columns; every fee-head permission change writes an immutable audit_logs entry.",
+        "Teacher fee collection reuses the existing create_fee_receipt service with student-row SELECT ... FOR UPDATE locking (no duplicate service path) and sets created_by = current_user.id (no collected_by column).",
+        "Fee-collecting teachers (can_collect_fees = true) can view balances only for their permitted fee heads on students in their assigned classes, plus only the receipts they personally collected (created_by = current_user.id)—no reminders, exports, institute-wide totals, or other teachers' receipts.",
+        "Receipt PDFs are generated on demand in memory with no persistent local disk dependency (Cloud Run ephemeral disk safe); teachers can download PDFs only for receipts where created_by = current_user.id.",
+        "Any PUT, PATCH, DELETE, or void request on a fee receipt by a teacher is rejected with HTTP 403 Forbidden."
+      ]
+    },
+    {
+      "id": "REQ-027",
+      "module": "Module 4: Dashboard & Reports",
+      "title": "End-of-Day Fee Handover Summary (IST) & Admin Collected-by-Teacher Filter",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "No tenant financial access." },
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "View institute collections and filter fee ledgers/handover by Collected by Teacher (created_by)." },
+        "operator": { "create": false, "read": false, "update": false, "delete": false, "notes": "Teacher handover summary is teacher/admin scoped." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee ledgers including created_by." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "View own 'Collected by Me Today' End-of-Day Handover Summary ONLY when can_collect_fees = true." }
+      },
+      "description": "Provide an End-of-Day Handover Summary ('Collected by Me Today') computed on fee_receipts.created_at converted to IST (Asia/Kolkata), covering all three payment modes (Cash, UPI, Bank Transfer) and excluding status = 'Voided', visible to a teacher ONLY when can_collect_fees = true, paired with a 'Collected by Teacher' (created_by) filter for admin.",
+      "acceptance_criteria": [
+        "When can_collect_fees = false, the teacher handover summary endpoint returns HTTP 403 Forbidden and the UI hides the handover widget.",
+        "When can_collect_fees = true, the teacher sees 'Collected by Me Today' computed on fee_receipts.created_at in IST (Asia/Kolkata) for created_by = current_user.id excluding status = 'Voided', split across Cash, UPI, and Bank Transfer.",
+        "Admin fee ledger and collection views include a 'Collected by Teacher' filter (matching fee_receipts.created_by) to reconcile daily handovers per teacher."
+      ]
     }
   ],
   "edge_cases": [
@@ -465,16 +598,16 @@
     {
       "id": "EDGE-003",
       "category": "Duplicate Entries",
-      "title": "Duplicate Full Fee Payment for Same Student and Month",
-      "scenario": "An operator attempts to record a fee payment for a student and Fee Month & Year (e.g., 2026-12) whose valid non-voided payments already equal amount_due (remaining balance = 0).",
-      "expected_behavior": "Backend verifies remaining balance within the transaction and rejects the request with HTTP 409 Conflict stating the fee for that month is already fully paid."
+      "title": "Duplicate Full Fee Payment for Same Student, Fee Head, and Month",
+      "scenario": "An operator or fee-collecting teacher attempts to record a fee payment for a student, monthly fee_head_id, and Fee Month & Year (e.g., 2026-12) whose valid non-voided payments for (student_id, fee_head_id, fee_month) already equal amount_due (remaining balance = 0).",
+      "expected_behavior": "Backend verifies remaining balance for (student_id, fee_head_id, fee_month) within the transaction and rejects the request with HTTP 409 Conflict stating the fee for that head and month is already fully paid."
     },
     {
       "id": "EDGE-004",
       "category": "Concurrent Updates",
       "title": "Concurrent Partial Fee Payments Exceeding Amount Due",
-      "scenario": "Two coordinators simultaneously submit partial payments of INR 1,500 each for a student whose Monthly Fee Amount is INR 2,000 for 2026-12.",
-      "expected_behavior": "Database transaction acquires a row-level lock (SELECT FOR UPDATE on the student record) so the first request commits INR 1,500 (remaining balance INR 500) and the second request fails validation with HTTP 400/409 because INR 1,500 exceeds the remaining balance of INR 500."
+      "scenario": "Two staff members simultaneously submit partial payments of INR 1,500 each for the same (student_id, fee_head_id, fee_month) whose Amount Due is INR 2,000 for 2026-12.",
+      "expected_behavior": "Database transaction acquires a row-level lock (SELECT FOR UPDATE on the student record) so the first request commits INR 1,500 (remaining balance INR 500) and the second request fails validation with HTTP 409 Conflict because INR 1,500 exceeds the remaining balance of INR 500 for (student_id, fee_head_id, fee_month)."
     },
     {
       "id": "EDGE-005",
@@ -537,7 +670,7 @@
       "category": "Boundary Values",
       "title": "Invalid Fee Month & Year, Future Attendance Date, or Inactive Student",
       "scenario": "User submits Fee Month & Year = '2026-13' or '12-2026', attempts to mark attendance for tomorrow, or attempts to mark attendance for an Inactive student.",
-      "expected_behavior": "Validation rejects malformed YYYY-MM strings, future attendance dates, and Inactive student attendance submissions with HTTP 422/400."
+      "expected_behavior": "Validation rejects malformed YYYY-MM strings, future attendance dates, and Inactive student attendance submissions with HTTP 422 Unprocessable Entity."
     },
     {
       "id": "EDGE-014",
@@ -564,8 +697,8 @@
       "id": "EDGE-017",
       "category": "Unauthorized Role Requests",
       "title": "Cross-Tenant IDOR Access Attempt",
-      "scenario": "An authenticated admin, operator, or viewer from Institute A sends a GET, PATCH, PUT, DELETE, or void request referencing a batch_id, student_id, attendance_id, fee_receipt_id, or user_id belonging to Institute B.",
-      "expected_behavior": "All tenant queries filter strictly by institute_id = current_user.institute_id; cross-tenant resource IDs are rejected with HTTP 404 Not Found (or HTTP 403 Forbidden) without revealing whether the ID exists in another institute."
+      "scenario": "An authenticated admin, operator, viewer, or teacher from Institute A sends a GET, PATCH, PUT, DELETE, or void request referencing a batch_id, student_id, attendance_id, fee_receipt_id, or user_id belonging to Institute B.",
+      "expected_behavior": "All tenant queries filter strictly by institute_id = current_user.institute_id; cross-tenant resource IDs are rejected with HTTP 404 Not Found without revealing whether the ID exists in another institute."
     },
     {
       "id": "EDGE-018",
@@ -599,8 +732,141 @@
       "id": "EDGE-022",
       "category": "Unauthorized Role Requests",
       "title": "Expired Trial or Suspended Institute Login & Active-Session Lockout",
-      "scenario": "An admin, operator, or viewer whose institute has plan_status = 'Suspended', is_active = FALSE, or (plan_status = 'Trial' AND trial_ends_at < NOW()) attempts to log in or sends an existing valid JWT to a protected endpoint.",
+      "scenario": "Any user with a non-null institute_id (admin, operator, viewer, or teacher) whose institute has plan_status = 'Suspended', is_active = FALSE, or (plan_status = 'Trial' AND trial_ends_at < NOW()) attempts to log in or sends an existing valid JWT to a protected endpoint.",
       "expected_behavior": "Both /api/v1/auth/login and protected API endpoints reject the request with HTTP 403 Forbidden (error_code = 'TRIAL_EXPIRED' or 'INSTITUTE_SUSPENDED'), while super_admin remains able to log in and extend the trial or reactivate the institute."
+    },
+    {
+      "id": "EDGE-023",
+      "category": "Unauthorized Role Requests",
+      "title": "Teacher Accessing Unassigned Class, Student, or Attendance",
+      "scenario": "An authenticated teacher assigned only to Class 5-A sends a GET/POST/PATCH request targeting Class 5-B, a student enrolled in Class 5-B, or attendance for Class 5-B.",
+      "expected_behavior": "Backend verifies batch_id against teacher_class_assignments for current_user.id and rejects the request with HTTP 404 Not Found without leaking unassigned class or student data."
+    },
+    {
+      "id": "EDGE-024",
+      "category": "Boundary Values",
+      "title": "Assigning >=2 Classes When allow_multiple_classes = false",
+      "scenario": "Admin attempts to assign 2 or more classes in teacher_class_assignments to a teacher whose allow_multiple_classes is false (while 0 or 1 is valid for false, and 0, 1, or 2+ are valid when true).",
+      "expected_behavior": "Backend enforces allow_multiple_classes = false as a maximum cap of 1 (permitting 0 or 1, rejecting >= 2 with HTTP 422 Unprocessable Entity), while allow_multiple_classes = true permits any count (0, 1, 2+)."
+    },
+    {
+      "id": "EDGE-025",
+      "category": "Unauthorized Role Requests",
+      "title": "Teacher with can_collect_fees = false Attempting to View Fee Data",
+      "scenario": "A teacher with can_collect_fees = false calls fee ledger, receipt, fee reminder, handover summary, or dashboard endpoints expecting fee amounts, pending dues, or revenue totals.",
+      "expected_behavior": "Fee and handover endpoints return HTTP 403 Forbidden, and dashboard/student endpoints omit or return zero fee amounts, pending dues, and revenue totals."
+    },
+    {
+      "id": "EDGE-026",
+      "category": "Unauthorized Role Requests",
+      "title": "Teacher Collecting an Unpermitted Fee Head",
+      "scenario": "A teacher with can_collect_fees = true who is only permitted to collect 'Exam Fee' attempts to record a receipt for 'Bus/Transport Fee' or 'Tuition Fee'.",
+      "expected_behavior": "Backend checks teacher_fee_head_permissions for (current_user.id, fee_head_id) and rejects the unpermitted fee head with HTTP 403 Forbidden."
+    },
+    {
+      "id": "EDGE-027",
+      "category": "Unauthorized Role Requests",
+      "title": "Teacher Attempting to Edit, Delete, or Void a Fee Receipt",
+      "scenario": "A teacher (even with can_collect_fees = true and on a receipt they collected themselves) sends a PUT, PATCH, DELETE, or POST /void request against a confirmed receipt.",
+      "expected_behavior": "Backend RBAC dependency rejects the request immediately with HTTP 403 Forbidden; only admin may void receipts."
+    },
+    {
+      "id": "EDGE-028",
+      "category": "Unauthorized Role Requests",
+      "title": "Cross-Tenant Teacher Class Assignment or Fee Head Injection",
+      "scenario": "An admin in Institute A attempts to assign a batch_id or fee_head_id belonging to Institute B to a teacher in Institute A, or a teacher sends a cross-tenant batch_id/fee_head_id.",
+      "expected_behavior": "Backend verifies that both batch_id and fee_head_id belong to current_user.institute_id before creating assignments or receipts, rejecting cross-tenant references with HTTP 404 Not Found."
+    },
+    {
+      "id": "EDGE-029",
+      "category": "Boundary Values",
+      "title": "Teacher's Assigned Class Archived/Deactivated at Rollover",
+      "scenario": "Admin archives/deactivates a batch/class that is currently assigned to a teacher in teacher_class_assignments.",
+      "expected_behavior": "Teacher loses active attendance/collection actions on the archived class (or sees an empty active-class state without error); historical records remain intact for admin."
+    },
+    {
+      "id": "EDGE-030",
+      "category": "Unauthorized Role Requests",
+      "title": "Teacher Account Deactivated or Role Changed While Holding Active JWT",
+      "scenario": "Admin deactivates a teacher account or changes their role while the teacher holds an active, unexpired JWT.",
+      "expected_behavior": "On the very next request, DB user validation rejects deactivated users and role mismatches with HTTP 401 Unauthorized."
+    },
+    {
+      "id": "EDGE-031",
+      "category": "Concurrent Updates",
+      "title": "can_collect_fees Flipped Mid-Day",
+      "scenario": "Admin toggles a teacher's can_collect_fees flag between true and false mid-day while the teacher is logged in.",
+      "expected_behavior": "Because permissions are checked live from the PostgreSQL users row on every request, flipping to false immediately blocks fee/handover endpoints with HTTP 403 and omits fee fields; flipping to true immediately enables permitted fee collection and handover summary."
+    },
+    {
+      "id": "EDGE-032",
+      "category": "Boundary Values",
+      "title": "Fee Head Deactivated While Assigned in teacher_fee_head_permissions",
+      "scenario": "Admin soft-deactivates a fee head (is_active = false) that is currently assigned to a teacher in teacher_fee_head_permissions, and the teacher attempts to collect against it.",
+      "expected_behavior": "Backend rejects new receipt creation against an inactive fee_head with HTTP 409 Conflict while preserving historical receipts and balances."
+    },
+    {
+      "id": "EDGE-033",
+      "category": "Boundary Values",
+      "title": "allow_multiple_classes Flipped to false While 2+ Classes Are Assigned",
+      "scenario": "Admin attempts to update a teacher's allow_multiple_classes flag from true to false while the teacher still has 2 or more rows in teacher_class_assignments.",
+      "expected_behavior": "Backend rejects the update with HTTP 409 Conflict until assigned classes are reduced to <= 1."
+    },
+    {
+      "id": "EDGE-034",
+      "category": "Boundary Values",
+      "title": "Student Moved Between Classes",
+      "scenario": "Admin moves a student from Class A (assigned to Teacher 1) to Class B (assigned to Teacher 2).",
+      "expected_behavior": "Historical attendance and fee receipts remain intact under the student record; Teacher 1 immediately loses access to that student on subsequent requests, and Teacher 2 gains scoped access."
+    },
+    {
+      "id": "EDGE-035",
+      "category": "Boundary Values",
+      "title": "school -> tuition Mode Switch Attempted with Existing Multi-Head Data",
+      "scenario": "Super Admin attempts to downgrade an institute from institute_type = 'school' to 'tuition' when the institute has >1 fee head or any receipt referencing a non-Tuition fee head.",
+      "expected_behavior": "Backend rejects the downgrade with HTTP 409 Conflict without altering institute_type."
+    },
+    {
+      "id": "EDGE-036",
+      "category": "Boundary Values",
+      "title": "Second Fee Head Creation Attempted While institute_type = 'tuition'",
+      "scenario": "Admin in a Tuition Mode institute (institute_type = 'tuition') attempts to create a second fee head via API.",
+      "expected_behavior": "Backend rejects creation with HTTP 409 Conflict; only the single system 'Tuition Fee' head is permitted in Tuition Mode."
+    },
+    {
+      "id": "EDGE-037",
+      "category": "Boundary Values",
+      "title": "Student With No Opt-In Override Row for Monthly Non-Tuition Head",
+      "scenario": "A school has a monthly Bus/Transport fee head (is_monthly = true, is_system_default = false) with default_amount = 1000, and Student A has no student_fee_overrides row for that head.",
+      "expected_behavior": "Student A is NOT enrolled in the Bus/Transport head: zero due is generated, and Student A is excluded from pending dues, overdue lists, and WhatsApp fee reminders for that head."
+    },
+    {
+      "id": "EDGE-038",
+      "category": "Boundary Values",
+      "title": "Student Unenrolled From Monthly Non-Tuition Head Starting a Given Month",
+      "scenario": "Student A was enrolled in Bus/Transport starting 2026-06 (is_enrolled = true, amount = 1000), and Admin adds a student_fee_overrides row with effective_from = 2026-09-01 and is_enrolled = false.",
+      "expected_behavior": "Prior months (2026-06 through 2026-08) remain billed/intact, while 2026-09 and later months resolve to is_enrolled = false (zero due, excluded from pending/overdue/reminders)."
+    },
+    {
+      "id": "EDGE-039",
+      "category": "Unauthorized Role Requests",
+      "title": "Non-Admin Attempting to Create or Update student_fee_overrides",
+      "scenario": "An operator, viewer, or teacher sends a request to create or update a student_fee_overrides row.",
+      "expected_behavior": "Backend RBAC dependency rejects the request with HTTP 403 Forbidden."
+    },
+    {
+      "id": "EDGE-040",
+      "category": "Unauthorized Role Requests",
+      "title": "Cross-Tenant fee_head_id or student_id in student_fee_overrides",
+      "scenario": "An admin in Institute A submits a student_fee_overrides payload referencing a student_id or fee_head_id belonging to Institute B.",
+      "expected_behavior": "Backend verifies both student_id and fee_head_id belong to current_user.institute_id and rejects cross-tenant references with HTTP 404 Not Found."
+    },
+    {
+      "id": "EDGE-041",
+      "category": "Duplicate Entries",
+      "title": "Duplicate idempotency_key on POST /api/v1/fees/receipts",
+      "scenario": "A client retries POST /api/v1/fees/receipts with the same idempotency_key and identical payload, or reuses an existing idempotency_key with a different payload.",
+      "expected_behavior": "Partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL prevents duplicate receipts: same key + same payload returns the original receipt (HTTP 200/201); same key + different payload rejects with HTTP 409 Conflict."
     }
   ],
   "open_questions_for_human": []
