@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
-from app.core.security import hash_password
+from app.core.security import hash_password_async
 from app.core.utils import normalize_whitespace, now_ist
 from app.models.institute import Institute
 from app.models.user import User
@@ -32,7 +32,7 @@ async def seed_startup_data(session_factory: async_sessionmaker[AsyncSession]) -
                             settings.SUPER_ADMIN_NAME or "Platform Super Admin"
                         ),
                         email=super_email,
-                        password_hash=hash_password(settings.SUPER_ADMIN_PASSWORD),
+                        password_hash=await hash_password_async(settings.SUPER_ADMIN_PASSWORD),
                         role="super_admin",
                         is_active=True,
                         created_by=None,
@@ -80,7 +80,7 @@ async def seed_startup_data(session_factory: async_sessionmaker[AsyncSession]) -
                         institute_id=institute.id,
                         full_name=admin_name,
                         email=bootstrap_email,
-                        password_hash=hash_password(settings.BOOTSTRAP_ADMIN_PASSWORD),
+                        password_hash=await hash_password_async(settings.BOOTSTRAP_ADMIN_PASSWORD),
                         role="admin",
                         is_active=True,
                         created_by=None,

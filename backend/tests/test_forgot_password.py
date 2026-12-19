@@ -1,5 +1,7 @@
 """Tests for API-040/API-041 forgot-password OTP flow, cross-purpose isolation, and multipart emails."""
 
+import logging
+import smtplib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -10,7 +12,8 @@ from httpx import ASGITransport, AsyncClient
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import hash_otp, verify_password
+from app.core.exceptions import AppException
+from app.core.security import create_access_token, hash_otp, verify_password
 from app.main import app
 from app.models.audit_log import AuditLog
 from app.models.registration_otp import RegistrationOtp
@@ -482,3 +485,80 @@ async def test_email_service_multipart_and_smtp_ssl_vs_starttls() -> None:
         _send_smtp_sync("a@b.com", "Subj", "Plain", "<p>HTML</p>")
         mock_smtp.assert_called_once_with("smtp.example.com", 587, timeout=10)
         tls_mock.__enter__.return_value.starttls.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_smtp_error_raises_502_email_delivery_failed_and_request_logging(caplog) -> None:
+    """Track 2: SMTP errors raise 502 EMAIL_DELIVERY_FAILED in production, and middleware logs institute_id."""
+    settings = get_settings()
+    with (
+        patch.object(settings, "SMTP_HOST", "smtp.example.com"),
+        patch.object(settings, "ENVIRONMENT", "production"),
+        patch(
+            "app.services.email_service._send_smtp_sync",
+            side_effect=smtplib.SMTPException("connection refused"),
+        ),
+    ):
+        with pytest.raises(AppException) as exc_info:
+            await send_registration_otp_email("user@example.com", "123456", 600)
+        assert exc_info.value.status_code == 502
+        assert exc_info.value.error_code == "EMAIL_DELIVERY_FAILED"
+
+    app.dependency_overrides.clear()
+    inst_id = uuid4()
+    now = datetime.now(timezone.utc)
+    user = SimpleNamespace(
+        id=uuid4(),
+        institute_id=inst_id,
+        full_name="Log Tester",
+        email="log@inst.com",
+        role="admin",
+        is_active=True,
+        token_version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    inst = SimpleNamespace(
+        id=inst_id,
+        institute_name="Log Academy",
+        address="Bengaluru",
+        phone="+91-9876543210",
+        upi_id="log@upi",
+        plan_status="Active",
+        trial_ends_at=None,
+        is_active=True,
+        created_by=None,
+        updated_by=None,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+
+    def exec_fn(stmt):
+        sql = str(stmt)
+        if "FROM users" in sql:
+            return _FakeResult(value=user)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        return _FakeResult(rows=[])
+
+    _override_db(_FakeSession(exec_fn))
+    token, _ = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+        institute_id=user.institute_id,
+    )
+    with caplog.at_level(logging.INFO, logger="classpulse"):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r = await client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    assert r.status_code == 200
+    assert any(
+        "http_request method=GET path=/api/v1/auth/me status=200" in rec.message
+        and f"institute_id={inst_id}" in rec.message
+        for rec in caplog.records
+    )
+    app.dependency_overrides.clear()

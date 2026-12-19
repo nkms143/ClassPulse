@@ -129,8 +129,27 @@ async def get_auth_me(db: AsyncSession, current_user: User) -> AuthMeResponse:
     )
 
 
+async def _send_registration_otp_email_safe(
+    *,
+    to_email: str,
+    otp_code: str,
+    expires_in_seconds: int,
+) -> None:
+    """Dispatch registration OTP email without raising unhandled background exceptions."""
+    try:
+        await send_registration_otp_email(to_email, otp_code, expires_in_seconds)
+    except Exception as exc:
+        logger.warning(
+            "Registration OTP email failed (%s): %s",
+            to_email,
+            type(exc).__name__,
+        )
+
+
 async def send_registration_otp(
-    db: AsyncSession, payload: RegisterInstituteSendOtpRequest
+    db: AsyncSession,
+    payload: RegisterInstituteSendOtpRequest,
+    background_tasks: BackgroundTasks | None = None,
 ) -> RegisterInstituteSendOtpResponse:
     """Flow B Step 1: Enforce 60s cooldown, store hashed 6-digit OTP (10m expiry), and email OTP (API-033)."""
     normalized_email = payload.email.strip().lower()
@@ -183,7 +202,19 @@ async def send_registration_otp(
         )
         db.add(otp_row)
 
-    await send_registration_otp_email(normalized_email, otp_code, OTP_EXPIRY_SECONDS)
+    if background_tasks is not None:
+        background_tasks.add_task(
+            _send_registration_otp_email_safe,
+            to_email=normalized_email,
+            otp_code=otp_code,
+            expires_in_seconds=OTP_EXPIRY_SECONDS,
+        )
+    else:
+        await _send_registration_otp_email_safe(
+            to_email=normalized_email,
+            otp_code=otp_code,
+            expires_in_seconds=OTP_EXPIRY_SECONDS,
+        )
 
     return RegisterInstituteSendOtpResponse(
         message="Verification code sent to your email address.",
@@ -416,8 +447,27 @@ async def _send_password_changed_alert_safe(
         )
 
 
+async def _send_password_reset_otp_email_safe(
+    *,
+    to_email: str,
+    otp_code: str,
+    expires_in_seconds: int,
+) -> None:
+    """Dispatch password-reset OTP email without raising unhandled background exceptions."""
+    try:
+        await send_password_reset_otp_email(to_email, otp_code, expires_in_seconds)
+    except Exception as exc:
+        logger.warning(
+            "Password reset OTP email failed (%s): %s",
+            to_email,
+            type(exc).__name__,
+        )
+
+
 async def send_password_reset_otp(
-    db: AsyncSession, payload: ForgotPasswordSendOtpRequest
+    db: AsyncSession,
+    payload: ForgotPasswordSendOtpRequest,
+    background_tasks: BackgroundTasks | None = None,
 ) -> ForgotPasswordSendOtpResponse:
     """Forgot-password Step 1: Enforce 60s cooldown, store OTP for active users, return uniform 200 (API-040)."""
     normalized_email = payload.email.strip().lower()
@@ -472,7 +522,19 @@ async def send_password_reset_otp(
             db.add(otp_row)
 
     if otp_code is not None:
-        await send_password_reset_otp_email(normalized_email, otp_code, OTP_EXPIRY_SECONDS)
+        if background_tasks is not None:
+            background_tasks.add_task(
+                _send_password_reset_otp_email_safe,
+                to_email=normalized_email,
+                otp_code=otp_code,
+                expires_in_seconds=OTP_EXPIRY_SECONDS,
+            )
+        else:
+            await _send_password_reset_otp_email_safe(
+                to_email=normalized_email,
+                otp_code=otp_code,
+                expires_in_seconds=OTP_EXPIRY_SECONDS,
+            )
 
     return ForgotPasswordSendOtpResponse(
         message="If an active account exists for this email, a 6-digit verification code has been sent."

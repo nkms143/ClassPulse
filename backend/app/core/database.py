@@ -26,12 +26,16 @@ def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
         settings = get_settings()
+        async_url = settings.async_database_url
+        connect_args = {"command_timeout": 15} if async_url.startswith("postgresql+asyncpg://") else {}
         _engine = create_async_engine(
-            settings.async_database_url,
+            async_url,
             pool_pre_ping=True,
             pool_size=5,
             max_overflow=5,
+            pool_timeout=30,
             pool_recycle=240,
+            connect_args=connect_args,
             echo=False,
         )
     return _engine

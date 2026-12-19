@@ -77,10 +77,11 @@ async def get_me(
 )
 async def post_register_institute_send_otp(
     payload: RegisterInstituteSendOtpRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> RegisterInstituteSendOtpResponse:
     """Flow B Step 1: Send 6-digit verification OTP to prospective institute owner (REQ-020, API-033)."""
-    return await send_registration_otp(db, payload)
+    return await send_registration_otp(db, payload, background_tasks=background_tasks)
 
 
 @router.post(
@@ -104,10 +105,11 @@ async def post_register_institute_verify(
 )
 async def post_forgot_password_send_otp(
     payload: ForgotPasswordSendOtpRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> ForgotPasswordSendOtpResponse:
     """Forgot-password Step 1: Send 6-digit OTP to active user email with uniform 200 anti-enumeration (REQ-001, REQ-020, API-040)."""
-    return await send_password_reset_otp(db, payload)
+    return await send_password_reset_otp(db, payload, background_tasks=background_tasks)
 
 
 @router.post(

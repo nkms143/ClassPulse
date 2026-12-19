@@ -6,13 +6,23 @@ import {
   Cake,
   CalendarCheck2,
   CheckCircle2,
+  Circle,
   Clock,
   IndianRupee,
   MessageCircle,
+  Rocket,
   Users,
+  X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { attendanceApi, dashboardApi, messagesApi, studentsApi } from '../api/endpoints';
+import {
+  attendanceApi,
+  batchesApi,
+  dashboardApi,
+  messagesApi,
+  settingsApi,
+  studentsApi,
+} from '../api/endpoints';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -37,9 +47,12 @@ import {
 } from '../utils/format';
 
 export function DashboardPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const { showToast } = useToast();
   const canMutate = hasRole('admin', 'operator');
+  const isAdmin = hasRole('admin');
+
+  const onboardingDismissKey = `classpulse_onboarding_dismissed_${user?.institute_id || 'default'}`;
 
   const [feeMonth, setFeeMonth] = useState(currentMonthIST());
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
@@ -50,22 +63,59 @@ export function DashboardPage() {
   const [alertSendingId, setAlertSendingId] = useState<string | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<PaymentTarget | null>(null);
 
+  // First-time onboarding checklist state (admin only)
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(onboardingDismissKey) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [hasInstituteUpi, setHasInstituteUpi] = useState(false);
+  const [nonBillingCount, setNonBillingCount] = useState(0);
+  const [batchCount, setBatchCount] = useState(0);
+
+  useEffect(() => {
+    try {
+      setOnboardingDismissed(window.localStorage.getItem(onboardingDismissKey) === 'true');
+    } catch {
+      setOnboardingDismissed(false);
+    }
+  }, [onboardingDismissKey]);
+
+  const handleDismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    try {
+      window.localStorage.setItem(onboardingDismissKey, 'true');
+    } catch {
+      // Ignore storage errors (private browsing / quota)
+    }
+  };
+
   const fetchSummary = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [data, bdayRes] = await Promise.all([
+      const [data, bdayRes, settingsRes, nonBillingRes, batchesRes] = await Promise.all([
         dashboardApi.getSummary({ fee_month: feeMonth }),
         studentsApi.getBirthdays({ days_ahead: 0 }).catch(() => ({ items: [] })),
+        isAdmin ? settingsApi.getInstitute().catch(() => null) : Promise.resolve(null),
+        isAdmin ? settingsApi.getNonBillingMonths().catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+        isAdmin ? batchesApi.list().catch(() => ({ items: [], total: 0 })) : Promise.resolve({ items: [], total: 0 }),
       ]);
       setSummary(data);
       setBirthdays(bdayRes.items);
+      if (isAdmin) {
+        setHasInstituteUpi(Boolean(settingsRes?.upi_id && settingsRes.upi_id.trim().length > 0));
+        setNonBillingCount(nonBillingRes.items.length);
+        setBatchCount(batchesRes.total || batchesRes.items.length);
+      }
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, [feeMonth]);
+  }, [feeMonth, isAdmin]);
 
   useEffect(() => {
     void fetchSummary();
@@ -142,6 +192,148 @@ export function DashboardPage() {
 
       {!loading && !error && summary && (
         <>
+          {/* First-Time Setup Onboarding Checklist (Admin only) */}
+          {isAdmin &&
+            !onboardingDismissed &&
+            (() => {
+              const steps = [
+                {
+                  id: 'settings',
+                  title: 'Configure Institute UPI & Holidays',
+                  description: hasInstituteUpi
+                    ? 'UPI configured — set holiday/non-billing months for the year.'
+                    : 'Add your institute UPI ID and holiday/non-billing months.',
+                  done: hasInstituteUpi && nonBillingCount > 0,
+                  to: '/settings',
+                  cta: 'Open Settings',
+                },
+                {
+                  id: 'batch',
+                  title: 'Create Your First Batch',
+                  description: 'Define a class/batch with a default monthly fee.',
+                  done: batchCount > 0,
+                  to: '/batches',
+                  cta: 'Create Batch',
+                },
+                {
+                  id: 'student',
+                  title: 'Enroll Your First Student',
+                  description: 'Add a student and parent WhatsApp contact.',
+                  done: summary.total_active_students > 0,
+                  to: '/students',
+                  cta: 'Add Student',
+                },
+                {
+                  id: 'activity',
+                  title: 'Mark Attendance or Collect a Fee',
+                  description: 'Record today’s attendance or create your first fee receipt.',
+                  done:
+                    summary.today_attendance.total_marked > 0 ||
+                    summary.current_month_fees.total_collected > 0,
+                  to: '/attendance',
+                  cta: 'Attendance',
+                  secondaryTo: '/fees',
+                  secondaryCta: 'Fees',
+                },
+              ];
+
+              const completedCount = steps.filter((s) => s.done).length;
+              if (completedCount === steps.length) return null;
+              const progressPct = Math.round((completedCount / steps.length) * 100);
+
+              return (
+                <section
+                  aria-label="First-Time Setup Checklist"
+                  className="rounded-2xl border border-brand-200 bg-gradient-to-br from-brand-50/70 via-white to-indigo-50/40 p-4 sm:p-5 shadow-sm space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div className="h-9 w-9 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
+                        <Rocket className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-base font-bold text-slate-900">
+                          First-Time Setup Checklist
+                        </h2>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Complete these 4 quick steps to get your institute running smoothly (
+                          {completedCount} of {steps.length} done).
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleDismissOnboarding}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 min-h-[40px] text-xs font-semibold text-slate-700 hover:bg-slate-50 self-start sm:self-auto shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Dismiss Checklist
+                    </button>
+                  </div>
+
+                  <div className="h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                    <div
+                      className="h-full bg-brand-600 rounded-full transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {steps.map((step) => (
+                      <div
+                        key={step.id}
+                        className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 transition-colors ${
+                          step.done
+                            ? 'border-emerald-200 bg-emerald-50/50'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          {step.done ? (
+                            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <Circle className="h-5 w-5 text-slate-300 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0">
+                            <p
+                              className={`text-sm font-semibold ${
+                                step.done ? 'text-emerald-900 line-through' : 'text-slate-900'
+                              }`}
+                            >
+                              {step.title}
+                            </p>
+                            <p className="text-xs text-slate-600 mt-0.5">{step.description}</p>
+                          </div>
+                        </div>
+
+                        {!step.done && (
+                          <div className="flex flex-wrap items-center gap-2 pl-7">
+                            <Link
+                              to={step.to}
+                              className="inline-flex items-center gap-1 rounded-lg bg-brand-600 px-3 min-h-[36px] text-xs font-semibold text-white hover:bg-brand-700"
+                            >
+                              {step.cta}
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </Link>
+                            {step.secondaryTo && step.secondaryCta && (
+                              <Link
+                                to={step.secondaryTo}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                {step.secondaryCta}
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              </Link>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })()}
+
           {/* KPI Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

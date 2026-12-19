@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.core.security import hash_password
+from app.core.security import hash_password_async
 from app.core.utils import (
     escape_ilike,
     normalize_indian_phone,
@@ -177,7 +177,7 @@ async def create_institute_with_admin(
                 institute_id=institute.id,
                 full_name=normalize_whitespace(payload.admin_full_name),
                 email=normalized_email,
-                password_hash=hash_password(payload.admin_password),
+                password_hash=await hash_password_async(payload.admin_password),
                 role="admin",
                 is_active=True,
                 token_version=1,
@@ -297,8 +297,9 @@ async def extend_institute_trial(
             if institute.trial_ends_at is not None
             else now
         )
+        new_trial_ends_at = base_dt + timedelta(days=payload.extend_days)
         institute.plan_status = "Trial"
-        institute.trial_ends_at = base_dt + timedelta(days=payload.extend_days)
+        institute.trial_ends_at = new_trial_ends_at
         institute.updated_by = actor.id
         institute.updated_at = now
         await db.flush()
@@ -313,7 +314,7 @@ async def extend_institute_trial(
             reason=payload.reason,
             metadata={
                 "extend_days": payload.extend_days,
-                "trial_ends_at": institute.trial_ends_at.isoformat(),
+                "trial_ends_at": new_trial_ends_at.isoformat(),
             },
         )
 

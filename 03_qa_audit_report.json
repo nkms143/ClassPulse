@@ -1,20 +1,21 @@
 {
   "audit_status": "PASS",
-  "audit_date": "2026-12-18",
+  "audit_date": "2026-12-19",
+  "release_version": "2.3.0",
   "contract_version": "2.2.0",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 99,
-  "tests_passed": 99,
+  "tests_executed": 107,
+  "tests_passed": 107,
   "tests_failed": 0,
   "frontend_build_status": "PASS",
   "parity_summary": {
-    "alembic_migration_0006_vs_contract": "PASS (0006_v2_2_0_rollover_fee_history.py with down_revision='0005_v2_1_polish', btree_gist extension, institutes.institute_type/features, batches.academic_year/start_date/end_date, student_fee_history exclusion constraint, non_billing_months, rollover_runs, student_promotions, and audit_logs check constraint match 02_system_contract.yaml v2.2.0)",
-    "database_models_and_pydantic_vs_contract": "PASS (Institute, Batch, StudentFeeHistory, NonBillingMonth, RolloverRun, StudentPromotion models and rollover.py / student.py / common.py schemas match API-050..API-054)",
-    "api_031_entity_type_enum_vs_contract": "PASS (QA-006 resolved: 02_system_contract.yaml API-031 query_params.entity_type.enum updated to include 'non_billing_month' and 'rollover_run')",
-    "frontend_types_and_api_vs_contract": "PASS (frontend/src/types/api.ts and frontend/src/api/endpoints.ts match API-050..API-054 field-for-field)",
-    "pytest_verification": "PASS (98/99 passed in prior full suite run + user-verified targeted pass on test_v2_typescript_interfaces_and_enums_match_contract after QA-006 fix)",
-    "frontend_build_verification": "PASS (tsc -b && vite build succeeded in 3.61s)"
+    "track1_pool_and_ssl": "PASS (database.py uses pool_size=5, max_overflow=5, pool_recycle=240, pool_pre_ping=True, pool_timeout=30, command_timeout=15; config.py normalizes sslmode=require to ssl=require for asyncpg)",
+    "track1_single_query_auth": "PASS (dependencies.py get_current_user fetches User + Institute via single outerjoin query while preserving is_active, token_version, validate_institute_access, and RBAC)",
+    "track1_bcrypt_and_background_tasks": "PASS (security.py hash_password_async/verify_password_async offload bcrypt via asyncio.to_thread; auth.py & auth_service.py dispatch outbound SMTP emails via BackgroundTasks)",
+    "track2_smtp_502_and_backup_script": "PASS (email_service.py raises HTTP 502 EMAIL_DELIVERY_FAILED on production SMTP failure; backend/scripts/backup_aiven.ps1 exists and backups/ is in .gitignore)",
+    "track3_frontend_build_and_checklist": "PASS (npm run build tsc -b && vite build succeeded in 2.96s; DashboardPage.tsx 4-step First-Time Setup Checklist renders only for admin, auto-hides when 4/4 complete, and scopes dismissal in localStorage by institute_id)",
+    "pytest_verification": "PASS (107/107 tests passed in backend via .\\.venv\\Scripts\\python.exe -m pytest -q)"
   },
   "resolved_defects": [
     "QA-001",

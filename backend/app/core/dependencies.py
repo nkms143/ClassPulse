@@ -1,10 +1,10 @@
 """Authentication and RBAC FastAPI dependencies."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, status
+from fastapi import Depends, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.engine import Result
@@ -41,6 +41,7 @@ def validate_institute_access(institute: Institute | None) -> None:
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
@@ -122,6 +123,13 @@ async def get_current_user(
             institute = inst_result.scalar_one_or_none()
         validate_institute_access(institute)
 
+    # Tag request.state for structured per-tenant request logging (never log tokens/PII)
+    request.state.auth_user_id = str(user.id)
+    request.state.auth_role = user.role
+    request.state.auth_institute_id = (
+        str(user.institute_id) if user.institute_id is not None else "super_admin"
+    )
+
     # Detach read-only user and close implicit read transaction so route services can use
     # top-level `async with db.begin():` cleanly.
     db.expunge(user)
@@ -129,7 +137,7 @@ async def get_current_user(
     return user
 
 
-def require_roles(*allowed_roles: str) -> Callable[[User], User]:
+def require_roles(*allowed_roles: str) -> Callable[[User], Awaitable[User]]:
     """Enforce RBAC role membership on protected endpoints."""
 
     async def role_checker(current_user: User = Depends(get_current_user)) -> User:

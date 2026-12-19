@@ -1,5 +1,7 @@
 """FastAPI application entry point for ClassPulse."""
 
+import logging
+import time
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -28,6 +30,8 @@ from app.routers import (
 )
 from app.services.seed_service import seed_startup_data
 
+logger = logging.getLogger("classpulse")
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -55,7 +59,22 @@ def create_app() -> FastAPI:
     async def add_security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        start = time.perf_counter()
         response = await call_next(request)
+        duration_ms = (time.perf_counter() - start) * 1000.0
+        institute_id = getattr(request.state, "auth_institute_id", "anonymous")
+        user_id = getattr(request.state, "auth_user_id", "anonymous")
+        role = getattr(request.state, "auth_role", "anonymous")
+        logger.info(
+            "http_request method=%s path=%s status=%s duration_ms=%.2f institute_id=%s user_id=%s role=%s",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+            institute_id,
+            user_id,
+            role,
+        )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"

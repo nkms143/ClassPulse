@@ -7,7 +7,10 @@ import smtplib
 from datetime import datetime
 from email.message import EmailMessage
 
+from fastapi import status
+
 from app.core.config import get_settings
+from app.core.exceptions import AppException
 
 logger = logging.getLogger("classpulse")
 
@@ -86,13 +89,17 @@ def _send_smtp_sync(
     if html_body:
         msg.add_alternative(html_body, subtype="html")
 
+    smtp_host = settings.SMTP_HOST
+    if not smtp_host:
+        raise ValueError("SMTP_HOST is not configured")
+
     if settings.SMTP_PORT == 465:
-        with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+        with smtplib.SMTP_SSL(smtp_host, settings.SMTP_PORT, timeout=10) as server:
             if settings.SMTP_USER and settings.SMTP_PASSWORD:
                 server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
             server.send_message(msg)
     else:
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+        with smtplib.SMTP(smtp_host, settings.SMTP_PORT, timeout=10) as server:
             if settings.SMTP_USE_TLS:
                 server.starttls()
             if settings.SMTP_USER and settings.SMTP_PASSWORD:
@@ -113,12 +120,26 @@ async def _dispatch_email(
         try:
             await asyncio.to_thread(_send_smtp_sync, to_email, subject, text_body, html_body)
             logger.info("Email dispatched: event=%s recipient=%s", event_name, to_email)
+        except (smtplib.SMTPException, OSError) as exc:
+            logger.warning(
+                "SMTP dispatch failed: event=%s error=%s", event_name, type(exc).__name__
+            )
+            if settings.ENVIRONMENT.lower() == "production":
+                raise AppException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Unable to send verification email. Please try again.",
+                    error_code="EMAIL_DELIVERY_FAILED",
+                ) from exc
         except Exception as exc:
             logger.warning(
                 "SMTP dispatch failed: event=%s error=%s", event_name, type(exc).__name__
             )
             if settings.ENVIRONMENT.lower() == "production":
-                raise
+                raise AppException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Unable to send verification email. Please try again.",
+                    error_code="EMAIL_DELIVERY_FAILED",
+                ) from exc
     else:
         # Never log plaintext OTP codes, passwords, or secrets (OQ-011, auth_spec)
         logger.info(
