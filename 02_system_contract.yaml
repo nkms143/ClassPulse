@@ -1,8 +1,9 @@
-contract_version: "2.2.0"
+contract_version: "3.0.0"
 project_name: "ClassPulse — Tuition Fee & Attendance Manager"
-charter_version: "2.0"
+charter_version: "3.0"
 requirements_ref: "01_requirements.json"
 gate_2_status: "APPROVED"
+gate_2_v3_status: "APPROVED"
 project_owner: "E.Amarnath"
 
 timezone_and_formatting_rules:
@@ -35,6 +36,7 @@ auth_spec:
     - "admin"
     - "operator"
     - "viewer"
+    - "teacher"
   jwt_claims:
     sub:
       type: "string (uuid)"
@@ -53,7 +55,7 @@ auth_spec:
       required: true
     role:
       type: "string"
-      enum: ["super_admin", "admin", "operator", "viewer"]
+      enum: ["super_admin", "admin", "operator", "viewer", "teacher"]
       required: true
     institute_id:
       type: "string (uuid) | null"
@@ -75,7 +77,7 @@ auth_spec:
     - "Verify JWT signature using JWT_SECRET_KEY and validate exp > now."
     - "Fetch user row from PostgreSQL users table by user_id on every protected request."
     - "Reject with HTTP 401 if user does not exist, users.is_active is FALSE, users.role differs from JWT role claim, users.institute_id differs from JWT institute_id claim, or claim.token_version is present and users.token_version != claim.token_version."
-    - "For tenant-scoped users (role IN ('admin', 'operator', 'viewer')), fetch institutes row by users.institute_id and reject with HTTP 403 Forbidden (error_code: 'INSTITUTE_SUSPENDED' when is_active == FALSE or plan_status == 'Suspended'; error_code: 'TRIAL_EXPIRED' when plan_status == 'Trial' AND trial_ends_at < NOW())."
+    - "For any user with a non-null institute_id (role != 'super_admin', i.e., 'admin', 'operator', 'viewer', 'teacher'), fetch institutes row by users.institute_id and reject with HTTP 403 Forbidden (error_code: 'INSTITUTE_SUSPENDED' when is_active == FALSE or plan_status == 'Suspended'; error_code: 'TRIAL_EXPIRED' when plan_status == 'Trial' AND trial_ends_at < NOW())."
     - "super_admin is exempt from tenant suspension/trial lockout."
     - "Derive institute_id strictly from the authenticated user's PostgreSQL users row; never accept institute_id from client headers, query params, or request bodies."
     - "Enforce endpoint allowed_roles after authentication; return HTTP 403 Forbidden on role mismatch."
@@ -85,6 +87,20 @@ database_extensions:
   - name: "btree_gist"
     definition: "CREATE EXTENSION IF NOT EXISTS btree_gist;"
     purpose: "Required for student_fee_history_no_overlap GIST exclusion constraint on (student_id, daterange)."
+
+rollout_and_migration_guardrails:
+  rollout_checklist:
+    - "1. Update 02_system_contract.yaml and obtain Human Gate 2 approval."
+    - "2. Run a verified database backup and restore dry-run before applying v3.0.0 migrations."
+    - "3. Test the v3.0.0 Alembic migration (upgrade and downgrade) on a copy of the production database first."
+  users_constraint_migration:
+    - "Query the real PostgreSQL constraint names on users from pg_constraint before dropping them."
+    - "Recreate both role CHECK (role IN ('super_admin', 'admin', 'operator', 'viewer', 'teacher')) and chk_users_role_institute_id ((role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer', 'teacher') AND institute_id IS NOT NULL))."
+    - "Downgrade guard: Alembic downgrade() MUST check for existing users rows with role = 'teacher' and raise an explicit RuntimeError before re-applying the pre-v3.0.0 CHECK constraints."
+  fee_receipts_backfill_rule:
+    - "Create the system 'Tuition Fee' head (is_system_default = TRUE, is_monthly = TRUE) for every existing institute and backfill all existing fee_receipts.fee_head_id to their institute's system 'Tuition Fee' head BEFORE altering fee_receipts.fee_head_id to NOT NULL."
+  teacher_route_security_test:
+    - "Automated test suite MUST inspect the full FastAPI route list against an explicit teacher allowlist (deny by default) to verify that no unscoped get_current_user route is reachable by role = 'teacher'."
 
 database_sequences:
   - name: "student_code_seq"
@@ -200,7 +216,15 @@ database_tables:
       role:
         type: "VARCHAR(20)"
         nullable: false
-        check: "role IN ('super_admin', 'admin', 'operator', 'viewer')"
+        check: "role IN ('super_admin', 'admin', 'operator', 'viewer', 'teacher')"
+      allow_multiple_classes:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      can_collect_fees:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
       is_active:
         type: "BOOLEAN"
         nullable: false
@@ -229,7 +253,8 @@ database_tables:
         default: "NOW()"
     table_checks:
       - name: "chk_users_role_institute_id"
-        expression: "(role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer') AND institute_id IS NOT NULL)"
+        expression: "(role = 'super_admin' AND institute_id IS NULL) OR (role IN ('admin', 'operator', 'viewer', 'teacher') AND institute_id IS NOT NULL)"
+        migration_note: "Query real PostgreSQL constraint names from pg_constraint before dropping; downgrade() must check for existing role = 'teacher' rows and raise an error before restoring old CHECK."
     indexes:
       - name: "uq_users_email_lower"
         unique: true
@@ -500,6 +525,15 @@ database_tables:
         type: "UUID"
         nullable: false
         foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      fee_head_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES fee_heads(id) ON DELETE RESTRICT"
+        migration_note: "Backfill all existing fee_receipts to their institute's system 'Tuition Fee' head BEFORE setting fee_head_id NOT NULL."
+      idempotency_key:
+        type: "VARCHAR(128)"
+        nullable: true
+        note: "Required for non-monthly fee heads (is_monthly = FALSE); optional for monthly heads."
       fee_month:
         type: "VARCHAR(7)"
         nullable: false
@@ -585,6 +619,16 @@ database_tables:
       - name: "idx_fee_receipts_institute_month_status"
         unique: false
         columns: ["institute_id", "fee_month", "status"]
+      - name: "uq_fee_receipts_inst_idempotency"
+        unique: true
+        columns: ["institute_id", "idempotency_key"]
+        where: "idempotency_key IS NOT NULL"
+      - name: "idx_fee_receipts_student_head_month"
+        unique: false
+        columns: ["student_id", "fee_head_id", "fee_month"]
+      - name: "idx_fee_receipts_created_by_created_at"
+        unique: false
+        columns: ["institute_id", "created_by", "created_at"]
 
   audit_logs:
     description: "Institute-scoped immutable append-only audit trail across all core mutations, viewable by institute admin only."
@@ -606,18 +650,18 @@ database_tables:
       actor_role:
         type: "VARCHAR(20)"
         nullable: false
-        check: "actor_role IN ('super_admin', 'admin', 'operator', 'viewer')"
+        check: "actor_role IN ('super_admin', 'admin', 'operator', 'viewer', 'teacher')"
       entity_type:
         type: "VARCHAR(50)"
         nullable: false
-        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run')"
+        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run', 'fee_head', 'student_fee_override', 'teacher_class_assignment', 'teacher_fee_head_permission')"
       entity_id:
         type: "UUID"
         nullable: false
       action:
-        type: "VARCHAR(30)"
+        type: "VARCHAR(40)"
         nullable: false
-        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', 'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED', 'PASSWORD_RESET')"
+        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', 'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED', 'PASSWORD_RESET', 'TEACHER_FLAGS_UPDATED', 'CLASS_ASSIGNED', 'CLASS_UNASSIGNED', 'FEE_HEAD_PERMISSION_UPDATED', 'OVERRIDE_UPSERTED', 'INSTITUTE_TYPE_UPDATED', 'ROLLOVER_EXECUTED')"
       reason:
         type: "VARCHAR(500)"
         nullable: true
@@ -1083,6 +1127,223 @@ database_tables:
         unique: false
         columns: ["institute_id", "student_id"]
 
+  fee_heads:
+    description: "Institute-scoped configurable fee heads (system 'Tuition Fee' head auto-created in Flow A, Flow B, and seed scripts; soft-deactivate only; system head undeletable/un-deactivatable)."
+    maps_to_req: ["REQ-009", "REQ-015", "REQ-023"]
+    maps_to_edge: ["EDGE-017", "EDGE-018", "EDGE-032", "EDGE-035", "EDGE-036"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      head_name:
+        type: "VARCHAR(100)"
+        nullable: false
+        check: "LENGTH(BTRIM(head_name)) >= 2"
+      default_amount:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "default_amount > 0"
+      is_monthly:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
+      is_system_default:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      is_active:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
+      created_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+        note: "Nullable for initial system 'Tuition Fee' auto-creation during Flow B self-service registration."
+      updated_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_fee_heads_institute_name_normalized"
+        unique: true
+        expression: "(institute_id, LOWER(REGEXP_REPLACE(BTRIM(head_name), '\\s+', ' ', 'g')))"
+      - name: "uq_fee_heads_institute_system_default"
+        unique: true
+        columns: ["institute_id"]
+        where: "is_system_default = TRUE"
+      - name: "idx_fee_heads_institute_active"
+        unique: false
+        columns: ["institute_id", "is_active"]
+
+  student_fee_overrides:
+    description: "Opt-in effective-dated per-student enrollment and snapshot fee amount for monthly non-Tuition fee heads (is_monthly = TRUE AND is_system_default = FALSE). Updating fee_heads.default_amount only pre-fills new assignments; existing rows retain their snapshot amount."
+    maps_to_req: ["REQ-009", "REQ-012", "REQ-013", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-018", "EDGE-037", "EDGE-038", "EDGE-039", "EDGE-040"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      fee_head_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES fee_heads(id) ON DELETE RESTRICT"
+      is_enrolled:
+        type: "BOOLEAN"
+        nullable: false
+        default: "TRUE"
+      amount:
+        type: "NUMERIC(10, 2)"
+        nullable: false
+        check: "amount > 0"
+      effective_from:
+        type: "DATE"
+        nullable: false
+        check: "EXTRACT(DAY FROM effective_from) = 1"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_student_fee_overrides_student_head_effective"
+        unique: true
+        columns: ["student_id", "fee_head_id", "effective_from"]
+      - name: "idx_student_fee_overrides_inst_head"
+        unique: false
+        columns: ["institute_id", "fee_head_id"]
+
+  teacher_class_assignments:
+    description: "Many-to-many assignment of teacher users to institute batches/classes with partial unique primary class enforcement."
+    maps_to_req: ["REQ-015", "REQ-024", "REQ-025"]
+    maps_to_edge: ["EDGE-017", "EDGE-018", "EDGE-023", "EDGE-024", "EDGE-028", "EDGE-029", "EDGE-033"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      user_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      batch_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES batches(id) ON DELETE RESTRICT"
+      is_primary:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_teacher_class_assignments_user_batch"
+        unique: true
+        columns: ["institute_id", "user_id", "batch_id"]
+      - name: "uq_teacher_class_assignments_primary"
+        unique: true
+        columns: ["institute_id", "user_id"]
+        where: "is_primary = TRUE"
+      - name: "idx_teacher_class_assignments_batch"
+        unique: false
+        columns: ["institute_id", "batch_id"]
+
+  teacher_fee_head_permissions:
+    description: "Per-teacher fee head collection permissions when users.can_collect_fees = TRUE."
+    maps_to_req: ["REQ-015", "REQ-025", "REQ-026"]
+    maps_to_edge: ["EDGE-017", "EDGE-018", "EDGE-026", "EDGE-028", "EDGE-032"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      user_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      fee_head_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES fee_heads(id) ON DELETE RESTRICT"
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      updated_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_teacher_fee_head_perms_user_head"
+        unique: true
+        columns: ["institute_id", "user_id", "fee_head_id"]
+      - name: "idx_teacher_fee_head_perms_head"
+        unique: false
+        columns: ["institute_id", "fee_head_id"]
+
 standard_error_schema:
   type: "object"
   properties:
@@ -1123,8 +1384,11 @@ api_endpoints:
           id: "string (uuid)"
           full_name: "string"
           email: "string"
-          role: "string ('super_admin' | 'admin' | 'operator' | 'viewer')"
+          role: "string ('super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher')"
           institute_id: "string (uuid) | null"
+          institute_type: "string ('tuition' | 'school') | null"
+          allow_multiple_classes: "boolean"
+          can_collect_fees: "boolean"
           is_active: "boolean"
     error_responses:
       401: "Invalid credentials or deactivated user account (generic message: 'Invalid email or password')."
@@ -1137,7 +1401,7 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/auth/me"
     auth_required: true
-    allowed_roles: ["super_admin", "admin", "operator", "viewer"]
+    allowed_roles: ["super_admin", "admin", "operator", "viewer", "teacher"]
     query_params: {}
     success_response:
       status_code: 200
@@ -1145,9 +1409,12 @@ api_endpoints:
         id: "string (uuid)"
         full_name: "string"
         email: "string"
-        role: "string ('super_admin' | 'admin' | 'operator' | 'viewer')"
+        role: "string ('super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher')"
         institute_id: "string (uuid) | null"
         institute_name: "string | null"
+        institute_type: "string ('tuition' | 'school') | null"
+        allow_multiple_classes: "boolean"
+        can_collect_fees: "boolean"
         plan_status: "string ('Trial' | 'Active' | 'Suspended') | null"
         trial_ends_at: "string (ISO-8601 datetime) | null"
         is_active: "boolean"
@@ -1168,7 +1435,7 @@ api_endpoints:
       role:
         type: "string"
         required: false
-        enum: ["admin", "operator", "viewer"]
+        enum: ["admin", "operator", "viewer", "teacher"]
       is_active:
         type: "boolean"
         required: false
@@ -1194,7 +1461,9 @@ api_endpoints:
           - id: "string (uuid)"
             full_name: "string"
             email: "string"
-            role: "string ('admin' | 'operator' | 'viewer')"
+            role: "string ('admin' | 'operator' | 'viewer' | 'teacher')"
+            allow_multiple_classes: "boolean"
+            can_collect_fees: "boolean"
             is_active: "boolean"
             created_at: "string (ISO-8601 datetime)"
             updated_at: "string (ISO-8601 datetime)"
@@ -1234,14 +1503,24 @@ api_endpoints:
       role:
         type: "string"
         required: true
-        enum: ["admin", "operator", "viewer"]
+        enum: ["admin", "operator", "viewer", "teacher"]
+      allow_multiple_classes:
+        type: "boolean"
+        required: false
+        default: false
+      can_collect_fees:
+        type: "boolean"
+        required: false
+        default: false
     success_response:
       status_code: 201
       schema:
         id: "string (uuid)"
         full_name: "string"
         email: "string"
-        role: "string ('admin' | 'operator' | 'viewer')"
+        role: "string ('admin' | 'operator' | 'viewer' | 'teacher')"
+        allow_multiple_classes: "boolean"
+        can_collect_fees: "boolean"
         is_active: "boolean"
         created_by: "string (uuid)"
         updated_by: "string (uuid)"
@@ -1270,7 +1549,13 @@ api_endpoints:
       role:
         type: "string"
         required: false
-        enum: ["admin", "operator", "viewer"]
+        enum: ["admin", "operator", "viewer", "teacher"]
+      allow_multiple_classes:
+        type: "boolean"
+        required: false
+      can_collect_fees:
+        type: "boolean"
+        required: false
       is_active:
         type: "boolean"
         required: false
@@ -1285,15 +1570,18 @@ api_endpoints:
         id: "string (uuid)"
         full_name: "string"
         email: "string"
-        role: "string ('admin' | 'operator' | 'viewer')"
+        role: "string ('admin' | 'operator' | 'viewer' | 'teacher')"
+        allow_multiple_classes: "boolean"
+        can_collect_fees: "boolean"
         is_active: "boolean"
         updated_by: "string (uuid)"
         updated_at: "string (ISO-8601 datetime)"
     error_responses:
       400: "Cannot deactivate own currently authenticated admin account."
       401: "Unauthorized."
-      403: "Forbidden for operator or viewer."
+      403: "Forbidden for operator, viewer, or teacher."
       404: "User not found."
+      409: "Cannot flip allow_multiple_classes to false while >= 2 classes are assigned in teacher_class_assignments."
       422: "Validation error."
 
   - id: "API-006"
@@ -1369,7 +1657,8 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/batches"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "List institute-scoped batches/classes; when role == 'teacher', strictly filtered to batches assigned in teacher_class_assignments."
     query_params:
       is_active:
         type: "boolean"
@@ -1723,7 +2012,8 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/attendance/sheet"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "Fetch daily attendance sheet; teacher is scoped to assigned active classes (HTTP 404 for unassigned batch_id) and editable only for today and yesterday."
     query_params:
       batch_id:
         type: "string (uuid)"
@@ -1761,7 +2051,8 @@ api_endpoints:
     method: "PUT"
     path: "/api/v1/attendance/bulk"
     auth_required: true
-    allowed_roles: ["admin", "operator"]
+    allowed_roles: ["admin", "operator", "teacher"]
+    description: "Bulk-mark/update daily attendance; operator and teacher are restricted to today and yesterday only, and teacher is scoped to assigned active classes (HTTP 404 for unassigned batch_id)."
     request_schema:
       batch_id:
         type: "string (uuid)"
@@ -1801,7 +2092,7 @@ api_endpoints:
     error_responses:
       400: "Student does not belong to batch or student is Inactive."
       401: "Unauthorized."
-      403: "Viewer role forbidden, OR operator attempting to mark/edit attendance older than yesterday (attendance_date < today_ist - 1 day)."
+      403: "Viewer role forbidden, OR operator or teacher attempting to mark/edit attendance older than yesterday (attendance_date < today_ist - 1 day), OR teacher targeting unassigned class."
       404: "Batch or student not found."
       422: "Future attendance_date (> today_ist), empty records list, duplicate student_id in payload, or invalid status."
 
@@ -1811,7 +2102,8 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/attendance"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "List attendance logs; when role == 'teacher', strictly filtered to batches assigned in teacher_class_assignments."
     query_params:
       date_from:
         type: "string (YYYY-MM-DD)"
@@ -1875,7 +2167,8 @@ api_endpoints:
     method: "POST"
     path: "/api/v1/attendance/{attendance_id}/absent-alert"
     auth_required: true
-    allowed_roles: ["admin", "operator"]
+    allowed_roles: ["admin", "operator", "teacher"]
+    description: "Mark absent alert sent and return WhatsApp deep link; teacher is scoped to assigned active classes for today and yesterday only."
     request_schema: {}
     success_response:
       status_code: 200
@@ -1896,12 +2189,17 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/fees/ledger"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "Monthly fee ledger keyed on (student_id, fee_head_id, fee_month). Teacher is allowed ONLY when can_collect_fees == true (HTTP 403 otherwise), strictly scoped to assigned classes and permitted fee_heads."
     query_params:
       fee_month:
         type: "string (YYYY-MM)"
         required: true
         pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      fee_head_id:
+        type: "string (uuid)"
+        required: false
+        description: "Optional fee_head_id filter; defaults to system 'Tuition Fee' head if omitted."
       batch_id:
         type: "string (uuid)"
         required: false
@@ -1936,6 +2234,9 @@ api_endpoints:
             parent_whatsapp: "string (10 digits)"
             batch_id: "string (uuid)"
             batch_name: "string"
+            fee_head_id: "string (uuid)"
+            head_name: "string"
+            is_monthly: "boolean"
             fee_month: "string (YYYY-MM)"
             due_date: "string (YYYY-MM-DD, clamped billing_cycle_day)"
             is_overdue: "boolean"
@@ -1969,12 +2270,20 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/fees/receipts"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "List fee receipts. Teacher is allowed ONLY when can_collect_fees == true (HTTP 403 otherwise) and strictly filtered to created_by == current_user.id."
     query_params:
       fee_month:
         type: "string (YYYY-MM)"
         required: false
         pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"
+      fee_head_id:
+        type: "string (uuid)"
+        required: false
+      created_by:
+        type: "string (uuid)"
+        required: false
+        description: "Admin 'Collected by Teacher' filter matching fee_receipts.created_by."
       batch_id:
         type: "string (uuid)"
         required: false
@@ -2015,6 +2324,8 @@ api_endpoints:
             student_name: "string"
             batch_id: "string (uuid)"
             batch_name: "string"
+            fee_head_id: "string (uuid)"
+            head_name: "string"
             fee_month: "string (YYYY-MM)"
             amount_due: "number (decimal, 2 places)"
             amount_paid: "number (decimal, 2 places)"
@@ -2043,13 +2354,23 @@ api_endpoints:
     method: "POST"
     path: "/api/v1/fees/receipts"
     auth_required: true
-    allowed_roles: ["admin", "operator"]
-    concurrency_control: "Atomic transaction acquiring SELECT FOR UPDATE on students row before computing existing valid payments and inserting receipt."
-    amount_due_resolution_rule: "amount_due reuses the existing non-voided receipt's amount_due for (student_id, fee_month) if one exists; otherwise uses students.monthly_fee_amount."
+    allowed_roles: ["admin", "operator", "teacher"]
+    concurrency_control: "Atomic transaction acquiring SELECT FOR UPDATE on students row before computing existing valid payments for (student_id, fee_head_id, fee_month) and inserting receipt. Teacher collection uses this exact service path (no duplicate service) and is permitted ONLY when can_collect_fees == true, student is in an assigned class, and fee_head_id is in teacher_fee_head_permissions."
+    amount_due_resolution_rule: "For monthly heads (is_monthly = true): Tuition Fee uses existing non-voided receipt's amount_due or students.monthly_fee_amount; monthly non-Tuition heads require an enrolled student_fee_overrides row (latest effective_from <= first_day_of(fee_month) with is_enrolled = true). For non-monthly heads (is_monthly = false): pay-on-demand only with amount_due = amount_paid, status = 'Paid', fee_month = IST payment month, and idempotency_key REQUIRED (same key + same payload returns original receipt 200/201; same key + different payload returns HTTP 409)."
     request_schema:
       student_id:
         type: "string (uuid)"
         required: true
+      fee_head_id:
+        type: "string (uuid)"
+        required: false
+        description: "Defaults to institute's system 'Tuition Fee' head when omitted."
+      idempotency_key:
+        type: "string"
+        required: false
+        min_length: 1
+        max_length: 128
+        description: "REQUIRED when fee_head.is_monthly == false; optional when is_monthly == true."
       fee_month:
         type: "string (YYYY-MM)"
         required: true
@@ -2095,7 +2416,10 @@ api_endpoints:
         student_name: "string"
         batch_id: "string (uuid)"
         batch_name: "string"
+        fee_head_id: "string (uuid)"
+        head_name: "string"
         fee_month: "string (YYYY-MM)"
+        idempotency_key: "string | null"
         amount_due: "number (decimal, 2 places)"
         amount_paid: "number (decimal, 2 places)"
         discount_amount: "number (decimal, 2 places)"
@@ -2111,12 +2435,12 @@ api_endpoints:
         created_at: "string (ISO-8601 datetime)"
         updated_at: "string (ISO-8601 datetime)"
     error_responses:
-      400: "amount_paid + discount_amount exceeds remaining balance for (student_id, fee_month)."
+      400: "amount_paid + discount_amount exceeds remaining balance for (student_id, fee_head_id, fee_month)."
       401: "Unauthorized."
-      403: "Forbidden for viewer."
-      404: "Student not found."
-      409: "Fee for this student and fee_month is already fully paid or (prior_paid + prior_discount + amount_paid + discount_amount) > amount_due."
-      422: "Validation error (amount_paid <= 0, discount_amount < 0, invalid fee_month, invalid payment_mode, future payment_date)."
+      403: "Forbidden for viewer, or teacher when can_collect_fees == false or fee_head_id not permitted (or student not in assigned classes)."
+      404: "Student or fee_head not found."
+      409: "Fee for (student_id, fee_head_id, fee_month) is already fully paid, (prior_paid + prior_discount + amount_paid + discount_amount) > amount_due, inactive fee_head, or duplicate idempotency_key with different payload."
+      422: "Validation error (amount_paid <= 0, discount_amount < 0, invalid fee_month, invalid payment_mode, future payment_date, or missing idempotency_key when fee_head.is_monthly == false)."
 
   - id: "API-022"
     maps_to_req: ["REQ-010", "REQ-015"]
@@ -2206,16 +2530,18 @@ api_endpoints:
     method: "GET"
     path: "/api/v1/fees/receipts/{receipt_id}/pdf"
     auth_required: true
-    allowed_roles: ["admin", "operator", "viewer"]
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "Generate and stream PDF fee receipt on demand in memory (Cloud Run ephemeral disk safe). Teacher is allowed ONLY when can_collect_fees == true AND receipt.created_by == current_user.id (HTTP 403 otherwise)."
     query_params: {}
     success_response:
       status_code: 200
       content_type: "application/pdf"
       headers:
         Content-Disposition: "attachment; filename=\"<receipt_no>.pdf\""
-      schema: "Binary PDF stream containing institute_settings details, receipt/student metadata, remaining month balance, and a prominent VOID watermark + void_reason if status == 'Voided'."
+      schema: "On-demand in-memory binary PDF stream containing institute details, fee_head_id / head_name, receipt/student metadata, collector (created_by), remaining month balance, and a prominent VOID watermark + void_reason if status == 'Voided'."
     error_responses:
       401: "Unauthorized."
+      403: "Forbidden for teacher when can_collect_fees == false or receipt.created_by != current_user.id."
       404: "Fee receipt not found."
 
   - id: "API-027"
@@ -2229,6 +2555,10 @@ api_endpoints:
       student_id:
         type: "string (uuid)"
         required: true
+      fee_head_id:
+        type: "string (uuid)"
+        required: false
+        description: "Optional monthly fee_head_id; defaults to system 'Tuition Fee' head."
       fee_month:
         type: "string (YYYY-MM)"
         required: true
@@ -2295,8 +2625,13 @@ api_endpoints:
           fee_month: "string (YYYY-MM)"
           total_collected: "number (decimal, 2 places, excludes Voided)"
           total_discount: "number (decimal, 2 places, excludes Voided)"
-          total_pending: "number (decimal, 2 places)"
-          collection_percentage: "number (0.0 to 100.0)"
+          total_pending: "number (decimal, 2 places, evaluates enrolled monthly heads is_monthly = true only)"
+          collection_percentage: "number (0.0 to 100.0, evaluates enrolled monthly heads is_monthly = true only)"
+          collected_by_head:
+            - fee_head_id: "string (uuid)"
+              head_name: "string"
+              is_monthly: "boolean"
+              total_collected: "number (decimal, 2 places, excludes Voided)"
         overdue_students:
           - student_id: "string (uuid)"
             student_code: "string"
@@ -2305,6 +2640,9 @@ api_endpoints:
             parent_whatsapp: "string (10 digits)"
             batch_id: "string (uuid)"
             batch_name: "string"
+            fee_head_id: "string (uuid)"
+            head_name: "string"
+            is_monthly: "boolean"
             fee_month: "string (YYYY-MM)"
             due_date: "string (YYYY-MM-DD, clamped)"
             days_overdue: "integer (> 7)"
@@ -2341,7 +2679,7 @@ api_endpoints:
       content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet | text/csv | application/pdf"
       headers:
         Content-Disposition: "attachment; filename=\"fee_ledger_<fee_month>.<format>\""
-      schema: "Downloadable monthly financial fee ledger including Receipt No, Student ID, Student Name, Batch, Fee Month, Amount Due, Amount Paid, Discount Amount, Discount Reason, Total Discount, Balance, Payment Mode, Transaction Ref No, Payment Date, Status, and Void Reason (with CSV/Excel formula injection neutralization)."
+      schema: "Downloadable monthly financial fee ledger including Receipt No, Student ID, Student Name, Batch, Fee Head, Fee Month, Amount Due, Amount Paid, Discount Amount, Discount Reason, Total Discount, Balance (0.00 for pay-on-demand is_monthly = false receipts), Payment Mode, Transaction Ref No, Payment Date, Collected By (created_by), Status, and Void Reason (with CSV/Excel formula injection neutralization)."
     error_responses:
       401: "Unauthorized."
       403: "Forbidden for operator."
@@ -2389,14 +2727,14 @@ api_endpoints:
       entity_type:
         type: "string"
         required: false
-        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score", "non_billing_month", "rollover_run"]
+        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score", "non_billing_month", "rollover_run", "fee_head", "student_fee_override", "teacher_class_assignment", "teacher_fee_head_permission"]
       actor_user_id:
         type: "string (uuid)"
         required: false
       action:
         type: "string"
         required: false
-        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID", "INSTITUTE_PROVISIONED", "INSTITUTE_SELF_REGISTERED", "INSTITUTE_ACTIVATED", "INSTITUTE_SUSPENDED", "TRIAL_EXTENDED", "PASSWORD_RESET"]
+        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID", "INSTITUTE_PROVISIONED", "INSTITUTE_SELF_REGISTERED", "INSTITUTE_ACTIVATED", "INSTITUTE_SUSPENDED", "TRIAL_EXTENDED", "PASSWORD_RESET", "TEACHER_FLAGS_UPDATED", "CLASS_ASSIGNED", "CLASS_UNASSIGNED", "FEE_HEAD_PERMISSION_UPDATED", "OVERRIDE_UPSERTED", "INSTITUTE_TYPE_UPDATED", "ROLLOVER_EXECUTED"]
       date_from:
         type: "string (YYYY-MM-DD)"
         required: false
@@ -2421,7 +2759,7 @@ api_endpoints:
           - id: "string (uuid)"
             actor_user_id: "string (uuid)"
             actor_name: "string"
-            actor_role: "string ('super_admin' | 'admin' | 'operator' | 'viewer')"
+            actor_role: "string ('super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher')"
             entity_type: "string"
             entity_id: "string (uuid)"
             action: "string"
@@ -3427,6 +3765,11 @@ api_endpoints:
         required: false
         min: 0
         max: 1000000
+      copy_teachers:
+        type: "boolean"
+        required: false
+        default: false
+        description: "When true, copies teacher_class_assignments inside the per-batch transaction, enforcing allow_multiple_classes cap and writing an audit_logs entry."
       batch_mappings:
         type: "array"
         required: true
@@ -3499,6 +3842,480 @@ api_endpoints:
       409: "Rollover with this idempotency_key is already running or failed/conflicted."
       422: "Validation error in rollover execute payload."
 
+  - id: "API-055"
+    maps_to_req: ["REQ-015", "REQ-018", "REQ-023"]
+    maps_to_edge: ["EDGE-035"]
+    method: "PATCH"
+    path: "/api/v1/super-admin/institutes/{institute_id}/type"
+    auth_required: true
+    allowed_roles: ["super_admin"]
+    description: "Switch institutes.institute_type between 'tuition' and 'school'. Downgrade school -> tuition is blocked with HTTP 409 if any non-system fee head exists (active or not) or any fee_receipts row references a non-Tuition fee head."
+    request_schema:
+      institute_type:
+        type: "string"
+        required: true
+        enum: ["tuition", "school"]
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        institute_name: "string"
+        institute_type: "string ('tuition' | 'school')"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for admin, operator, viewer, or teacher."
+      404: "Institute not found."
+      409: "Cannot downgrade from school to tuition while non-system fee heads or non-Tuition receipts exist."
+      422: "Validation error."
+
+  - id: "API-056"
+    maps_to_req: ["REQ-023", "REQ-026"]
+    maps_to_edge: ["EDGE-017", "EDGE-026"]
+    method: "GET"
+    path: "/api/v1/fee-heads"
+    auth_required: true
+    allowed_roles: ["admin", "operator", "viewer", "teacher"]
+    description: "List institute-scoped fee heads. Teachers are allowed ONLY when can_collect_fees == true (HTTP 403 otherwise) and see only active fee heads permitted in teacher_fee_head_permissions."
+    query_params:
+      is_active:
+        type: "boolean"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            head_name: "string"
+            default_amount: "number (decimal, 2 places)"
+            is_monthly: "boolean"
+            is_system_default: "boolean"
+            is_active: "boolean"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for teacher when can_collect_fees == false."
+
+  - id: "API-057"
+    maps_to_req: ["REQ-015", "REQ-023"]
+    maps_to_edge: ["EDGE-008", "EDGE-017", "EDGE-036"]
+    method: "POST"
+    path: "/api/v1/fee-heads"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Create a configurable fee head (school mode only; HTTP 409 when institute_type == 'tuition')."
+    request_schema:
+      head_name:
+        type: "string"
+        required: true
+        min_length: 2
+        max_length: 100
+        pattern: "^.*\\S.*$"
+      default_amount:
+        type: "number"
+        required: true
+        exclusive_min: 0
+        max: 1000000
+      is_monthly:
+        type: "boolean"
+        required: false
+        default: true
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        head_name: "string"
+        default_amount: "number (decimal, 2 places)"
+        is_monthly: "boolean"
+        is_system_default: "boolean (false)"
+        is_active: "boolean (true)"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      409: "Institute is in tuition mode (only system Tuition Fee head allowed) or duplicate head_name."
+      422: "Validation error."
+
+  - id: "API-058"
+    maps_to_req: ["REQ-015", "REQ-023"]
+    maps_to_edge: ["EDGE-008", "EDGE-017", "EDGE-032"]
+    method: "PATCH"
+    path: "/api/v1/fee-heads/{fee_head_id}"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Update or soft-deactivate a fee head (is_active = false). System 'Tuition Fee' head cannot be deactivated. Updating default_amount only pre-fills new student_fee_overrides assignments."
+    request_schema:
+      head_name:
+        type: "string"
+        required: false
+        min_length: 2
+        max_length: 100
+        pattern: "^.*\\S.*$"
+      default_amount:
+        type: "number"
+        required: false
+        exclusive_min: 0
+        max: 1000000
+      is_active:
+        type: "boolean"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        head_name: "string"
+        default_amount: "number (decimal, 2 places)"
+        is_monthly: "boolean"
+        is_system_default: "boolean"
+        is_active: "boolean"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      404: "Fee head not found."
+      409: "Cannot deactivate system 'Tuition Fee' head or duplicate head_name."
+      422: "Validation error."
+
+  - id: "API-059"
+    maps_to_req: ["REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-039"]
+    method: "GET"
+    path: "/api/v1/student-fee-overrides"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "List effective-dated student_fee_overrides for opt-in monthly non-Tuition fee heads (admin-only)."
+    query_params:
+      student_id:
+        type: "string (uuid)"
+        required: false
+      fee_head_id:
+        type: "string (uuid)"
+        required: false
+      is_enrolled:
+        type: "boolean"
+        required: false
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            student_id: "string (uuid)"
+            fee_head_id: "string (uuid)"
+            head_name: "string"
+            is_enrolled: "boolean"
+            amount: "number (decimal, 2 places)"
+            effective_from: "string (YYYY-MM-DD)"
+            created_by: "string (uuid)"
+            updated_by: "string (uuid)"
+            created_at: "string (ISO-8601 datetime)"
+            updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      422: "Invalid query parameters."
+
+  - id: "API-060"
+    maps_to_req: ["REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-037", "EDGE-038", "EDGE-039", "EDGE-040"]
+    method: "POST"
+    path: "/api/v1/student-fee-overrides"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Create an effective-dated student_fee_overrides row (opt-in enrollment and snapshot amount for a monthly non-Tuition head). Writes OVERRIDE_UPSERTED audit_logs entry."
+    request_schema:
+      student_id:
+        type: "string (uuid)"
+        required: true
+      fee_head_id:
+        type: "string (uuid)"
+        required: true
+      is_enrolled:
+        type: "boolean"
+        required: false
+        default: true
+      amount:
+        type: "number"
+        required: false
+        exclusive_min: 0
+        max: 1000000
+        description: "Pre-filled from fee_heads.default_amount when omitted."
+      effective_from:
+        type: "string (YYYY-MM-DD)"
+        required: true
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-01$"
+    success_response:
+      status_code: 201
+      schema:
+        id: "string (uuid)"
+        student_id: "string (uuid)"
+        fee_head_id: "string (uuid)"
+        is_enrolled: "boolean"
+        amount: "number (decimal, 2 places)"
+        effective_from: "string (YYYY-MM-DD)"
+        created_by: "string (uuid)"
+        updated_by: "string (uuid)"
+        created_at: "string (ISO-8601 datetime)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      400: "fee_head must have is_monthly = true and is_system_default = false."
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      404: "Student or fee head not found."
+      409: "Duplicate (student_id, fee_head_id, effective_from)."
+      422: "Validation error (amount <= 0 or effective_from not 1st of month)."
+
+  - id: "API-061"
+    maps_to_req: ["REQ-009", "REQ-015"]
+    maps_to_edge: ["EDGE-017", "EDGE-038", "EDGE-039", "EDGE-040"]
+    method: "PATCH"
+    path: "/api/v1/student-fee-overrides/{override_id}"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Update is_enrolled or snapshot amount on an existing student_fee_overrides row. Writes OVERRIDE_UPSERTED audit_logs entry."
+    request_schema:
+      is_enrolled:
+        type: "boolean"
+        required: false
+      amount:
+        type: "number"
+        required: false
+        exclusive_min: 0
+        max: 1000000
+    success_response:
+      status_code: 200
+      schema:
+        id: "string (uuid)"
+        student_id: "string (uuid)"
+        fee_head_id: "string (uuid)"
+        is_enrolled: "boolean"
+        amount: "number (decimal, 2 places)"
+        effective_from: "string (YYYY-MM-DD)"
+        updated_by: "string (uuid)"
+        updated_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      404: "Student fee override not found."
+      422: "Validation error (amount <= 0)."
+
+  - id: "API-062"
+    maps_to_req: ["REQ-024", "REQ-025"]
+    maps_to_edge: ["EDGE-017", "EDGE-028"]
+    method: "GET"
+    path: "/api/v1/teachers/{user_id}/classes"
+    auth_required: true
+    allowed_roles: ["admin", "teacher"]
+    description: "List teacher_class_assignments for a teacher user. Teacher may only query own user_id == current_user.id (HTTP 403 otherwise)."
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        user_id: "string (uuid)"
+        allow_multiple_classes: "boolean"
+        items:
+          - id: "string (uuid)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            is_primary: "boolean"
+            is_active: "boolean"
+            created_at: "string (ISO-8601 datetime)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher querying another user_id."
+      404: "Teacher user not found."
+
+  - id: "API-063"
+    maps_to_req: ["REQ-015", "REQ-024"]
+    maps_to_edge: ["EDGE-017", "EDGE-024", "EDGE-028"]
+    method: "PUT"
+    path: "/api/v1/teachers/{user_id}/classes"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Atomically replace a teacher's class assignments. Enforces allow_multiple_classes max cap (false permits 0 or 1, rejecting >= 2 with HTTP 422; true permits any count) and at most one is_primary = true. Writes CLASS_ASSIGNED / CLASS_UNASSIGNED audit_logs entries."
+    request_schema:
+      assignments:
+        type: "array"
+        required: true
+        items:
+          batch_id:
+            type: "string (uuid)"
+            required: true
+          is_primary:
+            type: "boolean"
+            required: false
+            default: false
+    success_response:
+      status_code: 200
+      schema:
+        user_id: "string (uuid)"
+        items:
+          - id: "string (uuid)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            is_primary: "boolean"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      404: "Teacher user or batch not found."
+      422: "allow_multiple_classes is false and >= 2 classes supplied, or > 1 is_primary = true."
+
+  - id: "API-064"
+    maps_to_req: ["REQ-025", "REQ-026"]
+    maps_to_edge: ["EDGE-017", "EDGE-028"]
+    method: "GET"
+    path: "/api/v1/teachers/{user_id}/fee-head-permissions"
+    auth_required: true
+    allowed_roles: ["admin", "teacher"]
+    description: "List permitted fee heads for a teacher user. Teacher may only query own user_id == current_user.id."
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        user_id: "string (uuid)"
+        can_collect_fees: "boolean"
+        items:
+          - id: "string (uuid)"
+            fee_head_id: "string (uuid)"
+            head_name: "string"
+            is_monthly: "boolean"
+            is_active: "boolean"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher querying another user_id."
+      404: "Teacher user not found."
+
+  - id: "API-065"
+    maps_to_req: ["REQ-015", "REQ-026"]
+    maps_to_edge: ["EDGE-017", "EDGE-028"]
+    method: "PUT"
+    path: "/api/v1/teachers/{user_id}/fee-head-permissions"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Atomically replace a teacher's permitted fee heads in teacher_fee_head_permissions and write FEE_HEAD_PERMISSION_UPDATED audit_logs entry."
+    request_schema:
+      fee_head_ids:
+        type: "array"
+        required: true
+        items:
+          type: "string (uuid)"
+    success_response:
+      status_code: 200
+      schema:
+        user_id: "string (uuid)"
+        fee_head_ids:
+          - "string (uuid)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher."
+      404: "Teacher user or fee head not found."
+      422: "Validation error."
+
+  - id: "API-066"
+    maps_to_req: ["REQ-027"]
+    maps_to_edge: ["EDGE-017", "EDGE-025", "EDGE-031"]
+    method: "GET"
+    path: "/api/v1/fees/handover-summary"
+    auth_required: true
+    allowed_roles: ["admin", "teacher"]
+    description: "End-of-Day Handover Summary computed on fee_receipts.created_at in IST (Asia/Kolkata), split across Cash, UPI, and Bank Transfer, excluding status = 'Voided'. Teacher is allowed ONLY when can_collect_fees == true (HTTP 403 otherwise) and strictly scoped to created_by == current_user.id."
+    query_params:
+      date:
+        type: "string (YYYY-MM-DD)"
+        required: false
+        pattern: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        description: "Defaults to today_ist."
+      teacher_id:
+        type: "string (uuid)"
+        required: false
+        description: "Admin-only optional filter matching fee_receipts.created_by."
+    success_response:
+      status_code: 200
+      schema:
+        date: "string (YYYY-MM-DD)"
+        teacher_id: "string (uuid) | null"
+        total_collected: "number (decimal, 2 places)"
+        receipt_count: "integer"
+        by_payment_mode:
+          cash: "number (decimal, 2 places)"
+          upi: "number (decimal, 2 places)"
+          bank_transfer: "number (decimal, 2 places)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, or teacher when can_collect_fees == false."
+      422: "Invalid date or teacher_id."
+
+  - id: "API-067"
+    maps_to_req: ["REQ-013", "REQ-025"]
+    maps_to_edge: ["EDGE-017", "EDGE-023", "EDGE-025", "EDGE-031"]
+    method: "GET"
+    path: "/api/v1/teacher/dashboard"
+    auth_required: true
+    allowed_roles: ["teacher"]
+    description: "Dedicated TeacherDashboardResponse scoped to teacher_class_assignments. Strictly omits all fee, pending dues, and revenue fields when can_collect_fees == false."
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        schema_name: "TeacherDashboardResponse"
+        institute_type: "string ('tuition' | 'school')"
+        can_collect_fees: "boolean"
+        today_date: "string (YYYY-MM-DD)"
+        assigned_classes:
+          - batch_id: "string (uuid)"
+            batch_name: "string"
+            is_primary: "boolean"
+            active_student_count: "integer"
+            today_present_count: "integer"
+            today_late_count: "integer"
+            today_absent_count: "integer"
+            today_marked_count: "integer"
+        handover_summary: "object | omitted (omitted entirely when can_collect_fees == false; present only when can_collect_fees == true)"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for non-teacher roles."
+
+  - id: "API-068"
+    maps_to_req: ["REQ-004", "REQ-005", "REQ-025"]
+    maps_to_edge: ["EDGE-017", "EDGE-023", "EDGE-025", "EDGE-031"]
+    method: "GET"
+    path: "/api/v1/teacher/students"
+    auth_required: true
+    allowed_roles: ["teacher"]
+    description: "Dedicated TeacherStudentResponse list scoped to teacher_class_assignments. Strictly omits all fee fields (monthly_fee_amount, pending_dues, etc.) when can_collect_fees == false."
+    query_params:
+      batch_id:
+        type: "string (uuid)"
+        required: false
+      search:
+        type: "string"
+        required: false
+        max_length: 120
+    success_response:
+      status_code: 200
+      schema:
+        schema_name: "TeacherStudentResponse"
+        items:
+          - id: "string (uuid)"
+            student_code: "string"
+            full_name: "string"
+            parent_name: "string"
+            parent_whatsapp: "string (10 digits)"
+            batch_id: "string (uuid)"
+            batch_name: "string"
+            status: "string ('Active' | 'Inactive')"
+            permitted_fee_balances: "array | omitted (omitted entirely when can_collect_fees == false)"
+        total: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for non-teacher roles."
+      404: "batch_id not assigned to teacher."
+
 requirements_traceability:
   requirements:
     REQ-001:
@@ -3568,6 +4385,21 @@ requirements_traceability:
     REQ-022:
       tables: ["batches", "students", "attendance", "fee_receipts", "exams", "exam_scores"]
       endpoints: ["API-009", "API-010", "API-013", "API-014", "API-034", "API-036", "API-044", "API-045", "API-046", "API-047", "API-048"]
+    REQ-023:
+      tables: ["institutes", "fee_heads", "fee_receipts", "audit_logs"]
+      endpoints: ["API-055", "API-056", "API-057", "API-058"]
+    REQ-024:
+      tables: ["users", "teacher_class_assignments", "batches", "audit_logs"]
+      endpoints: ["API-004", "API-005", "API-054", "API-062", "API-063"]
+    REQ-025:
+      tables: ["users", "teacher_class_assignments", "teacher_fee_head_permissions", "batches", "students", "attendance"]
+      endpoints: ["API-008", "API-015", "API-016", "API-017", "API-018", "API-067", "API-068"]
+    REQ-026:
+      tables: ["teacher_fee_head_permissions", "fee_heads", "fee_receipts", "student_fee_overrides", "audit_logs"]
+      endpoints: ["API-019", "API-020", "API-021", "API-026", "API-056", "API-064", "API-065"]
+    REQ-027:
+      tables: ["fee_receipts", "users"]
+      endpoints: ["API-020", "API-066"]
   edge_cases:
     EDGE-001:
       constraints: ["students.uq_students_institute_name_whatsapp", "students.parent_whatsapp CHECK"]
@@ -3635,3 +4467,60 @@ requirements_traceability:
     EDGE-022:
       constraints: ["institutes (plan_status, trial_ends_at, is_active) HTTP 403 lockout enforcement in auth_spec"]
       endpoints: ["API-001", "API-002", "API-037", "API-038"]
+    EDGE-023:
+      constraints: ["teacher_class_assignments batch_id scoping"]
+      endpoints: ["API-008", "API-015", "API-016", "API-017", "API-018", "API-067", "API-068"]
+    EDGE-024:
+      constraints: ["users.allow_multiple_classes max cap (false = 0 or 1, >=2 -> HTTP 422)"]
+      endpoints: ["API-063"]
+    EDGE-025:
+      constraints: ["users.can_collect_fees == false omission & HTTP 403"]
+      endpoints: ["API-019", "API-020", "API-021", "API-026", "API-066", "API-067", "API-068"]
+    EDGE-026:
+      constraints: ["teacher_fee_head_permissions check"]
+      endpoints: ["API-021", "API-056"]
+    EDGE-027:
+      constraints: ["Fee receipt immutability for teacher"]
+      endpoints: ["API-022", "API-023", "API-024", "API-025"]
+    EDGE-028:
+      constraints: ["Cross-tenant teacher assignment / fee head injection"]
+      endpoints: ["API-062", "API-063", "API-064", "API-065"]
+    EDGE-029:
+      constraints: ["Archived batch retained in teacher_class_assignments"]
+      endpoints: ["API-008", "API-054", "API-067"]
+    EDGE-030:
+      constraints: ["auth_spec.token_validation_rules (users.is_active & role DB check)"]
+      endpoints: ["API-002", "API-067", "API-068"]
+    EDGE-031:
+      constraints: ["Live DB check on users.can_collect_fees"]
+      endpoints: ["API-021", "API-066", "API-067", "API-068"]
+    EDGE-032:
+      constraints: ["fee_heads.is_active == false blocks new receipts"]
+      endpoints: ["API-021", "API-058"]
+    EDGE-033:
+      constraints: ["HTTP 409 when flipping allow_multiple_classes = false with >=2 classes"]
+      endpoints: ["API-005"]
+    EDGE-034:
+      constraints: ["Dynamic batch_id scoping on student transfer"]
+      endpoints: ["API-014", "API-068"]
+    EDGE-035:
+      constraints: ["HTTP 409 blocking school -> tuition downgrade with non-system heads/receipts"]
+      endpoints: ["API-055"]
+    EDGE-036:
+      constraints: ["HTTP 409 blocking second fee head in tuition mode"]
+      endpoints: ["API-057"]
+    EDGE-037:
+      constraints: ["student_fee_overrides opt-in check (no row = zero due)"]
+      endpoints: ["API-019", "API-028", "API-060"]
+    EDGE-038:
+      constraints: ["student_fee_overrides effective_from & is_enrolled = false"]
+      endpoints: ["API-019", "API-060", "API-061"]
+    EDGE-039:
+      constraints: ["Admin-only RBAC on student_fee_overrides"]
+      endpoints: ["API-059", "API-060", "API-061"]
+    EDGE-040:
+      constraints: ["Cross-tenant student_id/fee_head_id -> HTTP 404"]
+      endpoints: ["API-060", "API-061"]
+    EDGE-041:
+      constraints: ["fee_receipts.uq_fee_receipts_inst_idempotency"]
+      endpoints: ["API-021"]
