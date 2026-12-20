@@ -246,7 +246,19 @@ export function FeeHeadsPage() {
       setOverrideModalOpen(false);
       await loadOverrides();
     } catch (err) {
-      setOvFormError(err instanceof ApiError ? err.message : 'Unable to save override.');
+      if (err instanceof ApiError && err.status === 409) {
+        if (editingOverride) {
+          setOvFormError(
+            `${err.message} Because this override applies to a billed or past month, create a new prospective effective-dated override instead.`,
+          );
+        } else {
+          setOvFormError(
+            `Cannot create backdated or already-receipted override: ${err.message} Choose the 1st of the current IST month (${currentMonthIST()}-01) or a future unbilled month/session.`,
+          );
+        }
+      } else {
+        setOvFormError(err instanceof ApiError ? err.message : 'Unable to save override.');
+      }
     } finally {
       setOvSubmitting(false);
     }
@@ -687,8 +699,25 @@ export function FeeHeadsPage() {
       >
         <form onSubmit={handleOverrideSubmit} className="space-y-4">
           {ovFormError && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
-              {ovFormError}
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800 space-y-2">
+              <p>{ovFormError}</p>
+              {editingOverride && ovFormError.toLowerCase().includes('prospective') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const stuId = editingOverride.student_id;
+                    const headId = editingOverride.fee_head_id;
+                    setEditingOverride(null);
+                    setOvStudentId(stuId);
+                    setOvFeeHeadId(headId);
+                    setOvEffectiveFrom(`${currentMonthIST()}-01`);
+                    setOvFormError(null);
+                  }}
+                  className="inline-flex items-center rounded-lg border border-rose-300 bg-white px-3 min-h-[36px] text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                >
+                  Create New Prospective Override
+                </button>
+              )}
             </div>
           )}
           {!editingOverride && (
@@ -746,6 +775,9 @@ export function FeeHeadsPage() {
                   onChange={(e) => setOvEffectiveFrom(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
                 />
+                <p className="text-xs text-slate-500 mt-1">
+                  Defaults to the 1st of the current IST month ({currentMonthIST()}-01). Backdated months and already-receipted annual sessions are rejected by the server (HTTP 409).
+                </p>
               </div>
             </>
           )}

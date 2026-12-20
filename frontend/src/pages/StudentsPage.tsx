@@ -142,7 +142,9 @@ export function StudentsPage() {
     setParentName('');
     setParentWhatsapp('');
     setBatchId(defaultBatch?.id ?? '');
-    setMonthlyFee(defaultBatch ? String(defaultBatch.default_monthly_fee) : '');
+    setMonthlyFee(
+      defaultBatch?.default_monthly_fee != null ? String(defaultBatch.default_monthly_fee) : '',
+    );
     setFeeOverridden(false);
     setBillingCycleDay('5');
     setDateOfBirth('');
@@ -188,7 +190,7 @@ export function StudentsPage() {
   const handleBatchChange = (nextBatchId: string) => {
     setBatchId(nextBatchId);
     const chosen = batches.find((b) => b.id === nextBatchId);
-    if (chosen && (!feeOverridden || !editingStudent)) {
+    if (chosen && chosen.default_monthly_fee != null && (!feeOverridden || !editingStudent)) {
       setMonthlyFee(String(chosen.default_monthly_fee));
       setFeeOverridden(false);
     }
@@ -719,7 +721,8 @@ export function StudentsPage() {
                 </option>
                 {activeBatches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.batch_name} ({formatINR(b.default_monthly_fee)}/mo)
+                    {b.batch_name}
+                    {b.default_monthly_fee != null ? ` (${formatINR(b.default_monthly_fee)}/mo)` : ''}
                   </option>
                 ))}
               </select>

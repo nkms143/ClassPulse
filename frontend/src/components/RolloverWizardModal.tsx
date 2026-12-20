@@ -114,11 +114,11 @@ export function RolloverWizardModal({
       included: false,
       from_batch_id: b.id,
       from_batch_name: b.batch_name,
-      from_fee: b.default_monthly_fee,
+      from_fee: b.default_monthly_fee ?? 0,
       mode: 'new',
       to_batch_id: '',
       new_batch_name: `${b.batch_name} (2027-28)`,
-      new_default_monthly_fee: String(b.default_monthly_fee),
+      new_default_monthly_fee: String(b.default_monthly_fee ?? 0),
       archive_source_batch: false,
     }));
     setBatchMappings(initialMappings);

@@ -665,9 +665,13 @@ export function FeesPage() {
                               )}
                             </div>
                             <p className="text-xs text-slate-500">
-                              {row.batch_name} • {formatFeeMonth(row.fee_month)} • Due:{' '}
-                              {formatDisplayDate(row.due_date)} • Parent: {row.parent_name} (
-                              {formatWhatsAppDisplay(row.parent_whatsapp)})
+                              {row.batch_name} • {formatFeeMonth(row.fee_month)}
+                              {row.is_monthly === false && row.academic_year
+                                ? ` • Session: ${row.academic_year}`
+                                : ''}{' '}
+                              • Due:{' '}
+                              {row.due_date ? formatDisplayDate(row.due_date) : '—'} • Parent:{' '}
+                              {row.parent_name} ({formatWhatsAppDisplay(row.parent_whatsapp)})
                             </p>
                           </div>
 

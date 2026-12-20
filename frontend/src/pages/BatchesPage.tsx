@@ -73,7 +73,7 @@ export function BatchesPage() {
     setEditingBatch(batch);
     setBatchName(batch.batch_name);
     setScheduleDesc(batch.schedule_description ?? '');
-    setDefaultFee(String(batch.default_monthly_fee));
+    setDefaultFee(batch.default_monthly_fee != null ? String(batch.default_monthly_fee) : '');
     setAcademicYear(batch.academic_year ?? '');
     setIsActive(batch.is_active);
     setFormError(null);
@@ -261,7 +261,7 @@ export function BatchesPage() {
                           Default Fee
                         </p>
                         <p className="text-base font-bold text-slate-900">
-                          {formatINR(b.default_monthly_fee)}
+                          {b.default_monthly_fee != null ? formatINR(b.default_monthly_fee) : '—'}
                         </p>
                       </div>
                       <div>

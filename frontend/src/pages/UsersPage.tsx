@@ -540,7 +540,14 @@ export function UsersPage() {
             <select
               id="usr-role"
               value={role}
-              onChange={(e) => setRole(e.target.value as UserRole)}
+              onChange={(e) => {
+                const nextRole = e.target.value as UserRole;
+                setRole(nextRole);
+                if (nextRole !== 'teacher') {
+                  setAllowMultipleClasses(false);
+                  setCanCollectFees(false);
+                }
+              }}
               className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
             >
               <option value="admin">Admin (Full Access)</option>
@@ -548,6 +555,12 @@ export function UsersPage() {
               <option value="viewer">Viewer (Read-Only Auditor)</option>
               <option value="teacher">{terms.supervisor} (Teacher Portal)</option>
             </select>
+            {editingUser?.role === 'teacher' && role !== 'teacher' && (
+              <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Changing role from Teacher to {role} will reset teacher flags and clear existing
+                class assignments and fee-head permissions.
+              </p>
+            )}
           </div>
 
           {role === 'teacher' && (

@@ -9,9 +9,9 @@ import { Modal } from './Modal';
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
+    return `rcpt-${crypto.randomUUID()}`.slice(0, 100);
   }
-  return `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`.slice(0, 100);
 }
 
 export interface PaymentTarget {
@@ -154,7 +154,15 @@ export function RecordPaymentModal({
       onSuccess(receipt);
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(err.message);
+        if (err.status === 400 && err.errorCode === 'OVERPAYMENT_EXCEEDS_BALANCE') {
+          setErrorMsg(`Overpayment rejected: ${err.message}`);
+        } else if (err.status === 409) {
+          setErrorMsg(`Conflict (already fully paid or duplicate request): ${err.message}`);
+        } else if (err.status === 422) {
+          setErrorMsg(`Validation / exemption error: ${err.message}`);
+        } else {
+          setErrorMsg(err.message);
+        }
       } else {
         setErrorMsg('Failed to record payment. Please try again.');
       }

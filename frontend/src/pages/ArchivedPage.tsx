@@ -298,7 +298,7 @@ export function ArchivedPage() {
                           {b.schedule_description || 'No schedule description'}
                         </td>
                         <td className="py-3 px-3 text-right font-semibold text-slate-900">
-                          {formatINR(b.default_monthly_fee)}
+                          {b.default_monthly_fee != null ? formatINR(b.default_monthly_fee) : '—'}
                         </td>
                         <td className="py-3 px-3">
                           <StatusBadge value="Inactive" label="Archived" />
@@ -329,8 +329,8 @@ export function ArchivedPage() {
                       <div>
                         <p className="font-semibold text-slate-900">{b.batch_name}</p>
                         <p className="text-xs text-slate-500">
-                          {b.academic_year ? `AY ${b.academic_year}` : 'No academic year'} •{' '}
-                          {formatINR(b.default_monthly_fee)}/mo
+                          {b.academic_year ? `AY ${b.academic_year}` : 'No academic year'}
+                          {b.default_monthly_fee != null ? ` • ${formatINR(b.default_monthly_fee)}/mo` : ''}
                         </p>
                       </div>
                       <StatusBadge value="Inactive" label="Archived" />

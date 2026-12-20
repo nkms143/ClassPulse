@@ -160,7 +160,7 @@ export interface BatchItem {
   id: string;
   batch_name: string;
   schedule_description: string | null;
-  default_monthly_fee: number;
+  default_monthly_fee?: number;
   academic_year?: string | null;
   start_date?: string | null;
   is_active: boolean;
@@ -177,7 +177,7 @@ export interface BatchListResponse {
 export interface CreateBatchRequest {
   batch_name: string;
   schedule_description?: string;
-  default_monthly_fee: number;
+  default_monthly_fee?: number;
   academic_year?: string;
 }
 
@@ -193,7 +193,7 @@ export interface BatchCreateResponse {
   id: string;
   batch_name: string;
   schedule_description: string | null;
-  default_monthly_fee: number;
+  default_monthly_fee?: number;
   academic_year?: string | null;
   is_active: boolean;
   created_by: string;
@@ -206,7 +206,7 @@ export interface BatchUpdateResponse {
   id: string;
   batch_name: string;
   schedule_description: string | null;
-  default_monthly_fee: number;
+  default_monthly_fee?: number;
   academic_year?: string | null;
   is_active: boolean;
   updated_by: string;
@@ -381,7 +381,8 @@ export interface FeeLedgerItem {
   head_name?: string;
   is_monthly?: boolean;
   fee_month: string;
-  due_date: string;
+  academic_year: string | null;
+  due_date: string | null;
   is_overdue: boolean;
   amount_due: number;
   total_paid: number;
@@ -562,7 +563,8 @@ export interface DashboardOverdueStudent {
   head_name?: string;
   is_monthly?: boolean;
   fee_month: string;
-  due_date: string;
+  academic_year: string | null;
+  due_date: string | null;
   days_overdue: number;
   amount_due: number;
   amount_paid: number;

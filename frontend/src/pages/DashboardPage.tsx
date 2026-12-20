@@ -805,7 +805,7 @@ export function DashboardPage() {
                             {formatFeeMonth(item.fee_month)}
                           </td>
                           <td className="py-3 px-3 text-slate-700">
-                            {formatDisplayDate(item.due_date)}
+                            {item.due_date ? formatDisplayDate(item.due_date) : '—'}
                           </td>
                           <td className="py-3 px-3">
                             <StatusBadge value="Overdue" label={`${item.days_overdue} days`} />
@@ -897,7 +897,7 @@ export function DashboardPage() {
                         <div>
                           <span className="text-slate-500">Due: </span>
                           <span className="font-semibold text-slate-900">
-                            {formatDisplayDate(item.due_date)}
+                            {item.due_date ? formatDisplayDate(item.due_date) : '—'}
                           </span>
                         </div>
                         <div>

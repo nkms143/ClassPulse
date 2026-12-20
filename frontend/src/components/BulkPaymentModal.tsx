@@ -28,9 +28,9 @@ import { useToast } from './Toast';
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
+    return `bulk-${crypto.randomUUID()}`.slice(0, 100);
   }
-  return `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`.slice(0, 100);
 }
 
 function round2(n: number): number {
@@ -507,7 +507,19 @@ export function BulkPaymentModal({
       onSuccess(res);
     } catch (err) {
       if (err instanceof ApiError) {
-        setErrorMsg(err.message);
+        if (err.status === 400 && err.errorCode === 'OVERPAYMENT_EXCEEDS_BALANCE') {
+          setErrorMsg(`Overpayment rejected: ${err.message}`);
+        } else if (err.status === 409) {
+          setErrorMsg(
+            `Conflict (already paid, duplicate item, or inactive fee head): ${err.message}`,
+          );
+        } else if (err.status === 422) {
+          setErrorMsg(
+            `Validation / exemption error: ${err.message}`,
+          );
+        } else {
+          setErrorMsg(err.message);
+        }
       } else {
         setErrorMsg('Failed to record bulk payment. Please try again.');
       }
