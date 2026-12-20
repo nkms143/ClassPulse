@@ -10,8 +10,9 @@ MoneyDecimal = Annotated[
     PlainSerializer(lambda v: float(Decimal(v).quantize(Decimal("0.01"))), return_type=float, when_used="json"),
 ]
 
-CanonicalRoleType = Literal["super_admin", "admin", "operator", "viewer"]
-RoleType = Literal["admin", "operator", "viewer"]
+CanonicalRoleType = Literal["super_admin", "admin", "operator", "viewer", "teacher"]
+RoleType = Literal["admin", "operator", "viewer", "teacher"]
+InstituteType = Literal["tuition", "school"]
 PlanStatusType = Literal["Trial", "Active", "Suspended"]
 StudentStatusType = Literal["Active", "Inactive"]
 AttendanceStatusType = Literal["Present", "Absent", "Late"]
@@ -31,6 +32,10 @@ AuditEntityType = Literal[
     "exam_score",
     "non_billing_month",
     "rollover_run",
+    "fee_head",
+    "student_fee_override",
+    "teacher_class_assignment",
+    "teacher_fee_head_permission",
 ]
 AuditActionType = Literal[
     "CREATE",
@@ -45,6 +50,14 @@ AuditActionType = Literal[
     "INSTITUTE_ACTIVATED",
     "INSTITUTE_SUSPENDED",
     "TRIAL_EXTENDED",
+    "PASSWORD_RESET",
+    "TEACHER_FLAGS_UPDATED",
+    "CLASS_ASSIGNED",
+    "CLASS_UNASSIGNED",
+    "FEE_HEAD_PERMISSION_UPDATED",
+    "OVERRIDE_UPSERTED",
+    "INSTITUTE_TYPE_UPDATED",
+    "ROLLOVER_EXECUTED",
 ]
 
 EMAIL_REGEX = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"

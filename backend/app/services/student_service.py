@@ -1,7 +1,9 @@
 """Student directory, enrollment, and deactivation service (REQ-004, REQ-005, REQ-015)."""
 
 import calendar
+import logging
 from datetime import date, timedelta
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import status
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.core.utils import escape_ilike, normalize_name, normalize_whitespace, now_ist, today_ist
 from app.models.batch import Batch
+from app.models.institute import Institute
 from app.models.message_log import MessageLog
 from app.models.student import Student
 from app.models.student_fee_history import StudentFeeHistory
@@ -32,6 +35,50 @@ from app.schemas.student import (
     StudentUpdateResponse,
 )
 from app.services.audit_service import add_audit_log
+
+logger = logging.getLogger("classpulse")
+
+
+def _handle_student_integrity_error(exc: IntegrityError) -> AppException:
+    """Map PostgreSQL IntegrityError accurately without masking non-duplicate failures."""
+    orig = getattr(exc, "orig", None)
+    constraint_name = getattr(orig, "constraint_name", None) or getattr(
+        getattr(orig, "diag", None), "constraint_name", None
+    )
+    err_text = f"{constraint_name or ''} {orig or exc}".lower()
+
+    if (
+        "uq_students_institute_name_whatsapp" in err_text
+        or "uq_students_normalized_name_whatsapp" in err_text
+    ):
+        return AppException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate student with same full_name and parent_whatsapp.",
+            error_code="DUPLICATE_STUDENT",
+        )
+    if "uq_students_student_code" in err_text:
+        return AppException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Student code conflict occurred; please retry.",
+            error_code="DUPLICATE_STUDENT_CODE",
+        )
+
+    logger.error(
+        "Student IntegrityError (constraint=%s): %s",
+        constraint_name,
+        orig or exc,
+    )
+    if "check" in err_text or "ck_" in err_text or "monthly_fee_amount" in err_text:
+        return AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Student data violates database validation constraints.",
+            error_code="CONSTRAINT_VIOLATION",
+        )
+    return AppException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Unable to save student due to a database integrity constraint.",
+        error_code="INTEGRITY_ERROR",
+    )
 
 
 async def list_students(
@@ -186,6 +233,18 @@ async def create_student(
                 if payload.monthly_fee_amount is not None
                 else batch.default_monthly_fee
             )
+            if fee_amount <= Decimal("0.00"):
+                inst_type = (
+                    await db.execute(
+                        select(Institute.institute_type).where(Institute.id == actor.institute_id)
+                    )
+                ).scalar_one_or_none()
+                if inst_type != "school":
+                    raise AppException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Monthly fee must be greater than 0 in tuition mode",
+                        error_code="VALIDATION_ERROR",
+                    )
             now = now_ist()
             student = Student(
                 institute_id=actor.institute_id,
@@ -236,11 +295,7 @@ async def create_student(
                 },
             )
     except IntegrityError as exc:
-        raise AppException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Duplicate student with same full_name and parent_whatsapp.",
-            error_code="DUPLICATE_STUDENT",
-        ) from exc
+        raise _handle_student_integrity_error(exc) from exc
 
     return StudentCreateResponse(
         id=student.id,
@@ -326,6 +381,18 @@ async def update_student(
                 changed_fields.append("batch_id")
 
             if payload.monthly_fee_amount is not None:
+                if payload.monthly_fee_amount <= Decimal("0.00"):
+                    inst_type = (
+                        await db.execute(
+                            select(Institute.institute_type).where(Institute.id == actor.institute_id)
+                        )
+                    ).scalar_one_or_none()
+                    if inst_type != "school":
+                        raise AppException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Monthly fee must be greater than 0 in tuition mode",
+                            error_code="VALIDATION_ERROR",
+                        )
                 student.monthly_fee_amount = payload.monthly_fee_amount
                 changed_fields.append("monthly_fee_amount")
 
@@ -426,11 +493,7 @@ async def update_student(
                 metadata={"changed_fields": changed_fields, "status": student.status},
             )
     except IntegrityError as exc:
-        raise AppException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Duplicate student with same full_name and parent_whatsapp.",
-            error_code="DUPLICATE_STUDENT",
-        ) from exc
+        raise _handle_student_integrity_error(exc) from exc
 
     return StudentUpdateResponse(
         id=student.id,

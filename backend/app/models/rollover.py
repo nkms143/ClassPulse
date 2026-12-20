@@ -105,8 +105,8 @@ class StudentPromotion(Base):
             "action IN ('promote', 'retain', 'graduate', 'dropout')",
             name="ck_student_promotions_action",
         ),
-        CheckConstraint("from_fee > 0", name="ck_student_promotions_from_fee"),
-        CheckConstraint("to_fee IS NULL OR to_fee > 0", name="ck_student_promotions_to_fee"),
+        CheckConstraint("from_fee >= 0", name="ck_student_promotions_from_fee"),
+        CheckConstraint("to_fee IS NULL OR to_fee >= 0", name="ck_student_promotions_to_fee"),
         Index("idx_student_promotions_run", "run_id"),
         Index("idx_student_promotions_inst_student", "institute_id", "student_id"),
     )

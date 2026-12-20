@@ -79,7 +79,7 @@ class Student(Base):
         ),
         CheckConstraint("LENGTH(BTRIM(parent_name)) >= 2", name="ck_students_parent_name"),
         CheckConstraint("parent_whatsapp ~ '^[0-9]{10}$'", name="ck_students_parent_whatsapp"),
-        CheckConstraint("monthly_fee_amount > 0", name="ck_students_monthly_fee_amount"),
+        CheckConstraint("monthly_fee_amount >= 0", name="ck_students_monthly_fee_amount"),
         CheckConstraint("billing_cycle_day BETWEEN 1 AND 31", name="ck_students_billing_cycle_day"),
         CheckConstraint("status IN ('Active', 'Inactive')", name="ck_students_status"),
         Index("uq_students_student_code", "student_code", unique=True),

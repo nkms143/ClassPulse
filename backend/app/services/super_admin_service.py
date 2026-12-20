@@ -1,6 +1,7 @@
 """Platform Super Admin service for Flow A provisioning & institute lifecycle (REQ-018, REQ-019, REQ-021)."""
 
 from datetime import timedelta
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import status
@@ -16,6 +17,7 @@ from app.core.utils import (
     normalize_whitespace,
     now_ist,
 )
+from app.models.fee_head import FeeHead
 from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
 from app.models.student import Student
@@ -187,6 +189,22 @@ async def create_institute_with_admin(
                 updated_at=now,
             )
             db.add(admin_user)
+            await db.flush()
+
+            db.add(
+                FeeHead(
+                    institute_id=institute.id,
+                    head_name="Tuition Fee",
+                    default_amount=Decimal("1000.00"),
+                    is_monthly=True,
+                    is_system_default=True,
+                    is_active=True,
+                    created_by=actor.id,
+                    updated_by=actor.id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
             await db.flush()
 
             add_audit_log(

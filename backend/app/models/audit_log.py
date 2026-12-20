@@ -58,18 +58,20 @@ class AuditLog(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "actor_role IN ('super_admin', 'admin', 'operator', 'viewer')",
+            "actor_role IN ('super_admin', 'admin', 'operator', 'viewer', 'teacher')",
             name="ck_audit_logs_actor_role",
         ),
         CheckConstraint(
             "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', "
-            "'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run')",
+            "'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run', "
+            "'fee_head', 'student_fee_override', 'teacher_class_assignment', 'teacher_fee_head_permission')",
             name="ck_audit_logs_entity_type",
         ),
         CheckConstraint(
             "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', "
             "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', "
-            "'TRIAL_EXTENDED', 'PASSWORD_RESET')",
+            "'TRIAL_EXTENDED', 'PASSWORD_RESET', 'TEACHER_FLAGS_UPDATED', 'CLASS_ASSIGNED', 'CLASS_UNASSIGNED', "
+            "'FEE_HEAD_PERMISSION_UPDATED', 'OVERRIDE_UPSERTED', 'INSTITUTE_TYPE_UPDATED', 'ROLLOVER_EXECUTED')",
             name="ck_audit_logs_action",
         ),
         Index("idx_audit_logs_entity", "entity_type", "entity_id"),

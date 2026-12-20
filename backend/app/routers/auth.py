@@ -64,7 +64,7 @@ async def login(
 @router.get("/me", response_model=AuthMeResponse, status_code=status.HTTP_200_OK)
 async def get_me(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles("super_admin", "admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("super_admin", "admin", "operator", "viewer", "teacher")),
 ) -> AuthMeResponse:
     """Return currently authenticated user profile and institute lifecycle status (REQ-001, REQ-017, REQ-021, API-002)."""
     return await get_auth_me(db, current_user)

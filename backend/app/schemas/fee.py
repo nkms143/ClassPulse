@@ -45,8 +45,12 @@ class FeeLedgerStudentItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    academic_year: str | None = None
+    fee_head_id: UUID | None = None
+    head_name: str = "Tuition Fee"
+    is_monthly: bool = True
     fee_month: str
-    due_date: date
+    due_date: date | None = None
     is_overdue: bool
     amount_due: MoneyDecimal
     total_paid: MoneyDecimal
@@ -76,6 +80,8 @@ class FeeReceiptListItem(BaseModel):
     student_name: str
     batch_id: UUID
     batch_name: str
+    fee_head_id: UUID | None = None
+    head_name: str = "Tuition Fee"
     fee_month: str
     amount_due: MoneyDecimal
     amount_paid: MoneyDecimal
@@ -106,6 +112,8 @@ class FeeReceiptCreateRequest(BaseModel):
     """POST /api/v1/fees/receipts payload (API-021)."""
 
     student_id: UUID
+    fee_head_id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
     fee_month: str = Field(pattern=FEE_MONTH_REGEX)
     amount_paid: Decimal = Field(gt=0, le=1000000, decimal_places=2)
     discount_amount: Decimal = Field(default=Decimal("0.00"), ge=0, le=1000000, decimal_places=2)
@@ -133,7 +141,10 @@ class FeeReceiptCreateResponse(BaseModel):
     student_name: str
     batch_id: UUID
     batch_name: str
+    fee_head_id: UUID | None = None
+    head_name: str = "Tuition Fee"
     fee_month: str
+    idempotency_key: str | None = None
     amount_due: MoneyDecimal
     amount_paid: MoneyDecimal
     discount_amount: MoneyDecimal = Decimal("0.00")
@@ -199,3 +210,57 @@ class PriorDuesResponse(BaseModel):
     total_prior_due_amount: MoneyDecimal
     total_students_with_prior_dues: int
     items: list[PriorDueStudentItem]
+
+
+class BulkFeeReceiptItemRequest(BaseModel):
+    """Single line item inside POST /api/v1/fees/receipts/bulk."""
+
+    fee_head_id: UUID
+    fee_month: str = Field(pattern=FEE_MONTH_REGEX)
+    amount_paid: Decimal = Field(gt=0, le=1000000, decimal_places=2)
+    discount_amount: Decimal = Field(default=Decimal("0.00"), ge=0, le=1000000, decimal_places=2)
+    discount_reason: str | None = Field(default=None, max_length=255)
+
+
+class BulkFeeReceiptCreateRequest(BaseModel):
+    """POST /api/v1/fees/receipts/bulk payload."""
+
+    student_id: UUID
+    payment_mode: PaymentModeType
+    transaction_ref_no: str | None = Field(default=None, max_length=100)
+    payment_date: date
+    remarks: str | None = Field(default=None, max_length=500)
+    idempotency_key: str = Field(min_length=1, max_length=100)
+    items: list[BulkFeeReceiptItemRequest] = Field(min_length=1, max_length=36)
+
+    @field_validator("payment_date", mode="before")
+    @classmethod
+    def validate_date_format(cls, v: object) -> object:
+        if isinstance(v, str) and not STRICT_DATE_RE.fullmatch(v):
+            raise ValueError("payment_date must follow YYYY-MM-DD format")
+        return v
+
+    @field_validator("idempotency_key", mode="before")
+    @classmethod
+    def validate_idempotency_key(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            if not stripped:
+                raise ValueError("idempotency_key cannot be blank")
+            return stripped
+        return v
+
+
+class BulkFeeReceiptResponse(BaseModel):
+    """POST /api/v1/fees/receipts/bulk response."""
+
+    student_id: UUID
+    total_paid: MoneyDecimal
+    receipt_count: int
+    receipts: list[FeeReceiptCreateResponse]
+
+
+class BulkReceiptPdfRequest(BaseModel):
+    """POST /api/v1/fees/receipts/bulk-pdf payload."""
+
+    receipt_ids: list[UUID] = Field(min_length=1, max_length=36)

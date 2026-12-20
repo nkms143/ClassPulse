@@ -6,6 +6,7 @@ logger = logging.getLogger(__name__)
 
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import cast
 
 from fastapi import BackgroundTasks, status
@@ -24,6 +25,7 @@ from app.core.security import (
     verify_password_async,
 )
 from app.core.utils import normalize_whitespace, now_ist
+from app.models.fee_head import FeeHead
 from app.models.institute import Institute
 from app.models.registration_otp import RegistrationOtp
 from app.models.user import User
@@ -42,7 +44,7 @@ from app.schemas.auth import (
     RegisterInstituteVerifyRequest,
     RegisterInstituteVerifyResponse,
 )
-from app.schemas.common import CanonicalRoleType, PlanStatusType
+from app.schemas.common import CanonicalRoleType, InstituteType, PlanStatusType
 from app.services.audit_service import add_audit_log
 from app.services.email_service import (
     send_password_changed_alert,
@@ -81,7 +83,8 @@ async def authenticate_user(db: AsyncSession, payload: LoginRequest) -> LoginRes
             error_code="INVALID_CREDENTIALS",
         )
 
-    if user.role in ("admin", "operator", "viewer"):
+    institute: Institute | None = None
+    if user.institute_id is not None:
         inst_result = await db.execute(
             select(Institute).where(Institute.id == user.institute_id)
         )
@@ -96,11 +99,24 @@ async def authenticate_user(db: AsyncSession, payload: LoginRequest) -> LoginRes
         institute_id=user.institute_id,
         token_version=getattr(user, "token_version", 1) or 1,
     )
+    user_summary = AuthUserSummary(
+        id=user.id,
+        full_name=user.full_name,
+        email=user.email,
+        role=cast(CanonicalRoleType, user.role),
+        institute_id=user.institute_id,
+        institute_type=cast(InstituteType, getattr(institute, "institute_type", "tuition"))
+        if institute is not None
+        else None,
+        allow_multiple_classes=bool(getattr(user, "allow_multiple_classes", False)),
+        can_collect_fees=bool(getattr(user, "can_collect_fees", False)),
+        is_active=user.is_active,
+    )
     return LoginResponse(
         access_token=token,
         token_type="bearer",
         expires_in=expires_in,
-        user=AuthUserSummary.model_validate(user),
+        user=user_summary,
     )
 
 
@@ -121,6 +137,11 @@ async def get_auth_me(db: AsyncSession, current_user: User) -> AuthMeResponse:
         role=cast(CanonicalRoleType, current_user.role),
         institute_id=current_user.institute_id,
         institute_name=institute.institute_name if institute is not None else None,
+        institute_type=cast(InstituteType, getattr(institute, "institute_type", "tuition"))
+        if institute is not None
+        else None,
+        allow_multiple_classes=bool(getattr(current_user, "allow_multiple_classes", False)),
+        can_collect_fees=bool(getattr(current_user, "can_collect_fees", False)),
         plan_status=cast(PlanStatusType, institute.plan_status) if institute is not None else None,
         trial_ends_at=institute.trial_ends_at if institute is not None else None,
         is_active=current_user.is_active,
@@ -372,6 +393,22 @@ async def verify_and_register_institute(
             admin_user.created_by = admin_user.id
             admin_user.updated_by = admin_user.id
             otp_row.updated_by = admin_user.id
+
+            # Auto-create system 'Tuition Fee' head
+            db.add(
+                FeeHead(
+                    institute_id=institute.id,
+                    head_name="Tuition Fee",
+                    default_amount=Decimal("1000.00"),
+                    is_monthly=True,
+                    is_system_default=True,
+                    is_active=True,
+                    created_by=admin_user.id,
+                    updated_by=admin_user.id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
 
             add_audit_log(
                 db,

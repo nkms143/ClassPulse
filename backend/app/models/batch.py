@@ -64,7 +64,7 @@ class Batch(Base):
 
     __table_args__ = (
         CheckConstraint("LENGTH(BTRIM(batch_name)) >= 2", name="ck_batches_batch_name"),
-        CheckConstraint("default_monthly_fee > 0", name="ck_batches_default_monthly_fee"),
+        CheckConstraint("default_monthly_fee >= 0", name="ck_batches_default_monthly_fee"),
         CheckConstraint(
             "academic_year IS NULL OR academic_year ~ '^[0-9]{4}-[0-9]{2}$'",
             name="ck_batches_academic_year",

@@ -74,7 +74,7 @@ class StudentCreateRequest(BaseModel):
     parent_name: str = Field(min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX)
     parent_whatsapp: str = Field(min_length=10, max_length=20)
     batch_id: UUID
-    monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
+    monthly_fee_amount: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
     billing_cycle_day: int = Field(ge=1, le=31)
     date_of_birth: date | None = None
     enrollment_date: date
@@ -146,7 +146,7 @@ class StudentUpdateRequest(BaseModel):
     )
     parent_whatsapp: str | None = Field(default=None, min_length=10, max_length=20)
     batch_id: UUID | None = None
-    monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
+    monthly_fee_amount: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
     billing_cycle_day: int | None = Field(default=None, ge=1, le=31)
     date_of_birth: date | None = None
     enrollment_date: date | None = None

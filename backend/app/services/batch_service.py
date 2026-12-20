@@ -1,5 +1,6 @@
 """Batch / Class master service (REQ-003, REQ-015)."""
 
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import status
@@ -10,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.core.utils import normalize_name, normalize_whitespace, now_ist
 from app.models.batch import Batch
+from app.models.institute import Institute
 from app.models.student import Student
+from app.models.teacher_assignment import TeacherClassAssignment
 from app.models.user import User
 from app.schemas.batch import (
     BatchCreateRequest,
@@ -19,13 +22,20 @@ from app.schemas.batch import (
     BatchListResponse,
     BatchUpdateRequest,
     BatchUpdateResponse,
+    TeacherBatchItem,
+    TeacherBatchListResponse,
 )
 from app.services.audit_service import add_audit_log
 
 
 async def list_batches(
-    db: AsyncSession, *, institute_id: UUID, is_active: bool | None
-) -> BatchListResponse:
+    db: AsyncSession,
+    *,
+    institute_id: UUID,
+    is_active: bool | None,
+    academic_year: str | None = None,
+    teacher_id: UUID | None = None,
+) -> BatchListResponse | TeacherBatchListResponse:
     """List batches scoped to current_user.institute_id with active student count (API-008)."""
     active_count_subq = (
         select(Student.batch_id, func.count(Student.id).label("active_count"))
@@ -43,15 +53,44 @@ async def list_batches(
         .where(Batch.institute_id == institute_id)
         .order_by(Batch.is_active.desc(), Batch.batch_name.asc())
     )
+    if teacher_id is not None:
+        assigned_subq = (
+            select(TeacherClassAssignment.batch_id)
+            .where(
+                TeacherClassAssignment.institute_id == institute_id,
+                TeacherClassAssignment.user_id == teacher_id,
+            )
+            .subquery()
+        )
+        stmt = stmt.where(Batch.id.in_(select(assigned_subq.c.batch_id)))
     if is_active is not None:
         stmt = stmt.where(Batch.is_active == is_active)
+    if academic_year is not None:
+        stmt = stmt.where(Batch.academic_year == academic_year)
 
     rows = (await db.execute(stmt)).all()
+    if teacher_id is not None:
+        t_items = [
+            TeacherBatchItem(
+                id=batch.id,
+                batch_name=batch.batch_name,
+                schedule_description=batch.schedule_description,
+                academic_year=getattr(batch, "academic_year", None),
+                is_active=batch.is_active,
+                active_student_count=int(active_count),
+                created_at=batch.created_at,
+                updated_at=batch.updated_at,
+            )
+            for batch, active_count in rows
+        ]
+        return TeacherBatchListResponse(items=t_items, total=len(t_items))
+
     items = [
         BatchListItem(
             id=batch.id,
             batch_name=batch.batch_name,
             schedule_description=batch.schedule_description,
+            academic_year=getattr(batch, "academic_year", None),
             default_monthly_fee=batch.default_monthly_fee,
             is_active=batch.is_active,
             active_student_count=int(active_count),
@@ -77,6 +116,19 @@ async def create_batch(
 
     try:
         async with db.begin():
+            if payload.default_monthly_fee <= Decimal("0.00"):
+                inst_type = (
+                    await db.execute(
+                        select(Institute.institute_type).where(Institute.id == actor.institute_id)
+                    )
+                ).scalar_one_or_none()
+                if inst_type != "school":
+                    raise AppException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Monthly fee must be greater than 0 in tuition mode",
+                        error_code="VALIDATION_ERROR",
+                    )
+
             existing = (
                 await db.execute(
                     select(Batch.id).where(
@@ -202,6 +254,18 @@ async def update_batch(
                 changed_fields.append("schedule_description")
 
             if payload.default_monthly_fee is not None:
+                if payload.default_monthly_fee <= Decimal("0.00"):
+                    inst_type = (
+                        await db.execute(
+                            select(Institute.institute_type).where(Institute.id == actor.institute_id)
+                        )
+                    ).scalar_one_or_none()
+                    if inst_type != "school":
+                        raise AppException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Monthly fee must be greater than 0 in tuition mode",
+                            error_code="VALIDATION_ERROR",
+                        )
                 batch.default_monthly_fee = payload.default_monthly_fee
                 changed_fields.append("default_monthly_fee")
 

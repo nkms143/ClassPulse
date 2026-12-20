@@ -61,7 +61,7 @@ async def get_current_user(
         token_role = str(payload["role"])
         raw_inst = payload.get("institute_id")
         token_institute_id = UUID(str(raw_inst)) if raw_inst is not None else None
-        raw_tv = payload.get("token_version", 1)
+        raw_tv = payload["token_version"]
         if isinstance(raw_tv, bool) or not isinstance(raw_tv, int):
             raise ValueError("Invalid token_version claim")
         token_version = raw_tv
@@ -115,7 +115,7 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    if user.role in ("admin", "operator", "viewer"):
+    if user.institute_id is not None:
         if not has_joined_institute:
             inst_result = await db.execute(
                 select(Institute).where(Institute.id == user.institute_id)

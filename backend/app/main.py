@@ -18,6 +18,7 @@ from app.routers import (
     batches,
     dashboard,
     exams,
+    fee_heads,
     fees,
     health,
     messages,
@@ -26,6 +27,7 @@ from app.routers import (
     settings as settings_router,
     students,
     super_admin,
+    teachers,
     users,
 )
 from app.services.seed_service import seed_startup_data
@@ -108,6 +110,8 @@ def create_app() -> FastAPI:
     app.include_router(messages.router, prefix=prefix)
     app.include_router(exams.router, prefix=prefix)
     app.include_router(rollover.router, prefix=prefix)
+    app.include_router(fee_heads.router, prefix=prefix)
+    app.include_router(teachers.router, prefix=prefix)
 
     return app
 

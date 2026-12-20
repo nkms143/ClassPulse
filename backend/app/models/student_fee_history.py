@@ -50,7 +50,7 @@ class StudentFeeHistory(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("monthly_fee_amount > 0", name="ck_student_fee_history_monthly_fee"),
+        CheckConstraint("monthly_fee_amount >= 0", name="ck_student_fee_history_monthly_fee"),
         CheckConstraint(
             "EXTRACT(DAY FROM effective_from) = 1",
             name="ck_student_fee_history_effective_from",

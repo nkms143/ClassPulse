@@ -3,13 +3,14 @@
 from uuid import UUID
 
 from fastapi import status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.security import hash_password_async
 from app.core.utils import escape_ilike, normalize_whitespace, now_ist
+from app.models.teacher_assignment import TeacherClassAssignment, TeacherFeeHeadPermission
 from app.models.user import User
 from app.schemas.user import (
     UserCreateRequest,
@@ -68,6 +69,12 @@ async def create_user(
     db: AsyncSession, payload: UserCreateRequest, actor: User
 ) -> UserCreateResponse:
     """Create a new staff/auditor user account atomically with audit trail."""
+    if payload.role != "teacher" and (payload.allow_multiple_classes or payload.can_collect_fees):
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="allow_multiple_classes and can_collect_fees can only be enabled for teacher role.",
+            error_code="INVALID_TEACHER_FLAGS",
+        )
     normalized_email = payload.email.strip().lower()
     cleaned_name = normalize_whitespace(payload.full_name)
 
@@ -90,6 +97,8 @@ async def create_user(
                 email=normalized_email,
                 password_hash=await hash_password_async(payload.password),
                 role=payload.role,
+                allow_multiple_classes=payload.allow_multiple_classes,
+                can_collect_fees=payload.can_collect_fees,
                 is_active=True,
                 created_by=actor.id,
                 updated_by=actor.id,
@@ -143,6 +152,19 @@ async def update_user(
 
         action = "UPDATE"
         changed_fields: list[str] = []
+        extra_metadata: dict[str, object] = {}
+
+        old_role = user.role
+        target_role = payload.role if payload.role is not None else old_role
+
+        if target_role != "teacher" and (
+            payload.allow_multiple_classes is True or payload.can_collect_fees is True
+        ):
+            raise AppException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="allow_multiple_classes and can_collect_fees can only be enabled for teacher role.",
+                error_code="INVALID_TEACHER_FLAGS",
+            )
 
         if payload.full_name is not None:
             user.full_name = normalize_whitespace(payload.full_name)
@@ -150,6 +172,84 @@ async def update_user(
         if payload.role is not None:
             user.role = payload.role
             changed_fields.append("role")
+
+        if old_role == "teacher" and target_role != "teacher":
+            user.allow_multiple_classes = False
+            user.can_collect_fees = False
+            changed_fields.extend(["allow_multiple_classes", "can_collect_fees"])
+
+            removed_class_ids = [
+                str(rid)
+                for rid in (
+                    await db.execute(
+                        select(TeacherClassAssignment.id).where(
+                            TeacherClassAssignment.institute_id == actor.institute_id,
+                            TeacherClassAssignment.user_id == user.id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+            removed_perm_ids = [
+                str(pid)
+                for pid in (
+                    await db.execute(
+                        select(TeacherFeeHeadPermission.id).where(
+                            TeacherFeeHeadPermission.institute_id == actor.institute_id,
+                            TeacherFeeHeadPermission.user_id == user.id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+            if removed_class_ids:
+                await db.execute(
+                    delete(TeacherClassAssignment).where(
+                        TeacherClassAssignment.institute_id == actor.institute_id,
+                        TeacherClassAssignment.user_id == user.id,
+                    )
+                )
+            if removed_perm_ids:
+                await db.execute(
+                    delete(TeacherFeeHeadPermission).where(
+                        TeacherFeeHeadPermission.institute_id == actor.institute_id,
+                        TeacherFeeHeadPermission.user_id == user.id,
+                    )
+                )
+            extra_metadata["reset_teacher_flags"] = True
+            extra_metadata["removed_class_assignment_ids"] = removed_class_ids
+            extra_metadata["removed_fee_head_permission_ids"] = removed_perm_ids
+            action = "TEACHER_FLAGS_UPDATED"
+
+        if payload.allow_multiple_classes is not None:
+            if payload.allow_multiple_classes is False and target_role == "teacher":
+                assigned_count = (
+                    await db.execute(
+                        select(func.count(TeacherClassAssignment.id)).where(
+                            TeacherClassAssignment.institute_id == actor.institute_id,
+                            TeacherClassAssignment.user_id == user.id,
+                        )
+                    )
+                ).scalar_one()
+                if int(assigned_count) >= 2:
+                    raise AppException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Cannot disable allow_multiple_classes while 2 or more classes are assigned.",
+                        error_code="TEACHER_MULTIPLE_CLASSES_ASSIGNED",
+                    )
+            if payload.allow_multiple_classes != getattr(user, "allow_multiple_classes", False):
+                action = "TEACHER_FLAGS_UPDATED"
+            user.allow_multiple_classes = payload.allow_multiple_classes
+            if "allow_multiple_classes" not in changed_fields:
+                changed_fields.append("allow_multiple_classes")
+        if payload.can_collect_fees is not None:
+            if payload.can_collect_fees != getattr(user, "can_collect_fees", False):
+                action = "TEACHER_FLAGS_UPDATED"
+            user.can_collect_fees = payload.can_collect_fees
+            if "can_collect_fees" not in changed_fields:
+                changed_fields.append("can_collect_fees")
         if payload.password is not None:
             user.password_hash = await hash_password_async(payload.password)
             user.token_version = (getattr(user, "token_version", 1) or 1) + 1
@@ -169,7 +269,12 @@ async def update_user(
             entity_type="user",
             entity_id=user.id,
             action=action,
-            metadata={"changed_fields": changed_fields, "role": user.role, "is_active": user.is_active},
+            metadata={
+                "changed_fields": changed_fields,
+                "role": user.role,
+                "is_active": user.is_active,
+                **extra_metadata,
+            },
         )
 
     return UserUpdateResponse.model_validate(user)

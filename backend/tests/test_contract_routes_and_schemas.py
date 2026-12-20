@@ -53,7 +53,7 @@ def test_openapi_response_keys_and_status_codes_match_contract() -> None:
             continue  # Immutability guard endpoints always return 403
         path_item = openapi["paths"][ep["path"]]
         op = path_item[ep["method"].lower()]
-        expected_status = str(ep["success_response"]["status_code"])
+        expected_status = str(ep["success_response"]["status_code"]).split()[0]
         assert expected_status in op["responses"], (
             f"{ep['id']} missing status {expected_status} in OpenAPI"
         )

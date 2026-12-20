@@ -13,6 +13,7 @@ from app.core.utils import build_whatsapp_url, now_ist, today_ist
 from app.models.attendance import Attendance
 from app.models.batch import Batch
 from app.models.student import Student
+from app.models.teacher_assignment import TeacherClassAssignment
 from app.models.user import User
 from app.schemas.attendance import (
     AbsentAlertResponse,
@@ -55,10 +56,27 @@ async def get_attendance_sheet(
             error_code="BATCH_NOT_FOUND",
         )
 
+    if actor.role == "teacher":
+        assigned = (
+            await db.execute(
+                select(TeacherClassAssignment.id).where(
+                    TeacherClassAssignment.institute_id == actor.institute_id,
+                    TeacherClassAssignment.user_id == actor.id,
+                    TeacherClassAssignment.batch_id == batch_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if assigned is None:
+            raise AppException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not assigned to this class.",
+                error_code="FORBIDDEN",
+            )
+
     is_editable = True
     if actor.role == "viewer":
         is_editable = False
-    elif actor.role == "operator" and attendance_date < (today - timedelta(days=1)):
+    elif actor.role in ("operator", "teacher") and attendance_date < (today - timedelta(days=1)):
         is_editable = False
 
     batch_start_date = getattr(batch, "start_date", None)
@@ -130,10 +148,10 @@ async def bulk_upsert_attendance(
             error_code="FUTURE_ATTENDANCE_DATE",
         )
 
-    if actor.role == "operator" and payload.attendance_date < (today - timedelta(days=1)):
+    if actor.role in ("operator", "teacher") and payload.attendance_date < (today - timedelta(days=1)):
         raise AppException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Operators may only mark or edit attendance for today and yesterday.",
+            detail="Operators and teachers may only mark or edit attendance for today and yesterday.",
             error_code="DATE_WINDOW_FORBIDDEN",
         )
 
@@ -151,6 +169,22 @@ async def bulk_upsert_attendance(
                 detail="Batch not found.",
                 error_code="BATCH_NOT_FOUND",
             )
+        if actor.role == "teacher":
+            assigned = (
+                await db.execute(
+                    select(TeacherClassAssignment.id).where(
+                        TeacherClassAssignment.institute_id == actor.institute_id,
+                        TeacherClassAssignment.user_id == actor.id,
+                        TeacherClassAssignment.batch_id == payload.batch_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if assigned is None:
+                raise AppException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You are not assigned to this class.",
+                    error_code="FORBIDDEN",
+                )
 
         sorted_records = sorted(payload.records, key=lambda rec: str(rec.student_id))
         requested_ids = [rec.student_id for rec in sorted_records]
@@ -288,6 +322,7 @@ async def list_attendance_logs(
     alert_sent: bool | None,
     page: int,
     page_size: int,
+    teacher_id: UUID | None = None,
 ) -> AttendanceListResponse:
     """List searchable, filterable attendance history scoped to institute_id (API-017)."""
     if date_from is not None and date_to is not None and date_from > date_to:
@@ -298,6 +333,24 @@ async def list_attendance_logs(
         )
 
     conditions = [Attendance.institute_id == institute_id]
+    if teacher_id is not None:
+        assigned_batch_ids = (
+            await db.execute(
+                select(TeacherClassAssignment.batch_id).where(
+                    TeacherClassAssignment.institute_id == institute_id,
+                    TeacherClassAssignment.user_id == teacher_id,
+                )
+            )
+        ).scalars().all()
+        if batch_id is not None and batch_id not in assigned_batch_ids:
+            raise AppException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not assigned to this class.",
+                error_code="FORBIDDEN",
+            )
+        if not assigned_batch_ids:
+            return AttendanceListResponse(items=[], total=0, page=page, page_size=page_size)
+        conditions.append(Attendance.batch_id.in_(assigned_batch_ids))
     if date_from is not None:
         conditions.append(Attendance.attendance_date >= date_from)
     if date_to is not None:
@@ -381,6 +434,22 @@ async def send_absent_alert(
             )
 
         att, student, batch = row
+        if actor.role == "teacher":
+            assigned = (
+                await db.execute(
+                    select(TeacherClassAssignment.id).where(
+                        TeacherClassAssignment.institute_id == actor.institute_id,
+                        TeacherClassAssignment.user_id == actor.id,
+                        TeacherClassAssignment.batch_id == att.batch_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if assigned is None:
+                raise AppException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You are not assigned to this class.",
+                    error_code="FORBIDDEN",
+                )
         if att.status != "Absent":
             raise AppException(
                 status_code=status.HTTP_400_BAD_REQUEST,

@@ -98,7 +98,7 @@ class RolloverBatchMapping(BaseModel):
     from_batch_id: UUID
     to_batch_id: UUID | None = None
     new_batch_name: str | None = Field(default=None, max_length=120)
-    new_default_monthly_fee: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
+    new_default_monthly_fee: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
     archive_source_batch: bool = False
 
 
@@ -108,7 +108,7 @@ class RolloverStudentAction(BaseModel):
     student_id: UUID
     action: RolloverActionType
     to_batch_id: UUID | None = None
-    new_monthly_fee_amount: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
+    new_monthly_fee_amount: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
     reason: str | None = Field(default=None, max_length=255)
 
 
@@ -186,6 +186,7 @@ class RolloverExecuteRequest(RolloverPreviewRequest):
     """POST /api/v1/rollover/execute payload (API-054)."""
 
     idempotency_key: str = Field(min_length=8, max_length=64, pattern=NON_WHITESPACE_REGEX)
+    copy_teachers: bool = False
 
     @field_validator("idempotency_key", mode="before")
     @classmethod

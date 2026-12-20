@@ -46,7 +46,13 @@ class FeeReceipt(Base):
         ForeignKey("batches.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    fee_head_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("fee_heads.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     fee_month: Mapped[str] = mapped_column(String(7), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     amount_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     amount_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     discount_amount: Mapped[Decimal] = mapped_column(
@@ -121,5 +127,24 @@ class FeeReceipt(Base):
             "institute_id",
             "fee_month",
             "status",
+        ),
+        Index(
+            "uq_fee_receipts_inst_idempotency",
+            "institute_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+        Index(
+            "idx_fee_receipts_student_head_month",
+            "student_id",
+            "fee_head_id",
+            "fee_month",
+        ),
+        Index(
+            "idx_fee_receipts_created_by_created_at",
+            "institute_id",
+            "created_by",
+            "created_at",
         ),
     )

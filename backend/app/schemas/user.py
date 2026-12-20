@@ -17,9 +17,16 @@ class UserListItem(BaseModel):
     full_name: str
     email: str
     role: RoleType
+    allow_multiple_classes: bool = False
+    can_collect_fees: bool = False
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("allow_multiple_classes", "can_collect_fees", mode="before")
+    @classmethod
+    def _default_false_if_none(cls, v: object) -> object:
+        return False if v is None else v
 
 
 class UserListResponse(BaseModel):
@@ -38,6 +45,8 @@ class UserCreateRequest(BaseModel):
     email: str = Field(min_length=5, max_length=255, pattern=EMAIL_REGEX)
     password: str = Field(min_length=8, max_length=128)
     role: RoleType
+    allow_multiple_classes: bool = False
+    can_collect_fees: bool = False
 
     @field_validator("full_name", "email", mode="before")
     @classmethod
@@ -61,11 +70,18 @@ class UserCreateResponse(BaseModel):
     full_name: str
     email: str
     role: RoleType
+    allow_multiple_classes: bool = False
+    can_collect_fees: bool = False
     is_active: bool
     created_by: UUID | None
     updated_by: UUID | None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("allow_multiple_classes", "can_collect_fees", mode="before")
+    @classmethod
+    def _default_false_if_none(cls, v: object) -> object:
+        return False if v is None else v
 
 
 class UserUpdateRequest(BaseModel):
@@ -75,6 +91,8 @@ class UserUpdateRequest(BaseModel):
         default=None, min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX
     )
     role: RoleType | None = None
+    allow_multiple_classes: bool | None = None
+    can_collect_fees: bool | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
@@ -100,6 +118,13 @@ class UserUpdateResponse(BaseModel):
     full_name: str
     email: str
     role: RoleType
+    allow_multiple_classes: bool = False
+    can_collect_fees: bool = False
     is_active: bool
     updated_by: UUID | None
     updated_at: datetime
+
+    @field_validator("allow_multiple_classes", "can_collect_fees", mode="before")
+    @classmethod
+    def _default_false_if_none(cls, v: object) -> object:
+        return False if v is None else v

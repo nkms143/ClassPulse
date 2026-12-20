@@ -1,11 +1,14 @@
 """Startup seeding service for super_admin and optional bootstrap institute/admin."""
 
+from decimal import Decimal
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.security import hash_password_async
 from app.core.utils import normalize_whitespace, now_ist
+from app.models.fee_head import FeeHead
 from app.models.institute import Institute
 from app.models.user import User
 
@@ -89,3 +92,28 @@ async def seed_startup_data(session_factory: async_sessionmaker[AsyncSession]) -
                         updated_at=now,
                     )
                     db.add(admin)
+                    await db.flush()
+
+                    existing_default_head = (
+                        await db.execute(
+                            select(FeeHead.id).where(
+                                FeeHead.institute_id == institute.id,
+                                FeeHead.is_system_default.is_(True),
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if existing_default_head is None:
+                        db.add(
+                            FeeHead(
+                                institute_id=institute.id,
+                                head_name="Tuition Fee",
+                                default_amount=Decimal("1000.00"),
+                                is_monthly=True,
+                                is_system_default=True,
+                                is_active=True,
+                                created_by=admin.id,
+                                updated_by=admin.id,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        )

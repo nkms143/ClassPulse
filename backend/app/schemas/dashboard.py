@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas.common import MoneyDecimal
 
@@ -53,6 +53,15 @@ class TodayAttendanceSummary(BaseModel):
     unmarked_batches: list[UnmarkedBatchItem]
 
 
+class DashboardCollectedByHeadItem(BaseModel):
+    """Per-fee-head collection breakdown for current month."""
+
+    fee_head_id: UUID
+    head_name: str
+    is_monthly: bool
+    total_collected: MoneyDecimal
+
+
 class CurrentMonthFeesSummary(BaseModel):
     """Current month fee collection summary."""
 
@@ -61,6 +70,7 @@ class CurrentMonthFeesSummary(BaseModel):
     total_discount: MoneyDecimal = Decimal("0.00")
     total_pending: MoneyDecimal
     collection_percentage: float
+    collected_by_head: list[DashboardCollectedByHeadItem] = Field(default_factory=list)
 
 
 class OverdueStudentItem(BaseModel):
@@ -73,6 +83,9 @@ class OverdueStudentItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    fee_head_id: UUID | None = None
+    head_name: str = "Tuition Fee"
+    is_monthly: bool = True
     fee_month: str
     due_date: date
     days_overdue: int

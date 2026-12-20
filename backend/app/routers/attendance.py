@@ -32,7 +32,7 @@ async def get_sheet(
     batch_id: UUID = Query(...),
     attendance_date: date = Query(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer", "teacher")),
 ) -> AttendanceSheetResponse:
     """Load daily attendance sheet for a batch and date (REQ-006, API-015)."""
     return await get_attendance_sheet(
@@ -44,7 +44,7 @@ async def get_sheet(
 async def put_bulk_attendance(
     payload: AttendanceBulkRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "operator")),
+    current_user: User = Depends(require_roles("admin", "operator", "teacher")),
 ) -> AttendanceBulkResponse:
     """Atomically save or update batch attendance for a date (REQ-006, REQ-015, API-016)."""
     return await bulk_upsert_attendance(db, payload, current_user)
@@ -61,7 +61,7 @@ async def get_attendance_logs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "operator", "viewer")),
+    current_user: User = Depends(require_roles("admin", "operator", "viewer", "teacher")),
 ) -> AttendanceListResponse:
     """List searchable, filterable attendance history (REQ-007, REQ-017, API-017)."""
     return await list_attendance_logs(
@@ -75,6 +75,7 @@ async def get_attendance_logs(
         alert_sent=alert_sent,
         page=page,
         page_size=page_size,
+        teacher_id=current_user.id if current_user.role == "teacher" else None,
     )
 
 
@@ -86,7 +87,7 @@ async def get_attendance_logs(
 async def post_absent_alert(
     attendance_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "operator")),
+    current_user: User = Depends(require_roles("admin", "operator", "teacher")),
 ) -> AbsentAlertResponse:
     """Generate 1-click WhatsApp absent alert link and mark alert_sent=true (REQ-008, REQ-015, API-018)."""
     return await send_absent_alert(db, attendance_id, current_user)

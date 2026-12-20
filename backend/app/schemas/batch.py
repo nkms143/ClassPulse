@@ -15,11 +15,32 @@ class BatchListItem(BaseModel):
     id: UUID
     batch_name: str
     schedule_description: str | None
+    academic_year: str | None = None
     default_monthly_fee: MoneyDecimal
     is_active: bool
     active_student_count: int
     created_at: datetime
     updated_at: datetime
+
+
+class TeacherBatchItem(BaseModel):
+    """Teacher batch projection omitting default_monthly_fee completely (API-008)."""
+
+    id: UUID
+    batch_name: str
+    schedule_description: str | None
+    academic_year: str | None = None
+    is_active: bool
+    active_student_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TeacherBatchListResponse(BaseModel):
+    """GET /api/v1/batches response for role='teacher'."""
+
+    items: list[TeacherBatchItem]
+    total: int
 
 
 class BatchListResponse(BaseModel):
@@ -34,7 +55,7 @@ class BatchCreateRequest(BaseModel):
 
     batch_name: str = Field(min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX)
     schedule_description: str | None = Field(default=None, max_length=255)
-    default_monthly_fee: Decimal = Field(gt=0, le=1000000, decimal_places=2)
+    default_monthly_fee: Decimal = Field(ge=0, le=1000000, decimal_places=2)
 
     @field_validator("batch_name", mode="before")
     @classmethod
@@ -65,7 +86,7 @@ class BatchUpdateRequest(BaseModel):
         default=None, min_length=2, max_length=120, pattern=NON_WHITESPACE_REGEX
     )
     schedule_description: str | None = Field(default=None, max_length=255)
-    default_monthly_fee: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=2)
+    default_monthly_fee: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
     is_active: bool | None = None
 
     @field_validator("batch_name", mode="before")

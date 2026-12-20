@@ -15,10 +15,12 @@ from app.core.exceptions import AppException
 from app.core.utils import iter_months_inclusive, normalize_whitespace, now_ist
 from app.models.batch import Batch
 from app.models.fee_receipt import FeeReceipt
+from app.models.institute import Institute
 from app.models.non_billing_month import NonBillingMonth
 from app.models.rollover import RolloverRun, StudentPromotion
 from app.models.student import Student
 from app.models.student_fee_history import StudentFeeHistory
+from app.models.teacher_assignment import TeacherClassAssignment
 from app.models.user import User
 from app.schemas.rollover import (
     NonBillingMonthItem,
@@ -280,6 +282,24 @@ async def preview_rollover(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid target batch_id in student_actions.",
                 error_code="INVALID_ROLLOVER_CONFIG",
+            )
+
+    has_zero_fee = any(
+        bm.new_default_monthly_fee is not None and bm.new_default_monthly_fee <= Decimal("0.00")
+        for bm in payload.batch_mappings
+    ) or any(
+        sa.new_monthly_fee_amount is not None and sa.new_monthly_fee_amount <= Decimal("0.00")
+        for sa in payload.student_actions
+    )
+    if has_zero_fee:
+        inst_type = (
+            await db.execute(select(Institute.institute_type).where(Institute.id == institute_id))
+        ).scalar_one_or_none()
+        if inst_type != "school":
+            raise AppException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Monthly fee must be greater than 0 in tuition mode.",
+                error_code="VALIDATION_ERROR",
             )
 
     # Fetch non-billing months, fee history, and non-voided receipts prior to first_billable_month
@@ -798,6 +818,63 @@ async def execute_rollover(
                             src_b.is_active = False
                             src_b.updated_by = actor.id
                             src_b.updated_at = completed_at
+
+            if payload.copy_teachers:
+                for bm in payload.batch_mappings:
+                    target_bid = resolved_target_batch.get(bm.from_batch_id)
+                    if target_bid is None or target_bid == bm.from_batch_id:
+                        continue
+                    src_assignments = (
+                        await db.execute(
+                            select(TeacherClassAssignment).where(
+                                TeacherClassAssignment.institute_id == actor.institute_id,
+                                TeacherClassAssignment.batch_id == bm.from_batch_id,
+                            )
+                        )
+                    ).scalars().all()
+                    for tca in src_assignments:
+                        already_assigned = (
+                            await db.execute(
+                                select(TeacherClassAssignment.id).where(
+                                    TeacherClassAssignment.institute_id == actor.institute_id,
+                                    TeacherClassAssignment.user_id == tca.user_id,
+                                    TeacherClassAssignment.batch_id == target_bid,
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if already_assigned is not None:
+                            continue
+                        teacher_obj = (
+                            await db.execute(
+                                select(User).where(
+                                    User.id == tca.user_id,
+                                    User.institute_id == actor.institute_id,
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if teacher_obj is None:
+                            continue
+                        if not teacher_obj.allow_multiple_classes:
+                            existing_count = (
+                                await db.execute(
+                                    select(func.count(TeacherClassAssignment.id)).where(
+                                        TeacherClassAssignment.institute_id == actor.institute_id,
+                                        TeacherClassAssignment.user_id == tca.user_id,
+                                    )
+                                )
+                            ).scalar_one()
+                            if int(existing_count) >= 1:
+                                continue
+                        db.add(
+                            TeacherClassAssignment(
+                                institute_id=actor.institute_id,
+                                user_id=tca.user_id,
+                                batch_id=target_bid,
+                                is_primary=tca.is_primary,
+                                created_by=actor.id,
+                                created_at=completed_at,
+                            )
+                        )
 
             db_run = (
                 await db.execute(select(RolloverRun).where(RolloverRun.id == run.id).with_for_update())

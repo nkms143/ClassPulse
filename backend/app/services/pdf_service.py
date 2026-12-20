@@ -20,6 +20,16 @@ from app.core.config import get_settings
 from app.core.utils import format_display_date, format_fee_month
 
 
+def _session_label_for_month(fee_month: str) -> str:
+    """Return June-May academic session label (YYYY-YY) for a YYYY-MM string."""
+    year_s, month_s = fee_month.split("-")
+    year = int(year_s)
+    month = int(month_s)
+    start_year = year if month >= 6 else year - 1
+    end_year = start_year + 1
+    return f"{start_year}-{str(end_year)[-2:]}"
+
+
 def safe_receipt_pdf_path(receipt_id: UUID) -> Path:
     """Resolve PDF path strictly inside PDF_STORAGE_DIR to prevent path traversal."""
     storage_dir = get_settings().pdf_storage_path
@@ -54,6 +64,9 @@ def generate_fee_receipt_pdf(
     discount_amount: Decimal = Decimal("0.00"),
     discount_reason: str | None = None,
     void_reason: str | None = None,
+    head_name: str = "Tuition Fee",
+    is_monthly: bool = True,
+    institute_type: str = "tuition",
     persist_to_disk: bool = True,
 ) -> tuple[bytes, str]:
     """Render a fee receipt PDF in memory and persist safely to disk."""
@@ -72,29 +85,59 @@ def generate_fee_receipt_pdf(
     c.drawString(24 * mm, height - 33 * mm, f"{institute_address[:85]}")
     c.drawString(24 * mm, height - 38 * mm, f"Phone: {institute_phone}  |  UPI ID: {institute_upi_id}")
 
-    # Receipt title
+    # Receipt title & fee head subtitle
+    clean_head_name = (head_name or "Tuition Fee").strip() or "Tuition Fee"
     c.setFillColor(colors.HexColor("#0F172A"))
     c.setFont("Helvetica-Bold", 14)
-    c.drawString(20 * mm, height - 54 * mm, "OFFICIAL FEE RECEIPT")
+    c.drawString(20 * mm, height - 53 * mm, "OFFICIAL FEE RECEIPT")
 
     c.setFont("Helvetica-Bold", 10)
-    c.drawRightString(width - 20 * mm, height - 54 * mm, f"Receipt No: {receipt_no}")
+    c.drawRightString(width - 20 * mm, height - 53 * mm, f"Receipt No: {receipt_no}")
+
+    c.setFillColor(colors.HexColor("#64748B"))
+    c.setFont("Helvetica", 9)
+    c.drawString(20 * mm, height - 58 * mm, f"Fee Category: {clean_head_name}")
 
     # Divider line
     c.setStrokeColor(colors.HexColor("#CBD5E1"))
-    c.line(20 * mm, height - 58 * mm, width - 20 * mm, height - 58 * mm)
+    c.line(20 * mm, height - 62 * mm, width - 20 * mm, height - 62 * mm)
+
+    # Bifurcated metadata labels/values
+    batch_label = "Class & Section" if institute_type == "school" else "Batch"
+    fee_head_display = (
+        f"{clean_head_name} (Monthly)"
+        if is_monthly
+        else f"{clean_head_name} (One-Time / Term / Annual)"
+    )
+
+    if is_monthly:
+        period_label = "Fee Month & Year"
+        period_value = format_fee_month(fee_month)
+    else:
+        period_label = "Fee Type / Session"
+        period_value = f"Session: {_session_label_for_month(fee_month)} (One-Time / Term / Annual)"
+
+    if status_value == "Voided":
+        status_display = "Voided"
+    elif status_value == "Paid":
+        status_display = "Paid (Full)" if balance_remaining == Decimal("0.00") else "Paid"
+    elif status_value == "Partial":
+        status_display = "Partial (Installment)"
+    else:
+        status_display = status_value
 
     # Metadata rows
-    y = height - 68 * mm
+    y = height - 70 * mm
     rows = [
         ("Student Name", student_name),
         ("Student ID", student_code),
-        ("Batch", batch_name),
-        ("Fee Month & Year", format_fee_month(fee_month)),
+        (batch_label, batch_name),
+        ("Fee Head", fee_head_display),
+        (period_label, period_value),
         ("Payment Date", format_display_date(payment_date)),
         ("Payment Mode", payment_mode),
         ("Transaction Ref No", transaction_ref_no or "-"),
-        ("Receipt Status", status_value),
+        ("Receipt Status", status_display),
         ("Amount Due (INR)", f"INR {amount_due:,.2f}"),
         (
             "Discount (INR)",
@@ -120,8 +163,8 @@ def generate_fee_receipt_pdf(
         c.drawString(75 * mm, y, val[:85])
 
         c.setStrokeColor(colors.HexColor("#F1F5F9"))
-        c.line(20 * mm, y - 3 * mm, width - 20 * mm, y - 3 * mm)
-        y -= 9 * mm
+        c.line(20 * mm, y - 2.5 * mm, width - 20 * mm, y - 2.5 * mm)
+        y -= 8.5 * mm
 
     # Footer
     c.setFillColor(colors.HexColor("#64748B"))
@@ -236,5 +279,309 @@ def generate_table_report_pdf(
         )
     )
     elements.append(table)
+    doc.build(elements)
+    return buffer.getvalue()
+
+
+def generate_consolidated_fee_receipt_pdf(
+    *,
+    institute_name: str,
+    institute_address: str,
+    institute_phone: str,
+    institute_upi_id: str,
+    institute_type: str,
+    student_name: str,
+    student_code: str,
+    batch_name: str,
+    payment_date: str,
+    payment_mode: str,
+    transaction_ref_no: str | None,
+    collected_by: str,
+    items: list[dict[str, Any]],
+    total_amount_paid: Decimal,
+    total_discount: Decimal,
+    total_remaining_balance: Decimal,
+    contains_voided: bool,
+) -> bytes:
+    """Render a 1-page (auto-paginating) consolidated A4 fee receipt PDF in memory."""
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=14 * mm,
+        bottomMargin=14 * mm,
+    )
+    styles = getSampleStyleSheet()
+    base_body = styles["BodyText"]
+
+    banner_title = ParagraphStyle(
+        "BannerTitle",
+        parent=base_body,
+        fontName="Helvetica-Bold",
+        fontSize=14,
+        leading=17,
+        textColor=colors.white,
+    )
+    banner_sub = ParagraphStyle(
+        "BannerSub",
+        parent=base_body,
+        fontName="Helvetica",
+        fontSize=8.5,
+        leading=11,
+        textColor=colors.HexColor("#E2E8F0"),
+    )
+    section_title = ParagraphStyle(
+        "SectionTitle",
+        parent=base_body,
+        fontName="Helvetica-Bold",
+        fontSize=12,
+        leading=15,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    meta_style = ParagraphStyle(
+        "MetaText",
+        parent=base_body,
+        fontName="Helvetica",
+        fontSize=8.5,
+        leading=11.5,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    cell_style = ParagraphStyle(
+        "ConsCell",
+        parent=base_body,
+        fontSize=7.8,
+        leading=10,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    void_cell_style = ParagraphStyle(
+        "ConsVoidCell",
+        parent=cell_style,
+        fontName="Helvetica-Bold",
+        textColor=colors.HexColor("#DC2626"),
+    )
+    header_style = ParagraphStyle(
+        "ConsHeader",
+        parent=cell_style,
+        fontName="Helvetica-Bold",
+        textColor=colors.white,
+    )
+    footer_note = ParagraphStyle(
+        "FooterNote",
+        parent=base_body,
+        fontName="Helvetica-Oblique",
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor("#64748B"),
+    )
+
+    elements: list[Any] = []
+
+    # 1. Institute header banner
+    banner_table = Table(
+        [
+            [
+                Paragraph(escape(institute_name[:70]), banner_title),
+            ],
+            [
+                Paragraph(
+                    f"{escape(institute_address[:100])}<br/>"
+                    f"Phone: {escape(institute_phone)}  |  UPI ID: {escape(institute_upi_id)}",
+                    banner_sub,
+                )
+            ],
+        ],
+        colWidths=[182 * mm],
+    )
+    banner_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1E293B")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (0, 0), 8),
+                ("BOTTOMPADDING", (0, 0), (0, 0), 2),
+                ("TOPPADDING", (0, 1), (0, 1), 0),
+                ("BOTTOMPADDING", (0, 1), (0, 1), 8),
+            ]
+        )
+    )
+    elements.append(banner_table)
+    elements.append(Spacer(1, 4 * mm))
+
+    elements.append(Paragraph("CONSOLIDATED FEE RECEIPT", section_title))
+    elements.append(Spacer(1, 2 * mm))
+
+    if contains_voided:
+        void_banner = Table(
+            [[Paragraph("CONTAINS VOIDED RECEIPT", void_cell_style)]],
+            colWidths=[182 * mm],
+        )
+        void_banner.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FEE2E2")),
+                    ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#DC2626")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        elements.append(void_banner)
+        elements.append(Spacer(1, 3 * mm))
+
+    # 2. Student & payment metadata block
+    batch_label = "Class &amp; Section" if institute_type == "school" else "Batch"
+    meta_rows = [
+        [
+            Paragraph(f"<b>Student Name:</b> {escape(student_name)}", meta_style),
+            Paragraph(f"<b>Student Code:</b> {escape(student_code)}", meta_style),
+        ],
+        [
+            Paragraph(f"<b>{batch_label}:</b> {escape(batch_name)}", meta_style),
+            Paragraph(f"<b>Payment Date:</b> {escape(format_display_date(payment_date))}", meta_style),
+        ],
+        [
+            Paragraph(f"<b>Payment Mode:</b> {escape(payment_mode)}", meta_style),
+            Paragraph(
+                f"<b>Transaction Ref No:</b> {escape(transaction_ref_no or '-')}", meta_style
+            ),
+        ],
+        [
+            Paragraph(f"<b>Collected By:</b> {escape(collected_by)}", meta_style),
+            Paragraph(f"<b>Receipts Included:</b> {len(items)}", meta_style),
+        ],
+    ]
+    meta_table = Table(meta_rows, colWidths=[91 * mm, 91 * mm])
+    meta_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    elements.append(meta_table)
+    elements.append(Spacer(1, 4 * mm))
+
+    # 3. Itemized table
+    headers = [
+        "Receipt No",
+        "Fee Head",
+        "Period / Month",
+        "Amount Due",
+        "Discount",
+        "Amount Paid",
+        "Status",
+    ]
+    table_data: list[list[Any]] = [
+        [Paragraph(f"<b>{escape(h)}</b>", header_style) for h in headers]
+    ]
+    for item in items:
+        head_tag = "(Monthly)" if item["is_monthly"] else "(One-Time / Term / Annual)"
+        head_text = f"{item['head_name']} {head_tag}"
+        period_text = (
+            format_fee_month(item["fee_month"])
+            if item["is_monthly"]
+            else f"Session: {_session_label_for_month(item['fee_month'])}"
+        )
+        raw_status = item["status"]
+        if raw_status == "Voided":
+            reason_txt = item.get("void_reason") or ""
+            status_cell = Paragraph(
+                f"VOIDED{f' ({escape(reason_txt)})' if reason_txt else ''}",
+                void_cell_style,
+            )
+        elif raw_status == "Paid":
+            status_cell = Paragraph("Paid (Full)", cell_style)
+        elif raw_status == "Partial":
+            status_cell = Paragraph("Partial (Installment)", cell_style)
+        else:
+            status_cell = Paragraph(escape(str(raw_status)), cell_style)
+
+        table_data.append(
+            [
+                Paragraph(escape(str(item["receipt_no"])), cell_style),
+                Paragraph(escape(head_text), cell_style),
+                Paragraph(escape(period_text), cell_style),
+                Paragraph(f"INR {item['amount_due']:,.2f}", cell_style),
+                Paragraph(f"INR {item['discount_amount']:,.2f}", cell_style),
+                Paragraph(f"INR {item['amount_paid']:,.2f}", cell_style),
+                status_cell,
+            ]
+        )
+
+    item_table = Table(
+        table_data,
+        colWidths=[31 * mm, 41 * mm, 29 * mm, 21 * mm, 19 * mm, 21 * mm, 20 * mm],
+        repeatRows=1,
+    )
+    item_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    elements.append(item_table)
+    elements.append(Spacer(1, 4 * mm))
+
+    # 4. Summary footer
+    summary_rows = [
+        [
+            Paragraph("<b>Total Amount Paid:</b>", meta_style),
+            Paragraph(f"<b>INR {total_amount_paid:,.2f}</b>", meta_style),
+        ]
+    ]
+    if total_discount > Decimal("0.00"):
+        summary_rows.append(
+            [
+                Paragraph("<b>Total Discount:</b>", meta_style),
+                Paragraph(f"INR {total_discount:,.2f}", meta_style),
+            ]
+        )
+    summary_rows.append(
+        [
+            Paragraph("<b>Remaining Balance:</b>", meta_style),
+            Paragraph(f"INR {total_remaining_balance:,.2f}", meta_style),
+        ]
+    )
+    summary_table = Table(summary_rows, colWidths=[140 * mm, 42 * mm])
+    summary_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F1F5F9")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+            ]
+        )
+    )
+    elements.append(summary_table)
+    elements.append(Spacer(1, 5 * mm))
+    elements.append(
+        Paragraph(
+            "This is a computer-generated consolidated receipt from ClassPulse. Please retain for your records.",
+            footer_note,
+        )
+    )
+
     doc.build(elements)
     return buffer.getvalue()

@@ -11,6 +11,7 @@ from app.schemas.common import (
     NON_WHITESPACE_REGEX,
     UPI_ID_REGEX,
     CanonicalRoleType,
+    InstituteType,
     PlanStatusType,
     strip_if_str,
 )
@@ -33,7 +34,15 @@ class AuthUserSummary(BaseModel):
     email: str
     role: CanonicalRoleType
     institute_id: UUID | None
+    institute_type: InstituteType | None = None
+    allow_multiple_classes: bool = False
+    can_collect_fees: bool = False
     is_active: bool
+
+    @field_validator("allow_multiple_classes", "can_collect_fees", mode="before")
+    @classmethod
+    def _default_false_if_none(cls, v: object) -> object:
+        return False if v is None else v
 
 
 class LoginResponse(BaseModel):
@@ -56,11 +65,19 @@ class AuthMeResponse(BaseModel):
     role: CanonicalRoleType
     institute_id: UUID | None
     institute_name: str | None = None
+    institute_type: InstituteType | None = None
+    allow_multiple_classes: bool = False
+    can_collect_fees: bool = False
     plan_status: PlanStatusType | None = None
     trial_ends_at: datetime | None = None
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("allow_multiple_classes", "can_collect_fees", mode="before")
+    @classmethod
+    def _default_false_if_none(cls, v: object) -> object:
+        return False if v is None else v
 
 
 class RegisterInstituteSendOtpRequest(BaseModel):

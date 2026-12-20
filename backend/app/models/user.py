@@ -32,6 +32,12 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("TRUE")
     )
+    allow_multiple_classes: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
+    can_collect_fees: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
     token_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
@@ -58,14 +64,19 @@ class User(Base):
             "email = LOWER(BTRIM(email)) AND LENGTH(email) >= 5", name="ck_users_email"
         ),
         CheckConstraint(
-            "role IN ('super_admin', 'admin', 'operator', 'viewer')", name="ck_users_role"
+            "role IN ('super_admin', 'admin', 'operator', 'viewer', 'teacher')",
+            name="ck_users_role",
         ),
         CheckConstraint(
             "(role = 'super_admin' AND institute_id IS NULL) OR "
-            "(role IN ('admin', 'operator', 'viewer') AND institute_id IS NOT NULL)",
+            "(role IN ('admin', 'operator', 'viewer', 'teacher') AND institute_id IS NOT NULL)",
             name="chk_users_role_institute_id",
         ),
         CheckConstraint("token_version >= 1", name="ck_users_token_version"),
+        CheckConstraint(
+            "(role = 'teacher') OR (allow_multiple_classes = FALSE AND can_collect_fees = FALSE)",
+            name="chk_users_teacher_flags",
+        ),
         Index("uq_users_email_lower", text("LOWER(email)"), unique=True),
         Index("idx_users_role_active", "role", "is_active"),
         Index("idx_users_institute_role_active", "institute_id", "role", "is_active"),

@@ -18,6 +18,8 @@ from app.schemas.super_admin import (
     SuperAdminInstituteStatusRequest,
     SuperAdminInstituteStatusResponse,
 )
+from app.schemas.v3 import InstituteTypeUpdateRequest, InstituteTypeUpdateResponse
+from app.services.fee_head_service import update_institute_type
 from app.services.super_admin_service import (
     create_institute_with_admin,
     extend_institute_trial,
@@ -95,3 +97,18 @@ async def patch_super_admin_extend_trial(
 ) -> SuperAdminExtendTrialResponse:
     """Extend an institute's trial_ends_at by extend_days (REQ-018, REQ-021, API-038)."""
     return await extend_institute_trial(db, institute_id, payload, current_user)
+
+
+@router.patch(
+    "/institutes/{institute_id}/type",
+    response_model=InstituteTypeUpdateResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def patch_institute_type(
+    institute_id: UUID,
+    payload: InstituteTypeUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("super_admin")),
+) -> InstituteTypeUpdateResponse:
+    """Switch institute_type between 'tuition' and 'school' (super_admin only) (API-055)."""
+    return await update_institute_type(db, institute_id, payload, current_user)

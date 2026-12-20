@@ -15,6 +15,7 @@ from app.models import (
     Batch,
     Exam,
     ExamScore,
+    FeeHead,
     FeeReceipt,
     Institute,
     NonBillingMonth,
@@ -22,7 +23,10 @@ from app.models import (
     RolloverRun,
     Student,
     StudentFeeHistory,
+    StudentFeeOverride,
     StudentPromotion,
+    TeacherClassAssignment,
+    TeacherFeeHeadPermission,
     User,
 )
 from app.models.message_log import MessageLog
@@ -50,6 +54,10 @@ MODEL_MAP = {
     "non_billing_months": NonBillingMonth,
     "rollover_runs": RolloverRun,
     "student_promotions": StudentPromotion,
+    "fee_heads": FeeHead,
+    "student_fee_overrides": StudentFeeOverride,
+    "teacher_class_assignments": TeacherClassAssignment,
+    "teacher_fee_head_permissions": TeacherFeeHeadPermission,
 }
 
 
@@ -128,7 +136,7 @@ def test_openapi_nested_schemas_and_request_fields_match_contract() -> None:
             assert not missing_req, f"{ep['id']} missing request fields: {missing_req}"
 
         # Nested response schema keys
-        expected_status = str(ep["success_response"]["status_code"])
+        expected_status = str(ep["success_response"]["status_code"]).split()[0]
         expected_schema = ep["success_response"].get("schema")
         if isinstance(expected_schema, dict) and expected_schema:
             resp_json = (

@@ -21,16 +21,21 @@ router = APIRouter(prefix="/reports", tags=["Reports & Exports"])
 async def export_fees_report(
     fee_month: str = Query(..., pattern=FEE_MONTH_REGEX),
     batch_id: UUID | None = Query(default=None),
+    fee_head_id: UUID | None = Query(default=None),
+    created_by: UUID | None = Query(default=None),
     format: ExportFormatType = Query(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "viewer")),
 ) -> Response:
     """Export monthly financial fee ledger (admin and viewer only) (REQ-014, REQ-017, API-029)."""
+    assert current_user.institute_id is not None
     content, content_type, filename = await export_monthly_fee_ledger(
         db,
         institute_id=current_user.institute_id,
         fee_month=fee_month,
         batch_id=batch_id,
+        fee_head_id=fee_head_id,
+        created_by=created_by,
         export_format=format,
     )
     return Response(
