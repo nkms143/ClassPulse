@@ -1,12 +1,14 @@
 {
   "project_name": "ClassPulse — Tuition Fee & Attendance Manager",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "charter_date": "2026-12-07",
   "v2_change_request_date": "2026-12-11",
   "v3_change_request_date": "2026-12-19",
+  "v3_1_change_request_date": "2026-12-20",
   "project_owner": "E.Amarnath",
   "gate_1_status": "APPROVED",
   "gate_1_v3_status": "APPROVED",
+  "gate_1_v3_1_status": "APPROVED",
   "gate_1_decisions": {
     "OQ-001": "Canonical RBAC role enum in PostgreSQL and JWT claims is strictly ['admin', 'operator', 'viewer']. SUPERSEDED by v2.0.0 and v3.0.0: canonical RBAC role enum in PostgreSQL and JWT claims is strictly ['super_admin', 'admin', 'operator', 'viewer', 'teacher'].",
     "OQ-002": "Batch creation/editing is admin-only; student deactivation is permitted for admin + operator; financial ledger exports are admin + viewer only (operator may export attendance reports only).",
@@ -21,14 +23,15 @@
     "OQ-011": "When SMTP_HOST is unconfigured in non-production environments, fall back to structured event logging (never logging plaintext OTPs, passwords, or secrets); in production, dispatch via SMTP.",
     "OQ-012": "Enforce a 60-second per-email OTP resend cooldown (HTTP 429) on Flow B send-OTP, and write an immutable audit_logs entry (INSTITUTE_PROVISIONED / INSTITUTE_SELF_REGISTERED) scoped to the new institute_id inside the atomic creation transaction.",
     "OQ-013": "Reuse the existing institutes.institute_type column ('tuition' | 'school') to preserve v2.2.0/v2.3.0 schema compatibility.",
-    "OQ-014": "Add fee_head_id to fee_receipts (defaulting to the institute's Tuition Fee head). Introduce a fee_heads table with default_amount and is_monthly boolean: monthly Tuition uses students.monthly_fee_amount, while non-monthly heads (Exam, Lab, Bus/Transport, Admission/Donation) default to fee_heads.default_amount with per-entry override support. AMENDED by v3.0.0: Monthly non-Tuition heads (is_monthly = true and is_system_default = false, e.g., Bus/Transport) are opt-in per student via student_fee_overrides (is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0) prefilled from fee_heads.default_amount on assignment; updating fee_heads.default_amount only pre-fills new assignments while existing rows keep their snapshot amount unless Admin adds a new effective-dated row; latest effective_from <= first_day_of(fee_month) with is_enrolled = true bills amount, while no row or is_enrolled = false = not enrolled, zero due, not pending/overdue, no reminders); non-monthly heads (Exam, Lab, Admission/Donation) have is_monthly = false and are pay-on-demand only.",
+    "OQ-014": "Add fee_head_id to fee_receipts (defaulting to the institute's Tuition Fee head). Introduce a fee_heads table with default_amount and is_monthly boolean: monthly Tuition uses students.monthly_fee_amount, while non-monthly heads (Exam, Lab, Bus/Transport, Admission/Donation) default to fee_heads.default_amount with per-entry override support. AMENDED by v3.0.0: Monthly non-Tuition heads (is_monthly = true and is_system_default = false, e.g., Bus/Transport) are opt-in per student via student_fee_overrides (is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0) prefilled from fee_heads.default_amount on assignment; updating fee_heads.default_amount only pre-fills new assignments while existing rows keep their snapshot amount unless Admin adds a new effective-dated row; latest effective_from <= first_day_of(fee_month) with is_enrolled = true bills amount, while no row or is_enrolled = false = not enrolled, zero due, not pending/overdue, no reminders); non-monthly heads (Exam, Lab, Admission/Donation) have is_monthly = false and are pay-on-demand only. AMENDED by v3.1.0: student_fee_overrides is permitted for any active non-Tuition fee_head (both is_monthly = true and is_monthly = false, rejecting is_system_default = true); non-monthly heads (is_monthly = false) use June–May academic-session opt-in balance tracking with 3-tier resolution: Tier 1 = latest student_fee_overrides row with effective_from <= session_end_date (effective_from DESC, created_at DESC; is_enrolled = true -> override.amount, is_enrolled = false -> 0.00 exempt); Tier 2 (no override row) = earliest non-voided receipt's snapshotted amount_due in the session (ORDER BY created_at ASC LIMIT 1, never live fee_heads.default_amount, so raising default_amount later never retroactively creates pending balances on past/paid sessions); Tier 3 (no override row AND zero non-voided receipts, including when all receipts in the session are voided) = 0.00 on ledger/dashboard (not enrolled), falling back to live fee_heads.default_amount only on explicit new receipt creation (snapshotting into receipt.amount_due).",
     "OQ-015": "teacher attendance marking follows the same date window as operator (today and yesterday only; older dates admin-only; future dates rejected). teacher has read-only access to student profiles in their assigned class(es) (cannot add, edit, or deactivate students).",
     "OQ-016": "Institute type switching (tuition <-> school) is super_admin-only. Block school -> tuition downgrade with HTTP 409 Conflict if the institute has any fee head other than the system Tuition Fee head, active or not, or any receipt referencing a non-Tuition fee head.",
     "OQ-017": "Fee-collecting teachers (can_collect_fees = true) can view balances for their permitted fee heads on students in their assigned classes, plus only the receipts they personally collected (created_by = current_user.id). No reminders, exports, institute-wide totals, or other teachers' receipts.",
     "OQ-018": "Reuse existing fee_receipts.created_by for collector attribution; do NOT add a separate collected_by column.",
     "OQ-019": "is_primary on teacher_class_assignments represents the teacher's default landing class/section, enforced by a partial unique index allowing at most one is_primary = true row per (institute_id, user_id).",
     "OQ-020": "End-of-Day Handover day boundary is computed on fee_receipts.created_at converted to IST (Asia/Kolkata), covering all three payment modes (Cash, UPI, Bank Transfer) and excluding status = 'Voided'.",
-    "OQ-021": "When can_collect_fees = false (or for any unpermitted fee head), omit fee fields entirely using dedicated teacher response schemas (e.g., TeacherStudentResponse, TeacherDashboardResponse)—never reuse the admin schema or return 0 or 0.00 placeholders."
+    "OQ-021": "When can_collect_fees = false (or for any unpermitted fee head), omit fee fields entirely using dedicated teacher response schemas (e.g., TeacherStudentResponse, TeacherDashboardResponse)—never reuse the admin schema or return 0 or 0.00 placeholders.",
+    "OQ-022": "Dashboard all_time_pending_amount sums positive non-monthly (is_monthly = false) balances for the selected month's June–May academic session only (counted once per (student_id, fee_head_id)). Single (REQ-011) and consolidated bulk (REQ-029) PDFs display Session: YYYY-YY for non-monthly heads."
   },
   "target_stack": {
     "backend": "Python 3.11+ / FastAPI / SQLAlchemy / Alembic",
@@ -121,7 +124,7 @@
       },
       "description": "Manage tuition batches/classes (e.g., 'Grade 10 Maths - Morning') carrying default_monthly_fee to auto-fill student enrollment, and manage admin-editable institute_settings (institute_name, address, phone, upi_id) seeded with .env defaults.",
       "acceptance_criteria": [
-        "Admin can create, edit, and archive/deactivate batches with unique Batch Name, schedule/description, and default_monthly_fee (INR > 0).",
+        "Admin can create, edit, and archive/deactivate batches with unique Batch Name, schedule/description, and default_monthly_fee (INR > 0 when institute_type = 'tuition'; INR >= 0.00 permitted when institute_type = 'school').",
         "Duplicate batch names (case-insensitive) are rejected with HTTP 409 Conflict.",
         "institute_settings table stores institute_name, address, phone, and upi_id, initialized with .env defaults and editable via admin-only endpoints/UI.",
         "Operator and viewer can read batches, but receive HTTP 403 Forbidden on batch or institute_settings create/update/delete attempts."
@@ -140,9 +143,9 @@
       "description": "Register and manage student profiles with auto-generated Student ID, Full Name, Parent Name, normalized 10-digit Indian Parent WhatsApp Number, single active Batch assignment (auto-filling monthly_fee_amount from batches.default_monthly_fee with per-student override support), Billing Cycle Day (1-31), Enrollment Date, and Status (Active/Inactive), enforcing uniqueness on Full Name + Parent WhatsApp Number.",
       "acceptance_criteria": [
         "System auto-generates a unique human-readable Student ID upon creation.",
-        "Each student belongs to exactly one active Batch in v1.0; selecting a batch in the UI auto-fills monthly_fee_amount from batches.default_monthly_fee while permitting manual per-student override.",
+        "Each student belongs to exactly one active Batch in v1.0; selecting a batch in the UI auto-fills monthly_fee_amount from batches.default_monthly_fee while permitting manual per-student override (0.00 permitted strictly when institute_type = 'school').",
         "Parent WhatsApp Number is normalized to a canonical 10-digit Indian mobile number (stripping spaces, dashes, leading 0 or +91/91 prefix) and validated as 10 digits.",
-        "Required fields validated: Full Name, Parent Name, 10-digit Parent WhatsApp Number, Batch ID, monthly_fee_amount (INR > 0), Billing Cycle Day (1-31), Enrollment Date, Status (Active/Inactive).",
+        "Required fields validated: Full Name, Parent Name, 10-digit Parent WhatsApp Number, Batch ID, monthly_fee_amount (INR > 0 when institute_type = 'tuition'; INR >= 0.00 when institute_type = 'school', mirrored in student_fee_history.monthly_fee_amount), Billing Cycle Day (1-31), Enrollment Date, Status (Active/Inactive).",
         "Creating or updating a student with an exact duplicate normalized (Full Name + 10-digit Parent WhatsApp Number) combination is rejected at both application and database unique-constraint levels with HTTP 409 Conflict.",
         "Every create and update operation records created_by, updated_by, created_at, and updated_at.",
         "Viewer role receives HTTP 403 Forbidden if attempting to create or update student records."
@@ -230,14 +233,16 @@
         "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to fee ledgers and receipts." },
         "teacher": { "create": true, "read": true, "update": false, "delete": false, "notes": "ONLY when can_collect_fees = true: record receipts via existing create_fee_receipt service for assigned classes & permitted fee heads, and view own collected receipts (created_by = current_user.id); HTTP 403 when can_collect_fees = false." }
       },
-      "description": "Record fee payments for a student, fee_head_id (head_name), and Fee Month & Year (YYYY-MM), keying monthly ledger balances on (student_id, fee_head_id, fee_month). Monthly Tuition Fee uses students.monthly_fee_amount; monthly non-Tuition heads (is_monthly = true and is_system_default = false, e.g., Bus/Transport) are opt-in per student via student_fee_overrides (id, institute_id, student_id, fee_head_id, is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0) prefilled from fee_heads.default_amount on assignment, effective_from, created_by, updated_by, created_at, updated_at, UNIQUE (student_id, fee_head_id, effective_from)): for any fee_month, resolve using the row with the latest effective_from <= first_day_of(fee_month)—if no row exists or is_enrolled = false, the student is NOT enrolled for that month (zero due); if is_enrolled = true, the student is billed amount. Updating fee_heads.default_amount only pre-fills new assignments; existing student_fee_overrides rows keep their snapshot amount unchanged unless Admin explicitly adds a new effective-dated row. Non-monthly heads (is_monthly = false, e.g., Exam, Lab, Admission/Donation) are pay-on-demand only (no due record, due date, or overdue calculation): they set amount_due = amount_paid, status = 'Paid', and fee_month = IST payment month (YYYY-MM), with a client-generated idempotency_key REQUIRED on POST /api/v1/fees/receipts for non-monthly heads (is_monthly = false) and optional for monthly heads, backed by a partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL (same idempotency_key + same payload returns the original receipt with HTTP 200/201; same idempotency_key + different payload rejects with HTTP 409 Conflict). Supports multiple Partial receipts up to Amount Due for monthly heads, Payment Mode (UPI/Cash/Bank Transfer), Transaction Ref No, Payment Date, Status (Paid/Partial/Pending/Voided), and Remarks, reusing fee_receipts.created_by for collector attribution (no collected_by column).",
+      "description": "Record fee payments for a student, fee_head_id (head_name), and Fee Month & Year (YYYY-MM), keying monthly ledger balances on (student_id, fee_head_id, fee_month) and non-monthly (One-Time / Term / Annual, is_monthly = false) balances on the June–May academic session determined by the submitted fee_month (YYYY-MM, NOT payment_date: MM >= 06 -> YYYY-(YYYY+1), MM <= 05 -> (YYYY-1)-YYYY, governing May/June boundary payments cleanly). In school mode (institutes.institute_type = 'school'), batches.default_monthly_fee, students.monthly_fee_amount, and student_fee_history.monthly_fee_amount allow 0.00 (while tuition mode enforces > 0), and the monthly Tuition Fee ledger omits students whose resolved amount_due == 0.00 AND who have zero non-voided receipts in that month (keeping monthly students who also carry non-monthly heads visible). student_fee_overrides is permitted for any active non-Tuition fee_head (both is_monthly = true and is_monthly = false) while rejecting the system Tuition Fee head (is_system_default = true) with HTTP 422 Unprocessable Entity; override rows are immutable once any non-voided receipt exists for (student_id, fee_head_id) in that override's covered period/session (or if effective_from is in a past month), rejecting in-place edits with HTTP 409 Conflict, and POST /api/v1/student-fee-overrides enforces anti-backdating: rejecting with HTTP 409 Conflict any POST whose effective_from is earlier than the first day of the current IST month (Asia/Kolkata), while allowing effective_from >= first_day_of_current_ist_month for mid-session opt-in, and rejecting with HTTP 409 Conflict any POST for a non-monthly (is_monthly = false) head targeting a June–May session that already has >= 1 non-voided receipt for (student_id, fee_head_id) (or for a monthly head if the effective_from month already has a non-voided receipt for (student_id, fee_head_id)). For non-monthly heads (is_monthly = false), expected_amount uses 3-tier resolution: Tier 1 = latest student_fee_overrides row with effective_from <= session_end_date (ORDER BY effective_from DESC, created_at DESC; is_enrolled = true -> override.amount; is_enrolled = false -> 0.00 exempt, payments rejected with HTTP 422 Unprocessable Entity); Tier 2 (no override row) = if at least one non-voided receipt exists in the session (start_month..end_month), resolve expected_amount from the earliest non-voided receipt's snapshotted amount_due (ORDER BY created_at ASC LIMIT 1)—never live fee_heads.default_amount—so raising default_amount later never retroactively creates pending balances on past/paid sessions; Tier 3 (no override row AND zero non-voided receipts, including when every receipt in the session has been voided) = 0.00 on ledger/dashboard (not enrolled, excluded from non-monthly ledger and dashboard pending totals), falling back to live fee_heads.default_amount only on an explicit new receipt creation (snapshotting it into receipt.amount_due, while still rejecting is_enrolled = false with HTTP 422, overpayments > balance_remaining when balance_remaining > 0 with HTTP 400, and already-paid balance_remaining == 0 with HTTP 409). Compute balance_remaining = max(0, expected_amount - cumulative_valid_paid_and_discounted_in_session), snapshot amount_due = expected_amount (> 0), set status = 'Paid' when cumulative coverage reaches expected_amount else 'Partial', and restore remaining balance when a receipt is voided. POST /api/v1/fees/receipts requires client-generated idempotency_key when is_monthly = false (optional when is_monthly = true), backed by a partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL (HTTP 201 on first creation, HTTP 200 on identical replay, HTTP 409 Conflict on payload mismatch). PostgreSQL receipt_no_seq is non-transactional: rolled-back transactions may leave gaps in receipt_no, which is accepted for audit compliance. Reuses fee_receipts.created_by for collector attribution (no collected_by column).",
       "acceptance_criteria": [
-        "System generates a unique Receipt No for every recorded payment transaction (including each partial installment) and associates each receipt with fee_head_id (head_name) and created_by (no collected_by column).",
+        "System generates a unique Receipt No via PostgreSQL receipt_no_seq for every recorded payment transaction (non-transactional sequence: rolled-back transactions may leave gaps in receipt_no, accepted for audit compliance) and associates each receipt with fee_head_id (head_name) and created_by (no collected_by column).",
+        "Zero monthly tuition in school mode: batches.default_monthly_fee, students.monthly_fee_amount, and student_fee_history.monthly_fee_amount allow 0.00 strictly when institutes.institute_type == 'school' (enforcing > 0 when 'tuition'); monthly Tuition Fee ledger omits students whose resolved amount_due == 0.00 AND who have zero non-voided receipts in that month.",
         "Monthly ledger balances are keyed on (student_id, fee_head_id, fee_month): Tuition Fee uses students.monthly_fee_amount; monthly non-Tuition heads (is_monthly = true and is_system_default = false) are opt-in per student via student_fee_overrides (id, institute_id, student_id, fee_head_id, is_enrolled BOOLEAN NOT NULL DEFAULT TRUE, amount NOT NULL CHECK (amount > 0), effective_from, created_by, updated_by, created_at, updated_at, UNIQUE (student_id, fee_head_id, effective_from)), resolved by the latest effective_from <= first_day_of(fee_month) where is_enrolled = true bills amount and no row or is_enrolled = false means not enrolled (zero due).",
-        "Prospective rate-change & override rules: updating fee_heads.default_amount only pre-fills new assignments (existing student_fee_overrides rows keep their snapshot amount unchanged unless Admin adds a new effective-dated row); only admin can create/update student_fee_overrides (operator, viewer, teacher denied HTTP 403) and all override mutations write immutable audit_logs entries.",
-        "Non-monthly fee heads (is_monthly = false, e.g., Exam, Lab, Admission/Donation) are pay-on-demand only with no due record, due date, or overdue calculation: receipts set amount_due = amount_paid, status = 'Paid', and fee_month = IST payment month (YYYY-MM). POST /api/v1/fees/receipts requires idempotency_key when is_monthly = false (optional when is_monthly = true), backed by a partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL: same key + same payload returns the original receipt (HTTP 200/201); same key + different payload returns HTTP 409 Conflict.",
-        "Amount Paid must be strictly greater than 0 and cannot exceed the remaining balance due for monthly heads.",
-        "When cumulative valid payments equal amount_due for (student_id, fee_head_id, fee_month), the monthly ledger status becomes Paid (remaining balance = 0), and any further payment attempt for that (student_id, fee_head_id, fee_month) is rejected with HTTP 409 Conflict.",
+        "Non-monthly (One-Time / Term / Annual, is_monthly = false) June–May session opt-in & 3-tier balance tracking: submitted fee_month (YYYY-MM)—not payment_date—determines the June–May session (MM >= 06 -> YYYY-(YYYY+1), MM <= 05 -> (YYYY-1)-YYYY). student_fee_overrides supports any active non-Tuition head (rejecting is_system_default = true with HTTP 422 Unprocessable Entity). expected_amount resolves via 3-tier precedence: Tier 1 = latest override with effective_from <= session_end_date (effective_from DESC, created_at DESC; is_enrolled = true -> override.amount; is_enrolled = false -> 0.00 exempt, payments rejected with HTTP 422); Tier 2 (no override row) = earliest non-voided receipt's snapshotted amount_due in the session (ORDER BY created_at ASC LIMIT 1, never live fee_heads.default_amount); Tier 3 (no override row AND zero non-voided receipts, including when every receipt in the session has been voided) = 0.00 on ledger/dashboard, falling back to live fee_heads.default_amount only on explicit new receipt creation (snapshotted into receipt.amount_due). balance_remaining = max(0, expected_amount - cumulative_valid_paid_and_discounted_in_session); receipts snapshot amount_due = expected_amount (> 0), set status = 'Paid' when cumulative coverage reaches expected_amount else 'Partial', restore balance on void, and the non-monthly ledger displays only students with expected_amount > 0 (with accurate pagination totals).",
+        "Paying an annual head in full, then raising fee_heads.default_amount later, must keep the old session at 0.00 remaining balance (never retroactively creating pending balances on past/paid sessions).",
+        "Prospective rate-change & override immutability rules: updating fee_heads.default_amount only pre-fills new assignments (existing student_fee_overrides rows keep their snapshot amount unchanged unless Admin adds a new effective-dated row); student_fee_overrides rows are immutable once any non-voided receipt exists for (student_id, fee_head_id) in that override's covered period/session (or if effective_from is in a past month), rejecting in-place edits with HTTP 409 Conflict; POST /api/v1/student-fee-overrides rejects with HTTP 409 Conflict any POST whose effective_from is earlier than the first day of the current IST month (Asia/Kolkata) (keeping effective_from >= first_day_of_current_ist_month allowed for mid-session opt-in), and also rejects with HTTP 409 Conflict any POST for a non-monthly (is_monthly = false) head targeting a June–May session that already has at least one non-voided receipt for (student_id, fee_head_id) (or for a monthly head if the effective_from month already has a non-voided receipt for (student_id, fee_head_id)); only admin can create/update student_fee_overrides (operator, viewer, teacher denied HTTP 403) and all override mutations write immutable audit_logs entries.",
+        "Idempotency guard: POST /api/v1/fees/receipts requires idempotency_key (rejecting blank/missing with HTTP 422 Unprocessable Entity) when is_monthly = false (optional when is_monthly = true), backed by a partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL: HTTP 201 Created on first creation, HTTP 200 OK on identical replay, HTTP 409 Conflict on payload mismatch.",
+        "Strict HTTP status standardization: invalid amounts/dates, blank/missing idempotency_key, or explicit is_enrolled = false return HTTP 422 Unprocessable Entity; payment (amount_paid + discount_amount) exceeding balance_remaining when balance_remaining > 0 returns HTTP 400 Bad Request; already fully paid (balance_remaining == 0) or inactive fee_head returns HTTP 409 Conflict.",
         "Payment Mode must be one of UPI, Cash, or Bank Transfer; Fee Month & Year must follow YYYY-MM format.",
         "Ledger balance verification and receipt creation execute in an atomic PostgreSQL transaction with row-level locking (SELECT FOR UPDATE on the student row) to prevent race-condition overpayments.",
         "Every recorded payment automatically logs created_by, updated_by, created_at, and updated_at."
@@ -257,7 +262,7 @@
       "acceptance_criteria": [
         "Once any fee receipt is saved (Status = Paid or Partial), any PUT/PATCH/DELETE or void request by operator, viewer, or teacher is rejected with HTTP 403 Forbidden.",
         "Admin users cannot silently edit or hard-delete a confirmed Paid or Partial receipt; they must use the explicit void action with a non-empty mandatory void_reason.",
-        "Voiding a receipt executes atomically, retains the row in the database with status = 'Voided', records void_reason, voided_by, voided_at (and updated_by/updated_at), and restores the student's pending balance for that (student_id, fee_head_id, fee_month).",
+        "Voiding a receipt executes atomically, retains the row in the database with status = 'Voided', records void_reason, voided_by, voided_at (and updated_by/updated_at), and restores the student's pending balance for that (student_id, fee_head_id, fee_month) (or June–May academic session for non-monthly heads).",
         "Voided receipts are excluded from collected revenue totals while remaining visible in ledger history and audit trails."
       ]
     },
@@ -273,7 +278,7 @@
       },
       "description": "Generate and serve downloadable on-demand in-memory PDF fee receipts containing Receipt No, institute details (institute_name, address, phone, upi_id), Student Name & ID, Batch/Class Name, Fee Head (fee_head_id / head_name), Fee Month & Year, Amount Due, Amount Paid, Balance Remaining, Payment Mode, Transaction Ref No, Payment Date, Collector (created_by), Status, and Remarks—rendering a prominent VOID watermark if the receipt is voided.",
       "acceptance_criteria": [
-        "PDF receipt includes institute_name, address, phone, upi_id along with fee_head_id / head_name, created_by, and all student and payment fields.",
+        "PDF receipt includes institute_name, address, phone, upi_id along with fee_head_id / head_name, Session: YYYY-YY for non-monthly heads, created_by, Amount Due, Paid, Remaining Balance, and installment status label ('Partial (Installment)' vs 'Paid (Full)'), plus all student and payment fields.",
         "Authorized users (admin, operator, viewer, and teacher for own created_by receipts when can_collect_fees = true) can download the PDF receipt with Content-Type application/pdf.",
         "PDFs are generated on demand in memory without relying on persistent local disk storage.",
         "If a receipt has status = 'Voided', downloading its PDF renders a prominent 'VOID' watermark and displays the void_reason."
@@ -289,11 +294,11 @@
         "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Read-only role does not trigger reminder links." },
         "teacher": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." }
       },
-      "description": "Generate pre-filled https://wa.me/91<10_digit_number>?text=<encoded_message> WhatsApp fee reminder links per fee head for students with Pending or Partial monthly fee balances (is_monthly = true heads), embedding student name, fee head (head_name), fee month, pending INR amount, and configured upi_id.",
+      "description": "Generate pre-filled https://wa.me/91<10_digit_number>?text=<encoded_message> WhatsApp fee reminder links per fee head for students with Pending or Partial monthly fee balances (is_monthly = true heads) or enrolled non-monthly heads (is_monthly = false) with June–May session balance_remaining > 0, embedding student name, fee head (head_name), fee month (or Session: YYYY-YY for non-monthly heads), pending INR amount, and configured upi_id.",
       "acceptance_criteria": [
-        "Reminders are sent per fee head (1-click reminder per overdue/pending monthly (student_id, fee_head_id, fee_month)) and inherit billing-cycle day clamping (29-31), non-billing holiday months, and enrollment-month start across every monthly head (is_monthly = true); monthly non-Tuition heads require a student_fee_overrides row with latest effective_from <= first_day_of(fee_month) and is_enrolled = true (no row or is_enrolled = false = not enrolled, never eligible for reminders).",
-        "System calculates exact pending amount (Amount Due minus sum of valid non-voided Amount Paid) for (student_id, fee_head_id, fee_month) on monthly heads (non-monthly is_monthly = false heads have no due record).",
-        "Generated link follows https://wa.me/91<10_digit_parent_number>?text=<url_encoded_message> containing student name, head_name, Fee Month & Year, pending INR amount, and upi_id.",
+        "Reminders are sent per fee head (1-click reminder per pending (student_id, fee_head_id, fee_month) on monthly heads, or per enrolled (student_id, fee_head_id, June–May session) on non-monthly heads when balance_remaining > 0) and inherit billing-cycle day clamping (29-31), non-billing holiday months, and enrollment-month start across every monthly head (is_monthly = true); monthly non-Tuition heads require a student_fee_overrides row with latest effective_from <= first_day_of(fee_month) and is_enrolled = true (no row or is_enrolled = false = not enrolled, never eligible for reminders), while non-monthly heads remain excluded from automated monthly overdue lists (REQ-013).",
+        "System calculates exact pending amount (Amount Due minus sum of valid non-voided Amount Paid) for (student_id, fee_head_id, fee_month) on monthly heads or June–May session balance_remaining on enrolled non-monthly heads.",
+        "Generated link follows https://wa.me/91<10_digit_parent_number>?text=<url_encoded_message> containing student name, head_name, Fee Month & Year (or Session: YYYY-YY for non-monthly heads), pending INR amount, and upi_id.",
         "Fee reminder links are only generated for students with remaining balance > 0."
       ]
     },
@@ -311,7 +316,7 @@
       "acceptance_criteria": [
         "Total Active Students accurately reflects count of students with Status = Active.",
         "Today's Attendance % computes (Present + Late) / Total Marked Today * 100 (returning 0 when Total Marked Today is 0) and surfaces drill-down lists of Present/Late vs. Absent students plus a clear indicator listing active batches not yet marked today.",
-        "Current Month Fee Collected is broken down by fee head (both monthly and pay-on-demand receipts, excluding Voided), while 'Collected vs. Pending' comparisons and Pending Dues are evaluated strictly for monthly heads (is_monthly = true) where monthly non-Tuition heads require a student_fee_overrides row with latest effective_from <= first_day_of(fee_month) and is_enrolled = true (no row or is_enrolled = false = not enrolled, zero due), so non-enrolled or non-monthly pay-on-demand collections never distort monthly pending totals.",
+        "Current Month Fee Collected is broken down by fee head (both monthly and non-monthly receipts, excluding Voided), while 'Collected vs. Pending' comparisons and current_month_fees percentages are evaluated strictly for monthly heads (is_monthly = true) where monthly non-Tuition heads require a student_fee_overrides row with latest effective_from <= first_day_of(fee_month) and is_enrolled = true (no row or is_enrolled = false = not enrolled, zero due), so non-enrolled or non-monthly collections never distort monthly pending percentages; Dashboard all_time_pending_amount includes positive non-monthly June–May session balances (expected_amount > 0 and balance_remaining > 0).",
         "Overdue Students List evaluates both the current month and prior months (from student Enrollment Date onward, honoring billing-cycle day clamping 29-31, non-billing holiday months, and enrollment-month start) for every enrolled monthly head (is_monthly = true, with latest effective_from <= first_day_of(fee_month) and is_enrolled = true for non-Tuition monthly heads) keyed on (student_id, fee_head_id, fee_month) where remaining balance > 0 and current_date > clamped_due_date + 7 days, with 1-tap per-fee-head WhatsApp fee reminder links for admin/operator. Non-monthly heads (is_monthly = false) and un-enrolled monthly non-Tuition heads never appear in overdue calculations."
       ]
     },
@@ -328,7 +333,7 @@
       "description": "Provide downloadable monthly reports filtered by Fee Month & Year and optional Batch: Monthly Fee Collection Ledger (Excel .xlsx / CSV / PDF) restricted to admin and viewer, and Monthly Attendance Report (Excel .xlsx / CSV / PDF) accessible to admin, operator, and viewer.",
       "acceptance_criteria": [
         "Users can filter exports by Fee Month & Year (YYYY-MM) and optionally by Batch.",
-        "Monthly Fee Ledger export (admin and viewer only) includes Receipt No, Student ID, Student Name, Batch, Fee Head (head_name / fee_head_id), Fee Month, Amount Due, Amount Paid, Balance (showing 0.00 for pay-on-demand is_monthly = false receipts rather than synthetic overdue dues), Payment Mode, Transaction Ref No, Payment Date, Collected By (created_by), Status, and Void Reason (if Voided).",
+        "Monthly Fee Ledger export (admin and viewer only) includes Receipt No, Student ID, Student Name, Batch, Fee Head (head_name / fee_head_id), Fee Month, Amount Due, Amount Paid, Balance (actual remaining balance balance_remaining for both monthly and non-monthly receipts), Payment Mode, Transaction Ref No, Payment Date, Collected By (created_by), Status, and Void Reason (if Voided).",
         "Operator role requesting Monthly Fee Ledger export receives HTTP 403 Forbidden.",
         "Monthly Attendance Report export (admin, operator, and viewer) includes Student ID, Student Name, Batch, Total Sessions, Present Count, Late Count, Absent Count, and Attendance %.",
         "Exported Excel/CSV cells neutralize formula injection characters (=, +, -, @) for security."
@@ -486,16 +491,16 @@
       "module": "Module 1 & 3: Institution Mode & Fee Heads",
       "title": "Institution Mode (Tuition vs. School) Terminology & Multi-Fee-Head Configuration",
       "allowed_roles": {
-        "super_admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Exclusive authority to switch institutes.institute_type between 'tuition' and 'school' (blocking school -> tuition downgrade with HTTP 409 if any fee head other than the system Tuition Fee head exists, active or not, or non-Tuition receipts exist)." },
+        "super_admin": { "create": false, "read": true, "update": true, "delete": false, "notes": "Exclusive authority to switch institutes.institute_type between 'tuition' and 'school' (blocking school -> tuition downgrade with HTTP 409 if any non-system fee head or non-Tuition receipt exists, or if any batch/student/open student_fee_history/Tuition fee_head has monthly amount == 0)." },
         "admin": { "create": true, "read": true, "update": true, "delete": false, "notes": "Full CRUD (soft-deactivate only) on configurable fee_heads in 'school' mode; cannot change institute_type or deactivate/delete system Tuition Fee head." },
         "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads institute_type and active fee heads." },
         "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Read-only access to institute_type and fee heads." },
         "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "Reads institute_type for UI labeling; sees permitted fee heads ONLY when can_collect_fees = true." }
       },
-      "description": "Support two institution modes on existing institutes.institute_type ('tuition' default, preserving single 'Tuition Fee' head and Batch terminology; 'school', unlocking Classes & Sections terminology and multiple configurable fee_heads such as Tuition, Exam, Bus/Transport, Lab, and Admission/Donation). Switching institute_type is super_admin-only, blocking school -> tuition downgrade (HTTP 409) if any fee head other than the system Tuition Fee head exists (active or not) or any non-Tuition receipt exists. System 'Tuition Fee' head is auto-created for every new institute and cannot be deleted or deactivated.",
+      "description": "Support two institution modes on existing institutes.institute_type ('tuition' default, preserving single 'Tuition Fee' head and Batch terminology; 'school', unlocking Classes & Sections terminology and multiple configurable fee_heads such as Tuition, Exam, Bus/Transport, Lab, and Admission/Donation). Switching institute_type is super_admin-only, blocking school -> tuition downgrade (HTTP 409) if any fee head other than the system Tuition Fee head exists (active or not), any non-Tuition receipt exists, or any batches.default_monthly_fee == 0, students.monthly_fee_amount == 0, open student_fee_history.monthly_fee_amount == 0, or system Tuition Fee fee_heads.default_amount == 0 exists. System 'Tuition Fee' head is auto-created for every new institute and cannot be deleted or deactivated.",
       "acceptance_criteria": [
         "Reuses existing institutes.institute_type ('tuition' | 'school', defaulting to 'tuition') with a database CHECK constraint; only super_admin can switch institute_type.",
-        "Downgrading institute_type from 'school' to 'tuition' is rejected with HTTP 409 Conflict if the institute has any fee head other than the system Tuition Fee head, active or not, or any fee_receipts row referencing a non-Tuition fee head.",
+        "Downgrading institute_type from 'school' to 'tuition' is rejected with HTTP 409 Conflict if the institute has any fee head other than the system Tuition Fee head (active or not), any fee_receipts row referencing a non-Tuition fee head, or any batches.default_monthly_fee == 0, students.monthly_fee_amount == 0, open student_fee_history.monthly_fee_amount == 0, or system Tuition Fee fee_heads.default_amount == 0.",
         "Attempting to create a second fee head while institute_type = 'tuition' is rejected with HTTP 409 Conflict.",
         "fee_heads table includes id, institute_id, head_name, default_amount, is_monthly, is_system_default, is_active, created_by, updated_by, created_at, updated_at; system 'Tuition Fee' head is auto-created in Flow A, Flow B, and seed scripts, and existing fee_receipts are backfilled before setting fee_head_id NOT NULL.",
         "Fee heads are soft-deactivated only (is_active = false); the system 'Tuition Fee' head cannot be deleted or deactivated."
@@ -519,6 +524,7 @@
         "allow_multiple_classes = false permits 0 or 1 class/section assignment (rejecting >= 2 assignments with HTTP 422 Unprocessable Entity, and rejecting flipping allow_multiple_classes to false while 2+ classes are assigned with HTTP 409 Conflict).",
         "allow_multiple_classes = true permits any count (0, 1, or 2+) of class/section assignments.",
         "Archiving a batch retains historical teacher_class_assignments rows while hiding them from active teacher dashboards and attendance; cloning batches in the Rollover Wizard via the existing execute_rollover payload (copy_teachers: bool = False) does NOT auto-copy teachers by default, and when copy_teachers = true executes inside the per-batch transaction, enforces allow_multiple_classes, and writes an audit_logs entry.",
+        "When an admin changes a user's role from 'teacher' to a non-teacher role ('admin', 'operator', or 'viewer'), the backend atomically resets allow_multiple_classes = false and can_collect_fees = false, removes existing teacher_class_assignments and teacher_fee_head_permissions rows (preventing stale permission reactivation if ever switched back), and records the reset flags and removed IDs in an immutable audit_logs entry.",
         "Every class assignment change and allow_multiple_classes / can_collect_fees flag toggle writes an immutable audit_logs entry."
       ]
     },
@@ -578,6 +584,45 @@
         "When can_collect_fees = true, the teacher sees 'Collected by Me Today' computed on fee_receipts.created_at in IST (Asia/Kolkata) for created_by = current_user.id excluding status = 'Voided', split across Cash, UPI, and Bank Transfer.",
         "Admin fee ledger and collection views include a 'Collected by Teacher' filter (matching fee_receipts.created_by) to reconcile daily handovers per teacher."
       ]
+    },
+    {
+      "id": "REQ-028",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "Atomic Bulk Fee Collection (Pay Full / Bulk)",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "admin": { "create": true, "read": true, "update": false, "delete": false, "notes": "Record atomic bulk fee receipts for any student in own institute." },
+        "operator": { "create": true, "read": true, "update": false, "delete": false, "notes": "Record atomic bulk fee receipts for any student in own institute." },
+        "viewer": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "teacher": { "create": true, "read": true, "update": false, "delete": false, "notes": "ONLY when can_collect_fees = true: record atomic bulk receipts for assigned class(es) and permitted fee heads (teacher_fee_head_permissions) only; HTTP 403 otherwise." }
+      },
+      "description": "Allow authorized collectors to pay 1..36 fee items (multi-month backlog, advance future months in the June–May session determined by each item's submitted fee_month YYYY-MM, and mixed monthly + annual/non-monthly heads) for a single student in one atomic transaction under shared payment_mode, payment_date, transaction_ref_no, remarks, and parent idempotency_key (max length 100, derived deterministically per item as {parent_key}:{item_index} with 0-based index, fitting inside VARCHAR(128)), acquiring SELECT FOR UPDATE on the student row once.",
+      "acceptance_criteria": [
+        "Accepts 1..36 payment items for a single student in both 'tuition' and 'school' modes, creating standard fee_receipts rows under shared payment_mode, payment_date, transaction_ref_no, remarks, and parent idempotency_key (max length 100, derived per item as {parent_key}:{item_index} 0-based: HTTP 201 Created on first creation, HTTP 200 OK on identical replay, HTTP 409 Conflict on payload mismatch).",
+        "Validates all bulk items prior to sequence allocation to minimize gaps, acquires SELECT FOR UPDATE on the student row once per bulk request, and rolls back all items atomically on any single item failure (noting PostgreSQL receipt_no_seq is non-transactional, so rolled-back transactions may leave gaps in receipt_no, accepted for audit compliance).",
+        "Rejects >36 items, empty items, invalid amounts/dates, blank/missing idempotency_key, or explicit is_enrolled = false with HTTP 422 Unprocessable Entity; rejects single or cumulative item overpayment (amount_paid + discount_amount > balance_remaining when balance_remaining > 0) with HTTP 400 Bad Request; rejects duplicate monthly (fee_head_id, fee_month) pairs in the same bulk request, balance_remaining == 0, or inactive fee_head with HTTP 409 Conflict.",
+        "Tracks cumulative non-monthly (is_monthly = false) payments across items in the same bulk request against the June–May session balance_remaining (session determined by submitted fee_month YYYY-MM) and snapshots amount_due = expected_amount (> 0) per receipt.",
+        "Teacher role requires can_collect_fees = true, student in assigned batch_id(s) (HTTP 404 Not Found if unassigned/cross-tenant), and every item's fee_head_id in teacher_fee_head_permissions (HTTP 403 Forbidden if unpermitted or can_collect_fees = false), recording created_by = current_user.id."
+      ]
+    },
+    {
+      "id": "REQ-029",
+      "module": "Module 3: Monthly Fee Ledger & Receipt Tracker",
+      "title": "1-Page Consolidated Bulk Receipt PDF",
+      "allowed_roles": {
+        "super_admin": { "create": false, "read": false, "update": false, "delete": false, "notes": "Access denied (HTTP 403)." },
+        "admin": { "create": false, "read": true, "update": false, "delete": false, "notes": "Generate and download consolidated bulk receipt PDFs for any student in own institute." },
+        "operator": { "create": false, "read": true, "update": false, "delete": false, "notes": "Generate and download consolidated bulk receipt PDFs for any student in own institute." },
+        "viewer": { "create": false, "read": true, "update": false, "delete": false, "notes": "Download consolidated bulk receipt PDFs read-only." },
+        "teacher": { "create": false, "read": true, "update": false, "delete": false, "notes": "ONLY when can_collect_fees = true AND every requested receipt has created_by == current_user.id; HTTP 403 otherwise." }
+      },
+      "description": "Generate an on-demand, in-memory consolidated A4 PDF (Cloud Run ephemeral-disk safe) for 1..36 receipt_ids belonging to the same student and institute, displaying itemized rows, (Monthly) vs (One-Time / Term / Annual) tags, totals, remaining balance, and VOIDED markings if any included receipt is voided.",
+      "acceptance_criteria": [
+        "Accepts 1..36 receipt_ids and returns an in-memory A4 PDF (Content-Type: application/pdf) without persistent local disk dependency.",
+        "Rejects receipt_ids spanning multiple students with HTTP 400 Bad Request, and rejects missing or cross-tenant receipt_ids with HTTP 404 Not Found.",
+        "Teacher role is permitted ONLY when can_collect_fees = true AND every requested receipt has created_by == current_user.id (HTTP 403 Forbidden otherwise).",
+        "PDF renders itemized rows with (Monthly) vs (One-Time / Term / Annual) tags, Session: YYYY-YY for non-monthly heads, total amount paid, remaining balance, and prominent VOIDED markings if any included receipt has status = 'Voided'."
+      ]
     }
   ],
   "edge_cases": [
@@ -598,16 +643,16 @@
     {
       "id": "EDGE-003",
       "category": "Duplicate Entries",
-      "title": "Duplicate Full Fee Payment for Same Student, Fee Head, and Month",
-      "scenario": "An operator or fee-collecting teacher attempts to record a fee payment for a student, monthly fee_head_id, and Fee Month & Year (e.g., 2026-12) whose valid non-voided payments for (student_id, fee_head_id, fee_month) already equal amount_due (remaining balance = 0).",
-      "expected_behavior": "Backend verifies remaining balance for (student_id, fee_head_id, fee_month) within the transaction and rejects the request with HTTP 409 Conflict stating the fee for that head and month is already fully paid."
+      "title": "Duplicate Full Fee Payment for Same Student, Fee Head, and Month or Session",
+      "scenario": "An operator or fee-collecting teacher attempts to record a fee payment for a student and monthly (fee_head_id, fee_month) or non-monthly June–May session (fee_head_id, session) whose valid non-voided payments and discounts already equal amount_due / expected_amount (remaining balance = 0).",
+      "expected_behavior": "Backend verifies remaining balance for (student_id, fee_head_id, fee_month) on monthly heads or (student_id, fee_head_id, June–May session) on non-monthly heads within the transaction and rejects the request with HTTP 409 Conflict stating the fee is already fully paid."
     },
     {
       "id": "EDGE-004",
       "category": "Concurrent Updates",
       "title": "Concurrent Partial Fee Payments Exceeding Amount Due",
-      "scenario": "Two staff members simultaneously submit partial payments of INR 1,500 each for the same (student_id, fee_head_id, fee_month) whose Amount Due is INR 2,000 for 2026-12.",
-      "expected_behavior": "Database transaction acquires a row-level lock (SELECT FOR UPDATE on the student record) so the first request commits INR 1,500 (remaining balance INR 500) and the second request fails validation with HTTP 409 Conflict because INR 1,500 exceeds the remaining balance of INR 500 for (student_id, fee_head_id, fee_month)."
+      "scenario": "Two staff members simultaneously submit partial payments of INR 1,500 each for the same monthly (student_id, fee_head_id, fee_month) or non-monthly June–May session whose expected amount is INR 2,000.",
+      "expected_behavior": "Database transaction acquires a row-level lock (SELECT FOR UPDATE on the student record) so the first request commits INR 1,500 (remaining balance INR 500) and the second request fails validation with HTTP 400 Bad Request (OVERPAYMENT_EXCEEDS_BALANCE) because INR 1,500 exceeds the remaining balance of INR 500."
     },
     {
       "id": "EDGE-005",
@@ -823,7 +868,7 @@
       "id": "EDGE-035",
       "category": "Boundary Values",
       "title": "school -> tuition Mode Switch Attempted with Existing Multi-Head Data",
-      "scenario": "Super Admin attempts to downgrade an institute from institute_type = 'school' to 'tuition' when the institute has >1 fee head or any receipt referencing a non-Tuition fee head.",
+      "scenario": "Super Admin attempts to downgrade an institute from institute_type = 'school' to 'tuition' when the institute has any non-system fee head, any receipt referencing a non-Tuition fee head, or any batches.default_monthly_fee == 0, students.monthly_fee_amount == 0, open student_fee_history.monthly_fee_amount == 0, or system Tuition Fee fee_heads.default_amount == 0.",
       "expected_behavior": "Backend rejects the downgrade with HTTP 409 Conflict without altering institute_type."
     },
     {
@@ -866,7 +911,42 @@
       "category": "Duplicate Entries",
       "title": "Duplicate idempotency_key on POST /api/v1/fees/receipts",
       "scenario": "A client retries POST /api/v1/fees/receipts with the same idempotency_key and identical payload, or reuses an existing idempotency_key with a different payload.",
-      "expected_behavior": "Partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL prevents duplicate receipts: same key + same payload returns the original receipt (HTTP 200/201); same key + different payload rejects with HTTP 409 Conflict."
+      "expected_behavior": "Partial unique index on (institute_id, idempotency_key) WHERE idempotency_key IS NOT NULL prevents duplicate receipts: same key + same payload returns the original receipt (HTTP 201 Created on first creation and HTTP 200 OK on identical replay); same key + different payload rejects with HTTP 409 Conflict."
+    },
+    {
+      "id": "EDGE-042",
+      "category": "Concurrent Updates",
+      "title": "Bulk Fee Collection Partial Failure, >36 Items, or Duplicate Monthly Item",
+      "scenario": "A collector submits >36 items in a bulk payment request, includes two items with the same monthly (fee_head_id, fee_month), or includes 3 valid items and 1 item exceeding remaining balance or targeting an unpermitted fee head.",
+      "expected_behavior": "Validation rejects >36 items or empty items with HTTP 422 Unprocessable Entity, rejects duplicate monthly (fee_head_id, fee_month) with HTTP 409 Conflict, and any single item failure rolls back the entire atomic transaction so zero partial receipts are persisted."
+    },
+    {
+      "id": "EDGE-043",
+      "category": "Boundary Values",
+      "title": "Cumulative Non-Monthly Overpayment Across Items in Same Bulk Request",
+      "scenario": "A collector submits two items in the same bulk request targeting the same non-monthly head (is_monthly = false) whose individual amounts are each <= balance_remaining, but whose combined sum exceeds the June–May session balance_remaining (or submits when balance_remaining == 0).",
+      "expected_behavior": "Bulk service tracks cumulative non-monthly payments across items in the same request and rejects overpayments exceeding balance_remaining (when balance_remaining > 0) with HTTP 400 Bad Request, or rejects already fully paid (balance_remaining == 0) with HTTP 409 Conflict, rolling back all items."
+    },
+    {
+      "id": "EDGE-044",
+      "category": "Boundary Values",
+      "title": "Consolidated Bulk Receipt PDF Cross-Student or Cross-Tenant Receipt IDs",
+      "scenario": "A user requests a consolidated bulk receipt PDF passing receipt_ids belonging to two different students in the same institute, or passing any receipt_id belonging to another institute or non-existent UUID.",
+      "expected_behavior": "Backend rejects cross-student receipt_ids with HTTP 400 Bad Request and rejects cross-tenant or missing receipt_ids with HTTP 404 Not Found."
+    },
+    {
+      "id": "EDGE-045",
+      "category": "Unauthorized Role Requests",
+      "title": "Consolidated Bulk Receipt PDF With Voided Receipt or Unowned Teacher Receipt",
+      "scenario": "An authorized user requests a consolidated bulk receipt PDF that includes a Voided receipt, or a teacher (with can_collect_fees = true) requests a consolidated PDF where at least one receipt_id has created_by != current_user.id.",
+      "expected_behavior": "For authorized roles, the consolidated PDF renders prominent VOIDED markings on voided rows; for a teacher, any receipt with created_by != current_user.id (or can_collect_fees = false) is rejected with HTTP 403 Forbidden."
+    },
+    {
+      "id": "EDGE-046",
+      "category": "Boundary Values",
+      "title": "Backdated or Already-Billed POST /student-fee-overrides Bypass Attempt",
+      "scenario": "Admin attempts to POST /api/v1/student-fee-overrides with effective_from earlier than the first day of the current IST month (e.g., dating an override to a prior month), or attempts to POST a current-month override for a non-monthly head whose June–May session already has a non-voided receipt (e.g., Exam head already paid in full at INR 500 in the session, then posting INR 600 to bypass PATCH immutability).",
+      "expected_behavior": "Backend rejects both attempts with HTTP 409 Conflict without creating the override row, while still allowing effective_from in the current IST month (or future months) when no non-voided receipt exists for that month/session."
     }
   ],
   "open_questions_for_human": []
