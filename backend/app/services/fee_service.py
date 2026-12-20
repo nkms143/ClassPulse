@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import Response, status
 from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -764,6 +765,11 @@ async def _create_single_receipt_in_tx(
 
     batch = preloaded_batch
     institute = preloaded_institute
+    effective_fee_month = (
+        f"{payload.payment_date.year:04d}-{payload.payment_date.month:02d}"
+        if not fee_head.is_monthly
+        else payload.fee_month
+    )
 
     if cleaned_idem_key is not None:
         existing_idem = (
@@ -778,6 +784,7 @@ async def _create_single_receipt_in_tx(
             same_payload = (
                 existing_idem.student_id == student.id
                 and getattr(existing_idem, "fee_head_id", fee_head.id) == fee_head.id
+                and (not fee_head.is_monthly or existing_idem.fee_month == effective_fee_month)
                 and _q(existing_idem.amount_paid) == paid_amount
                 and _q(
                     getattr(existing_idem, "discount_amount", Decimal("0.00"))
@@ -799,6 +806,64 @@ async def _create_single_receipt_in_tx(
                 ).scalar_one()
             if institute is None:
                 institute = await get_institute_by_id(db, actor.institute_id)
+
+            if not fee_head.is_monthly:
+                s_start_m, s_end_m, _, _, _ = academic_session_bounds(existing_idem.fee_month)
+                replay_rows = (
+                    await db.execute(
+                        select(FeeReceipt).where(
+                            FeeReceipt.institute_id == actor.institute_id,
+                            FeeReceipt.student_id == student.id,
+                            FeeReceipt.fee_head_id == fee_head.id,
+                            FeeReceipt.fee_month >= s_start_m,
+                            FeeReceipt.fee_month <= s_end_m,
+                            FeeReceipt.status != "Voided",
+                        )
+                    )
+                ).scalars().all()
+                valid_replay_rows = [
+                    r
+                    for r in replay_rows
+                    if isinstance(r, FeeReceipt)
+                    and getattr(r, "fee_head_id", None) == fee_head.id
+                    and s_start_m <= r.fee_month <= s_end_m
+                    and r.status != "Voided"
+                ]
+            else:
+                replay_conds = [
+                    FeeReceipt.student_id == student.id,
+                    FeeReceipt.fee_month == existing_idem.fee_month,
+                    FeeReceipt.status != "Voided",
+                ]
+                if not is_synthetic_head:
+                    replay_conds.append(FeeReceipt.fee_head_id == fee_head.id)
+                replay_rows = (
+                    await db.execute(select(FeeReceipt).where(*replay_conds))
+                ).scalars().all()
+                valid_replay_rows = [
+                    r
+                    for r in replay_rows
+                    if isinstance(r, FeeReceipt)
+                    and r.fee_month == existing_idem.fee_month
+                    and r.status != "Voided"
+                    and (is_synthetic_head or getattr(r, "fee_head_id", None) == fee_head.id)
+                ]
+            if existing_idem.status != "Voided" and all(
+                getattr(r, "id", None) != existing_idem.id for r in valid_replay_rows
+            ):
+                valid_replay_rows.append(existing_idem)
+            covered_total = _q(
+                sum(
+                    (
+                        r.amount_paid
+                        + (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00"))
+                        for r in valid_replay_rows
+                    ),
+                    Decimal("0.00"),
+                )
+            )
+            replay_balance = _q(max(Decimal("0.00"), _q(existing_idem.amount_due) - covered_total))
+
             return (
                 FeeReceiptCreateResponse(
                     id=existing_idem.id,
@@ -819,7 +884,7 @@ async def _create_single_receipt_in_tx(
                         or Decimal("0.00")
                     ),
                     discount_reason=getattr(existing_idem, "discount_reason", None),
-                    balance_remaining=Decimal("0.00"),
+                    balance_remaining=replay_balance,
                     payment_mode=cast(PaymentModeType, existing_idem.payment_mode),
                     transaction_ref_no=existing_idem.transaction_ref_no,
                     payment_date=existing_idem.payment_date,
@@ -839,12 +904,6 @@ async def _create_single_receipt_in_tx(
         batch = (
             await db.execute(select(Batch).where(Batch.id == student.batch_id))
         ).scalar_one()
-
-    effective_fee_month = (
-        f"{payload.payment_date.year:04d}-{payload.payment_date.month:02d}"
-        if not fee_head.is_monthly
-        else payload.fee_month
-    )
 
     if not fee_head.is_monthly:
         sess_start_month, sess_end_month, _, sess_end_date, _ = academic_session_bounds(
@@ -1068,7 +1127,17 @@ async def _create_single_receipt_in_tx(
         updated_at=now,
     )
     db.add(receipt)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        err_text = str(getattr(exc, "orig", exc))
+        if "uq_fee_receipts_inst_idempotency" in err_text:
+            raise AppException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Idempotency key already used with a different payment payload.",
+                error_code="IDEMPOTENCY_CONFLICT",
+            ) from exc
+        raise
 
     if institute is None:
         institute = await get_institute_by_id(db, actor.institute_id)
