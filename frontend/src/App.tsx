@@ -8,6 +8,7 @@ import { AttendancePage } from './pages/AttendancePage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { BatchesPage } from './pages/BatchesPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FeeHeadsPage } from './pages/FeeHeadsPage';
 import { FeesPage } from './pages/FeesPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { HelpPage } from './pages/HelpPage';
@@ -18,12 +19,17 @@ import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
+import { TeacherDashboardPage } from './pages/TeacherDashboardPage';
+import { TeacherStudentsPage } from './pages/TeacherStudentsPage';
 import { UsersPage } from './pages/UsersPage';
 
 function RoleHomeRedirect() {
   const { user } = useAuth();
   if (user?.role === 'super_admin') {
     return <Navigate to="/super-admin" replace />;
+  }
+  if (user?.role === 'teacher') {
+    return <Navigate to="/teacher" replace />;
   }
   return <Navigate to="/dashboard" replace />;
 }
@@ -87,6 +93,30 @@ export function App() {
                 }
               />
               <Route
+                path="fee-heads"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <FeeHeadsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="teacher"
+                element={
+                  <ProtectedRoute allowedRoles={['teacher']}>
+                    <TeacherDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="teacher/students"
+                element={
+                  <ProtectedRoute allowedRoles={['teacher']}>
+                    <TeacherStudentsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="batches"
                 element={
                   <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
@@ -137,7 +167,7 @@ export function App() {
               <Route
                 path="help"
                 element={
-                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer', 'teacher']}>
                     <HelpPage />
                   </ProtectedRoute>
                 }

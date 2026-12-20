@@ -238,3 +238,55 @@ export async function downloadBlob(
   link.remove();
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
+
+export async function downloadBlobPost(
+  path: string,
+  body: unknown,
+  fallbackFilename: string,
+): Promise<void> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, 'Network error: unable to download file from ClassPulse API.');
+  }
+
+  if (response.status === 401) {
+    setStoredToken(null);
+    onUnauthorizedCallback?.();
+  }
+
+  if (!response.ok) {
+    const apiError = await parseErrorResponse(response);
+    if (response.status === 403 && isTenantLockoutCode(apiError.errorCode)) {
+      onTenantLockoutCallback?.({
+        error_code: apiError.errorCode,
+        detail: apiError.message,
+      });
+    }
+    throw apiError;
+  }
+
+  const blob = await response.blob();
+  const filename = extractFilename(response.headers.get('Content-Disposition'), fallbackFilename);
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}

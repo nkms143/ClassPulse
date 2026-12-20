@@ -28,6 +28,10 @@ const ENTITY_TYPES: AuditEntityType[] = [
   'exam_score',
   'non_billing_month',
   'rollover_run',
+  'fee_head',
+  'student_fee_override',
+  'teacher_class_assignment',
+  'teacher_fee_head_permission',
 ];
 
 const AUDIT_ACTIONS: AuditAction[] = [
@@ -43,6 +47,14 @@ const AUDIT_ACTIONS: AuditAction[] = [
   'INSTITUTE_ACTIVATED',
   'INSTITUTE_SUSPENDED',
   'TRIAL_EXTENDED',
+  'PASSWORD_RESET',
+  'TEACHER_FLAGS_UPDATED',
+  'CLASS_ASSIGNED',
+  'CLASS_UNASSIGNED',
+  'FEE_HEAD_PERMISSION_UPDATED',
+  'OVERRIDE_UPSERTED',
+  'INSTITUTE_TYPE_UPDATED',
+  'ROLLOVER_EXECUTED',
 ];
 
 export function AuditLogsPage() {

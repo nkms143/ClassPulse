@@ -14,11 +14,14 @@ import {
 import { useAuth } from '../context/AuthContext';
 import type { BatchItem } from '../types/api';
 import { formatDateTimeIST, formatINR } from '../utils/format';
+import { getTerms } from '../utils/terminology';
 
 export function BatchesPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const { showToast } = useToast();
   const isAdmin = hasRole('admin');
+  const isSchool = user?.institute_type === 'school';
+  const terms = getTerms(user?.institute_type);
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [filterActive, setFilterActive] = useState<'all' | 'true' | 'false'>('true');
@@ -96,8 +99,16 @@ export function BatchesPage() {
       setFormError('Academic Year must follow YYYY-YY format (e.g., 2026-27).');
       return;
     }
-    if (!Number.isFinite(feeNum) || feeNum <= 0 || feeNum > 1000000) {
-      setFormError('Default Monthly Fee must be greater than ₹0 and at most ₹10,00,000.');
+    if (isSchool) {
+      if (defaultFee.trim() === '' || isNaN(feeNum) || !Number.isFinite(feeNum) || feeNum < 0 || feeNum > 1000000) {
+        setFormError('Default Monthly Fee must be between ₹0 and ₹10,00,000.');
+        return;
+      }
+    } else if (defaultFee.trim() === '' || isNaN(feeNum) || !Number.isFinite(feeNum) || feeNum <= 0) {
+      setFormError('Monthly fee must be greater than 0 in tuition mode');
+      return;
+    } else if (feeNum > 1000000) {
+      setFormError('Default Monthly Fee must be at most ₹10,00,000.');
       return;
     }
 
@@ -155,9 +166,12 @@ export function BatchesPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Batches &amp; Classes</h1>
+          <h1 className="text-2xl font-bold text-slate-900">
+            {terms.isSchool ? 'Classes & Sections' : 'Batches & Classes'}
+          </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Define tuition batches and default monthly fees used to auto-fill student enrollments
+            Define {terms.batches.toLowerCase()} and default monthly fees used to auto-fill student
+            enrollments
           </p>
         </div>
 
@@ -168,7 +182,7 @@ export function BatchesPage() {
             onChange={(e) => setFilterActive(e.target.value as 'all' | 'true' | 'false')}
             className="rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
           >
-            <option value="all">All Batches</option>
+            <option value="all">All {terms.batches}</option>
             <option value="true">Active Only</option>
             <option value="false">Archived Only</option>
           </select>
@@ -189,7 +203,7 @@ export function BatchesPage() {
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700"
               >
                 <Plus className="h-4 w-4" />
-                New Batch
+                New {terms.batch}
               </button>
             </>
           )}
@@ -299,7 +313,7 @@ export function BatchesPage() {
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingBatch ? 'Edit Batch' : 'Create New Batch'}
+        title={editingBatch ? `Edit ${terms.batch}` : `Create New ${terms.batch}`}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {formError && (
@@ -313,7 +327,7 @@ export function BatchesPage() {
 
           <div>
             <label htmlFor="batch-name" className="block text-sm font-medium text-slate-700 mb-1">
-              Batch Name <span className="text-rose-600">*</span>
+              {terms.batch} Name <span className="text-rose-600">*</span>
             </label>
             <input
               id="batch-name"
@@ -351,7 +365,7 @@ export function BatchesPage() {
               id="batch-fee"
               type="number"
               step="0.01"
-              min="0.01"
+              min={isSchool ? '0' : '0.01'}
               max="1000000"
               required
               value={defaultFee}

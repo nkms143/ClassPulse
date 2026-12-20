@@ -9,6 +9,7 @@ import {
   FileBarChart2,
   HelpCircle,
   IndianRupee,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types/api';
+import { getTerms } from '../utils/terminology';
 import { TenantLockoutBanner } from './TenantLockoutBanner';
 import { StatusBadge } from './ViewStates';
 
@@ -49,6 +51,21 @@ const NAV_ITEMS: NavItem[] = [
     roles: ['admin', 'operator', 'viewer'],
   },
   {
+    to: '/teacher',
+    label: 'Teacher Portal',
+    shortLabel: 'Home',
+    icon: LayoutDashboard,
+    roles: ['teacher'],
+    end: true,
+  },
+  {
+    to: '/teacher/students',
+    label: 'My Students',
+    shortLabel: 'Students',
+    icon: Users,
+    roles: ['teacher'],
+  },
+  {
     to: '/attendance',
     label: 'Attendance',
     shortLabel: 'Attend',
@@ -68,6 +85,12 @@ const NAV_ITEMS: NavItem[] = [
     shortLabel: 'Fees',
     icon: IndianRupee,
     roles: ['admin', 'operator', 'viewer'],
+  },
+  {
+    to: '/fee-heads',
+    label: 'Fee Heads & Overrides',
+    icon: Layers,
+    roles: ['admin'],
   },
   {
     to: '/batches',
@@ -110,7 +133,7 @@ const NAV_ITEMS: NavItem[] = [
     to: '/help',
     label: 'Help Guide',
     icon: HelpCircle,
-    roles: ['admin', 'operator', 'viewer'],
+    roles: ['admin', 'operator', 'viewer', 'teacher'],
   },
   {
     to: '/settings',
@@ -125,7 +148,21 @@ export function Layout() {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const visibleNav = NAV_ITEMS.filter((item) => (user ? item.roles.includes(user.role) : false));
+  const terms = getTerms(user?.institute_type);
+  const visibleNav = NAV_ITEMS.filter((item) => (user ? item.roles.includes(user.role) : false)).map(
+    (item) => {
+      if (item.to === '/batches') {
+        return {
+          ...item,
+          label: terms.isSchool ? 'Classes & Sections' : 'Batches & Classes',
+        };
+      }
+      if (item.to === '/teacher') {
+        return { ...item, label: `${terms.supervisor} Home` };
+      }
+      return item;
+    },
+  );
   const bottomQuickNav = visibleNav.slice(0, 4);
 
   const handleLogout = () => {

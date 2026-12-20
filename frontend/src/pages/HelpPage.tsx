@@ -1,159 +1,295 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Archive,
   BookOpen,
+  Building2,
   CalendarCheck2,
-  CalendarRange,
   ChevronDown,
   ChevronUp,
+  Filter,
   HelpCircle,
   IndianRupee,
+  Layers,
+  ShieldCheck,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { getTerms } from '../utils/terminology';
 
 interface GuideSection {
   id: string;
   title: string;
   subtitle: string;
   icon: React.ComponentType<{ className?: string }>;
-  points: Array<{ label: string; detail: string }>;
+  content: React.ReactNode;
 }
 
-const GUIDE_SECTIONS: GuideSection[] = [
-  {
-    id: 'getting-started',
-    title: '1. Getting Started',
-    subtitle: 'Institute Settings, Academic Year & Non-Billing Months, and creating batches',
-    icon: BookOpen,
-    points: [
-      {
-        label: 'Institute Settings',
-        detail:
-          'Configure your institute name, address, phone, and UPI ID under Settings. These appear on all PDF fee receipts and WhatsApp payment reminders.',
-      },
-      {
-        label: 'Holiday / Non-Billing Months',
-        detail:
-          'Select the Academic Year (Jun–May) and toggle any vacation/holiday months for the whole institute or a specific batch. Non-billing months are excluded from fee dues and overdue alerts.',
-      },
-      {
-        label: 'Batches & Academic Year',
-        detail:
-          'Create active batches with a default monthly fee and optional Academic Year (e.g., 2026-27) so year-end reports and rollovers stay cleanly separated.',
-      },
-    ],
-  },
-  {
-    id: 'daily-attendance',
-    title: '2. Daily Attendance',
-    subtitle: 'Marking bulk attendance, auto-lock after save, Unlock to Edit, and WhatsApp alerts',
-    icon: CalendarCheck2,
-    points: [
-      {
-        label: 'Bulk Marking',
-        detail:
-          'Pick an active batch and date, mark students as Present, Absent, or Late, and click Save Attendance.',
-      },
-      {
-        label: 'Auto-Lock & Unlock to Edit',
-        detail:
-          'Saved attendance sheets auto-lock to prevent accidental edits. Admin or Operator can click Unlock to Edit, confirm, make updates, and re-save.',
-      },
-      {
-        label: 'WhatsApp Absent Alerts',
-        detail:
-          'Use the WhatsApp Alert button next to absent students to open a pre-filled message for parents and log the alert as sent.',
-      },
-    ],
-  },
-  {
-    id: 'fee-ledger',
-    title: '3. Fee Ledger & Receipts',
-    subtitle: 'Partial vs. full payments, prior overdue dues, PDF receipts, and Admin voiding',
-    icon: IndianRupee,
-    points: [
-      {
-        label: 'Partial & Full Payments + Discounts',
-        detail:
-          'Click Record Payment on any student row. Enter the amount paid and any optional Discount / Rebate with reason; the live settlement summary shows the remaining balance.',
-      },
-      {
-        label: 'Prior Overdue Dues',
-        detail:
-          'Students with unpaid balances from earlier months display a Prior Overdue badge. Click Pay Older Dues to jump directly to the earliest unpaid month.',
-      },
-      {
-        label: 'PDF Receipts & WhatsApp Share',
-        detail:
-          'Download or Share PDF receipts from the Receipts tab (uses native file sharing on supported mobile devices or falls back to a formatted WhatsApp link).',
-      },
-      {
-        label: 'Voiding Receipts (Admin Only)',
-        detail:
-          'Confirmed receipts are immutable. Only an Admin can void an erroneous receipt with a mandatory void reason; voided PDFs automatically carry a VOID watermark.',
-      },
-    ],
-  },
-  {
-    id: 'year-end-rollover',
-    title: '4. Year-End Rollover Wizard',
-    subtitle: 'Promote, retain, graduate, dropout, batch mapping, and Include in Rollover',
-    icon: CalendarRange,
-    points: [
-      {
-        label: 'Include in Rollover Checkboxes',
-        detail:
-          'In Step 2, check Include in Rollover only for the source batches you want to roll over right now. Unchecked batches and their students are left untouched.',
-      },
-      {
-        label: 'Best Practice: New Academic-Year Batch',
-        detail:
-          'Map each included source batch to a new target batch (e.g., "Grade 10 (2027-28)") and optionally archive the old batch once the rollover completes.',
-      },
-      {
-        label: 'Student Actions',
-        detail:
-          'Promote moves a student to the mapped target batch; Retain keeps them in their current batch for the new year; Graduate and Dropout mark the student Inactive while preserving all history.',
-      },
-      {
-        label: 'Dry-Run Preview & Idempotent Execute',
-        detail:
-          'Always review the Preview step (summary counts, fee changes, and carried unpaid balances) before clicking Confirm & Execute.',
-      },
-    ],
-  },
-  {
-    id: 'archived-data',
-    title: '5. Archived Data',
-    subtitle: 'Closed batches, inactive students, and collecting lingering unpaid prior dues',
-    icon: Archive,
-    points: [
-      {
-        label: 'Clean Daily Screens',
-        detail:
-          'Daily screens (Batches, Students, Attendance, Fee Ledger) default to Active records only so staff stay focused on current classes.',
-      },
-      {
-        label: 'Viewing Closed Batches & Inactive Students',
-        detail:
-          'Open Archived from the sidebar to browse Closed Batches (Admin can reactivate if needed) and Inactive Students along with their Profile / Fee History timeline.',
-      },
-      {
-        label: 'Collecting Lingering Prior Dues',
-        detail:
-          'On any inactive student row, click Settle Dues to view unpaid prior-month balances and record a final payment.',
-      },
-    ],
-  },
-];
-
 export function HelpPage() {
+  const { user } = useAuth();
+  const terms = getTerms(user?.institute_type);
+
   const [openIds, setOpenIds] = useState<Record<string, boolean>>({
-    'getting-started': true,
+    'mode-comparison': true,
+    'role-permissions': true,
   });
 
   const toggleSection = (id: string) => {
     setOpenIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  const sections: GuideSection[] = useMemo(
+    () => [
+      {
+        id: 'mode-comparison',
+        title: '1. School Mode vs. Tuition Mode',
+        subtitle: `Currently in ${terms.modeLabel} (${terms.batch} / ${terms.supervisor})`,
+        icon: Building2,
+        content: (
+          <div className="space-y-2.5 text-xs sm:text-sm text-slate-700">
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <span className="font-semibold text-slate-900">Mode Switching: </span>
+              A <code className="font-mono text-xs bg-slate-200/70 px-1 rounded">super_admin</code>{' '}
+              can switch an institute between <strong>Tuition Mode</strong> and{' '}
+              <strong>School Mode</strong> from the Super Admin portal.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="rounded-xl bg-white border border-slate-200 px-3.5 py-2.5">
+                <p className="font-semibold text-slate-900">Tuition Mode</p>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Uses <strong>Batch / Class Supervisor</strong> terminology with the system{' '}
+                  <strong>Tuition Fee</strong> head.
+                </p>
+              </div>
+              <div className="rounded-xl bg-indigo-50/60 border border-indigo-200 px-3.5 py-2.5">
+                <p className="font-semibold text-indigo-950">School Mode</p>
+                <p className="text-xs text-indigo-900/80 mt-0.5">
+                  Unlocks <strong>Class &amp; Section / Class Teacher</strong> terminology, custom
+                  fee heads, and optional monthly fee heads during student enrollment.
+                </p>
+              </div>
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: 'daily-workflow',
+        title: '2. Daily Staff Workflow',
+        subtitle: `From creating ${terms.batches.toLowerCase()} to collecting fees and PDF receipts`,
+        icon: CalendarCheck2,
+        content: (
+          <ol className="space-y-2 text-xs sm:text-sm text-slate-700">
+            <li className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <strong className="text-slate-900">1. Create {terms.batches}:</strong> Set up active{' '}
+              {terms.batches.toLowerCase()} with default monthly fees and an optional academic year
+              (e.g., 2026-27).
+            </li>
+            <li className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <strong className="text-slate-900">2. Enroll Students:</strong> Add student and parent
+              WhatsApp details.
+              {terms.isSchool
+                ? ' In School Mode, check any optional monthly fee heads (such as Bus-Fee) directly in the enrollment form.'
+                : ' In School Mode, admins can also check optional monthly fee heads (such as Bus-Fee) during enrollment.'}
+            </li>
+            <li className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <strong className="text-slate-900">3. Mark Attendance:</strong> Record bulk attendance
+              as Present, Absent, or Late. Sheets auto-lock after saving (use{' '}
+              <strong>Unlock to Edit</strong> for corrections) and absent alerts can be sent on
+              WhatsApp.
+            </li>
+            <li className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <strong className="text-slate-900">4. Collect Fees &amp; Download PDFs:</strong>{' '}
+              Record payments with automatic receipt generation, then download or share PDF receipts
+              from <strong>Receipts History</strong>.
+            </li>
+          </ol>
+        ),
+      },
+      {
+        id: 'fee-heads',
+        title: '3. Fee Heads (Monthly vs. One-Time / Term / Annual)',
+        subtitle: 'Recurring monthly heads vs. pay-on-demand heads',
+        icon: Layers,
+        content: (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs sm:text-sm">
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3 space-y-1">
+              <p className="font-semibold text-slate-900">Monthly (Recurring)</p>
+              <p className="text-xs text-slate-600">
+                Billed every month (excluding Holiday / Non-Billing months). Examples:{' '}
+                <strong>Tuition Fee</strong> (system default) and opt-in heads like{' '}
+                <strong>Bus-Fee</strong> via Student Fee Overrides.
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3 space-y-1">
+              <p className="font-semibold text-slate-900">
+                One-Time / Term / Annual (Pay on Demand)
+              </p>
+              <p className="text-xs text-slate-600">
+                Non-monthly heads collected when due with automatic duplicate-payment protection.
+                Example: <strong>Annual Academic Fee — ₹55,000</strong>.
+              </p>
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: 'payment-options',
+        title: '4. Full, Half, Term-Based & Custom Payments',
+        subtitle: 'Example: Annual Academic Fee (₹55,000)',
+        icon: IndianRupee,
+        content: (
+          <div className="space-y-2.5 text-xs sm:text-sm text-slate-700">
+            <p className="text-xs text-slate-600">
+              Collect the <strong>Annual Academic Fee (₹55,000)</strong> under the same{' '}
+              <code className="font-mono text-xs bg-slate-200/70 px-1 rounded">fee_head</code> and
+              starting{' '}
+              <code className="font-mono text-xs bg-slate-200/70 px-1 rounded">fee_month</code>{' '}
+              until the balance reaches <strong>₹0.00</strong>:
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3.5 py-2.5">
+                <p className="font-semibold text-emerald-950">Full Payment</p>
+                <p className="text-xs text-emerald-900/90 mt-0.5">
+                  ₹55,000 → Status <strong>Paid</strong> (balance ₹0.00).
+                </p>
+              </div>
+              <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-3.5 py-2.5">
+                <p className="font-semibold text-amber-950">Term-1 + Term-2</p>
+                <p className="text-xs text-amber-900/90 mt-0.5">
+                  ₹30,000 <strong>Partial</strong> (remark &ldquo;Term-1&rdquo;) + ₹25,000{' '}
+                  <strong>Paid</strong> (remark &ldquo;Term-2&rdquo;).
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5">
+                <p className="font-semibold text-slate-900">Custom Installments</p>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Any flexible partial amounts recorded against the same fee head and starting month
+                  until balance reaches ₹0.00.
+                </p>
+              </div>
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: 'ledger-reminders',
+        title: '5. Filtering Fee Ledger & Reminders',
+        subtitle: 'Switch Fee Heads and send pre-filled WhatsApp payment reminders',
+        icon: Filter,
+        content: (
+          <div className="space-y-2 text-xs sm:text-sm text-slate-700">
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <strong className="text-slate-900">Fee Head Dropdown:</strong> In{' '}
+              <strong>Fee Ledger &amp; Receipts</strong>, use the <strong>Fee Head</strong> dropdown
+              to switch between active heads (e.g., <em>Tuition Fee</em>, <em>Bus-Fee</em>,{' '}
+              <em>Annual Academic Fee</em>) and inspect each head&apos;s due, paid, and remaining
+              amounts.
+            </div>
+            <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+              <strong className="text-slate-900">WhatsApp Reminders:</strong> Click{' '}
+              <strong>Remind</strong> on any unpaid row to open a pre-filled WhatsApp message
+              showing the fee head, month, exact balance due, and institute UPI ID.
+            </div>
+          </div>
+        ),
+      },
+      {
+        id: 'role-permissions',
+        title: '6. Role Permissions Table',
+        subtitle: `admin, operator, viewer, and ${terms.supervisor.toLowerCase()} access at a glance`,
+        icon: ShieldCheck,
+        content: (
+          <div className="space-y-3">
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left text-xs sm:text-sm min-w-[540px]">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2.5 px-3">Feature / Action</th>
+                    <th className="py-2.5 px-3 text-center">Admin</th>
+                    <th className="py-2.5 px-3 text-center">Operator</th>
+                    <th className="py-2.5 px-3 text-center">Viewer</th>
+                    <th className="py-2.5 px-3 text-center">{terms.supervisor}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  <tr>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      Dashboard, Reports &amp; Audit Trail
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Full</td>
+                    <td className="py-2.5 px-3 text-center text-slate-600">Dashboard &amp; Att.</td>
+                    <td className="py-2.5 px-3 text-center text-amber-700 font-medium">Read-Only</td>
+                    <td className="py-2.5 px-3 text-center text-slate-600">Assigned Only</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      Manage {terms.batches}, Settings &amp; Staff
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      Enroll Students &amp; Mark Attendance
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">Read-Only</td>
+                    <td className="py-2.5 px-3 text-center text-indigo-700 font-medium">
+                      Attendance &amp; Alerts*
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      Collect Fees &amp; Send WhatsApp Reminders
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">Read-Only</td>
+                    <td className="py-2.5 px-3 text-center text-amber-700 font-medium">
+                      Read-Only**
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      Void Fee Receipts &amp; Year-End Rollover
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      Fee Heads &amp; Student Fee Overrides
+                    </td>
+                    <td className="py-2.5 px-3 text-center text-emerald-700 font-semibold">Yes</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                    <td className="py-2.5 px-3 text-center text-slate-400">No</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div className="rounded-xl bg-indigo-50/60 border border-indigo-200 px-3.5 py-2.5 text-xs text-indigo-950 space-y-1">
+              <p>
+                <strong>
+                  {terms.supervisor} (<code className="font-mono">teacher</code>):
+                </strong>{' '}
+                Scoped strictly to their assigned {terms.batches.toLowerCase()}: views assigned
+                students, marks/updates daily attendance, sends WhatsApp absent/late alerts, and
+                views fee status.
+              </p>
+              <p className="text-indigo-900/80">
+                * Cannot enroll students, record/void receipts, manage Fee Heads, or access
+                institute-wide settings/users.
+              </p>
+            </div>
+          </div>
+        ),
+      },
+    ],
+    [terms.batch, terms.batches, terms.isSchool, terms.modeLabel, terms.supervisor],
+  );
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -164,13 +300,14 @@ export function HelpPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Help &amp; Quick Guide</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Step-by-step workflow reference for ClassPulse staff
+            ClassPulse v3.0.0 workflow guide — {terms.modeLabel} ({terms.batch} /{' '}
+            {terms.supervisor})
           </p>
         </div>
       </div>
 
       <div className="space-y-3">
-        {GUIDE_SECTIONS.map((section) => {
+        {sections.map((section) => {
           const Icon = section.icon;
           const isOpen = Boolean(openIds[section.id]);
 
@@ -206,22 +343,19 @@ export function HelpPage() {
               </button>
 
               {isOpen && (
-                <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-slate-100 space-y-2.5">
-                  {section.points.map((pt) => (
-                    <div
-                      key={pt.label}
-                      className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-xs sm:text-sm"
-                    >
-                      <span className="font-semibold text-slate-900">{pt.label}: </span>
-                      <span className="text-slate-700">{pt.detail}</span>
-                    </div>
-                  ))}
+                <div className="px-4 sm:px-5 pb-4 pt-3 border-t border-slate-100">
+                  {section.content}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+
+      <p className="text-xs text-slate-500 flex items-center gap-1.5">
+        <BookOpen className="h-3.5 w-3.5 shrink-0" />
+        Need additional help? Contact your institute administrator or platform support.
+      </p>
     </div>
   );
 }

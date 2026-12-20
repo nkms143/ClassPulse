@@ -81,6 +81,7 @@ export function RolloverWizardModal({
   const [toAcademicYear, setToAcademicYear] = useState('2027-28');
   const [firstBillableMonth, setFirstBillableMonth] = useState('');
   const [proRataAmount, setProRataAmount] = useState('');
+  const [copyTeachers, setCopyTeachers] = useState(false);
 
   // Step 2
   const [batchMappings, setBatchMappings] = useState<BatchMappingRow[]>([]);
@@ -105,6 +106,7 @@ export function RolloverWizardModal({
     setToAcademicYear('2027-28');
     setFirstBillableMonth('');
     setProRataAmount('');
+    setCopyTeachers(false);
     setPreviewData(null);
     setErrorMsg(null);
 
@@ -301,6 +303,7 @@ export function RolloverWizardModal({
       const res = await rolloverApi.execute({
         ...payload,
         idempotency_key: idempotencyKey,
+        copy_teachers: copyTeachers,
       });
       showToast(
         `Academic year rollover completed (${res.promotion_summary.total_processed} students processed).`,
@@ -470,6 +473,16 @@ export function RolloverWizardModal({
                 />
               </div>
             </div>
+
+            <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={copyTeachers}
+                onChange={(e) => setCopyTeachers(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-brand-600"
+              />
+              <span>Copy teacher class assignments to new target batches</span>
+            </label>
 
             <div className="flex justify-end">
               <button

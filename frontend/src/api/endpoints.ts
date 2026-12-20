@@ -1,4 +1,4 @@
-import { apiRequest, downloadBlob, fetchBlob } from './client';
+import { apiRequest, downloadBlob, downloadBlobPost, fetchBlob } from './client';
 import type {
   AbsentAlertResponse,
   AttendanceLogItem,
@@ -12,14 +12,18 @@ import type {
   BatchListResponse,
   BatchUpdateResponse,
   BulkAttendanceRequest,
+  BulkFeeReceiptCreateRequest,
+  BulkFeeReceiptResponse,
   BulkAttendanceResponse,
   BulkExamScoresRequest,
   BulkExamScoresResponse,
   CreateBatchRequest,
   CreateExamRequest,
   CreateExamResponse,
+  CreateFeeHeadRequest,
   CreateFeeReceiptRequest,
   CreateFeeReceiptResponse,
+  CreateStudentFeeOverrideRequest,
   CreateStudentRequest,
   CreateUserRequest,
   DashboardSummaryResponse,
@@ -27,6 +31,8 @@ import type {
   ExamScoreAlertResponse,
   ExamScoresResponse,
   ExportFormat,
+  FeeHead,
+  FeeHeadsListResponse,
   FeeLedgerResponse,
   FeeReceiptItem,
   FeeReminderLinkResponse,
@@ -34,6 +40,7 @@ import type {
   ForgotPasswordResetResponse,
   ForgotPasswordSendOtpRequest,
   ForgotPasswordSendOtpResponse,
+  HandoverSummaryResponse,
   HealthResponse,
   InstituteSettings,
   LedgerStatus,
@@ -48,6 +55,10 @@ import type {
   PlanStatus,
   PriorDuesResponse,
   ReceiptStatus,
+  ReplaceTeacherClassesRequest,
+  ReplaceTeacherClassesResponse,
+  ReplaceTeacherFeeHeadPermissionsRequest,
+  ReplaceTeacherFeeHeadPermissionsResponse,
   RolloverExecuteRequest,
   RolloverExecuteResponse,
   RolloverPreviewRequest,
@@ -58,6 +69,8 @@ import type {
   StudentBirthdaysResponse,
   StudentDetail,
   StudentFeeHistoryResponse,
+  StudentFeeOverride,
+  StudentFeeOverridesListResponse,
   StudentItem,
   StudentStatus,
   StudentUpdateResponse,
@@ -68,10 +81,18 @@ import type {
   SuperAdminInstituteItem,
   SuperAdminUpdateStatusRequest,
   SuperAdminUpdateStatusResponse,
+  TeacherClassesResponse,
+  TeacherDashboardResponse,
+  TeacherFeeHeadPermissionsResponse,
+  TeacherStudentResponse,
   UpdateBatchRequest,
+  UpdateFeeHeadRequest,
   UpdateInstituteSettingsRequest,
+  UpdateInstituteTypeRequest,
+  UpdateInstituteTypeResponse,
   UpdateNonBillingMonthsRequest,
   UpdateNonBillingMonthsResponse,
+  UpdateStudentFeeOverrideRequest,
   UpdateStudentRequest,
   UpdateUserRequest,
   UserMutationResponse,
@@ -230,6 +251,7 @@ export const attendanceApi = {
 export const feesApi = {
   getLedger: (params: {
     fee_month: string;
+    fee_head_id?: string;
     batch_id?: string;
     status?: LedgerStatus;
     search?: string;
@@ -238,6 +260,8 @@ export const feesApi = {
   }) => apiRequest<FeeLedgerResponse>('/api/v1/fees/ledger', { query: params }),
   listReceipts: (params?: {
     fee_month?: string;
+    fee_head_id?: string;
+    created_by?: string;
     batch_id?: string;
     student_id?: string;
     status?: ReceiptStatus;
@@ -246,8 +270,15 @@ export const feesApi = {
     page?: number;
     page_size?: number;
   }) => apiRequest<PaginatedResponse<FeeReceiptItem>>('/api/v1/fees/receipts', { query: params }),
+  getHandoverSummary: (params?: { date?: string; teacher_id?: string }) =>
+    apiRequest<HandoverSummaryResponse>('/api/v1/fees/handover-summary', { query: params }),
   createReceipt: (payload: CreateFeeReceiptRequest) =>
     apiRequest<CreateFeeReceiptResponse>('/api/v1/fees/receipts', {
+      method: 'POST',
+      body: payload,
+    }),
+  createBulkReceipts: (payload: BulkFeeReceiptCreateRequest) =>
+    apiRequest<BulkFeeReceiptResponse>('/api/v1/fees/receipts/bulk', {
       method: 'POST',
       body: payload,
     }),
@@ -258,6 +289,12 @@ export const feesApi = {
     }),
   downloadReceiptPdf: (receiptId: string, receiptNo: string) =>
     downloadBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
+  downloadBulkReceiptPdf: (receiptIds: string[], studentCode: string) =>
+    downloadBlobPost(
+      '/api/v1/fees/receipts/bulk-pdf',
+      { receipt_ids: receiptIds },
+      `consolidated_receipt_${studentCode}.pdf`,
+    ),
   fetchReceiptPdfBlob: (receiptId: string, receiptNo: string) =>
     fetchBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
   getReminderLink: (params: { student_id: string; fee_month: string }) =>
@@ -339,6 +376,14 @@ export const superAdminApi = {
         body: payload,
       },
     ),
+  updateInstituteType: (instituteId: string, payload: UpdateInstituteTypeRequest) =>
+    apiRequest<UpdateInstituteTypeResponse>(
+      `/api/v1/super-admin/institutes/${instituteId}/type`,
+      {
+        method: 'PATCH',
+        body: payload,
+      },
+    ),
 };
 
 // API-043: Messages Recipients & Unified Sent Log
@@ -398,4 +443,67 @@ export const rolloverApi = {
       method: 'POST',
       body: payload,
     }),
+};
+
+// API-056..058: Configurable Fee Heads
+export const feeHeadsApi = {
+  list: (params?: { is_active?: boolean }) =>
+    apiRequest<FeeHeadsListResponse>('/api/v1/fee-heads', { query: params }),
+  create: (payload: CreateFeeHeadRequest) =>
+    apiRequest<FeeHead>('/api/v1/fee-heads', {
+      method: 'POST',
+      body: payload,
+    }),
+  update: (feeHeadId: string, payload: UpdateFeeHeadRequest) =>
+    apiRequest<FeeHead>(`/api/v1/fee-heads/${feeHeadId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+};
+
+// API-059..061: Opt-In Student Fee Overrides (admin-only)
+export const studentFeeOverridesApi = {
+  list: (params?: { student_id?: string; fee_head_id?: string; is_enrolled?: boolean }) =>
+    apiRequest<StudentFeeOverridesListResponse>('/api/v1/student-fee-overrides', {
+      query: params,
+    }),
+  create: (payload: CreateStudentFeeOverrideRequest) =>
+    apiRequest<StudentFeeOverride>('/api/v1/student-fee-overrides', {
+      method: 'POST',
+      body: payload,
+    }),
+  update: (overrideId: string, payload: UpdateStudentFeeOverrideRequest) =>
+    apiRequest<StudentFeeOverride>(`/api/v1/student-fee-overrides/${overrideId}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+};
+
+// API-062..065, API-067..068: Teachers Portal & Admin Assignment Controls
+export const teachersApi = {
+  getClasses: (userId: string) =>
+    apiRequest<TeacherClassesResponse>(`/api/v1/teachers/${userId}/classes`),
+  replaceClasses: (userId: string, payload: ReplaceTeacherClassesRequest) =>
+    apiRequest<ReplaceTeacherClassesResponse>(`/api/v1/teachers/${userId}/classes`, {
+      method: 'PUT',
+      body: payload,
+    }),
+  getFeeHeadPermissions: (userId: string) =>
+    apiRequest<TeacherFeeHeadPermissionsResponse>(
+      `/api/v1/teachers/${userId}/fee-head-permissions`,
+    ),
+  replaceFeeHeadPermissions: (
+    userId: string,
+    payload: ReplaceTeacherFeeHeadPermissionsRequest,
+  ) =>
+    apiRequest<ReplaceTeacherFeeHeadPermissionsResponse>(
+      `/api/v1/teachers/${userId}/fee-head-permissions`,
+      {
+        method: 'PUT',
+        body: payload,
+      },
+    ),
+  getDashboard: () => apiRequest<TeacherDashboardResponse>('/api/v1/teacher/dashboard'),
+  getStudents: (params?: { batch_id?: string; search?: string }) =>
+    apiRequest<TeacherStudentResponse>('/api/v1/teacher/students', { query: params }),
 };

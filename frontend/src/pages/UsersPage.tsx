@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Edit3, Plus, Search, UserCog } from 'lucide-react';
+import { BookOpen, Edit3, Layers, Plus, Search, UserCog } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { usersApi } from '../api/endpoints';
+import { batchesApi, feeHeadsApi, teachersApi, usersApi } from '../api/endpoints';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import {
@@ -12,12 +12,14 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
-import type { StaffUserItem, UserRole } from '../types/api';
+import type { BatchItem, FeeHead, StaffUserItem, UserRole } from '../types/api';
 import { EMAIL_REGEX, formatDateTimeIST } from '../utils/format';
+import { getTerms } from '../utils/terminology';
 
 export function UsersPage() {
   const { user: currentUser } = useAuth();
   const { showToast } = useToast();
+  const terms = getTerms(currentUser?.institute_type);
 
   const [users, setUsers] = useState<StaffUserItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -36,9 +38,29 @@ export function UsersPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('operator');
+  const [allowMultipleClasses, setAllowMultipleClasses] = useState(false);
+  const [canCollectFees, setCanCollectFees] = useState(false);
   const [isActive, setIsActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Teacher Class Assignments Modal (API-062..063)
+  const [classTarget, setClassTarget] = useState<StaffUserItem | null>(null);
+  const [allBatches, setAllBatches] = useState<BatchItem[]>([]);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+  const [primaryBatchId, setPrimaryBatchId] = useState<string>('');
+  const [classAllowMultiple, setClassAllowMultiple] = useState(false);
+  const [classLoading, setClassLoading] = useState(false);
+  const [classSaving, setClassSaving] = useState(false);
+  const [classError, setClassError] = useState<string | null>(null);
+
+  // Teacher Fee Head Permissions Modal (API-064..065)
+  const [permTarget, setPermTarget] = useState<StaffUserItem | null>(null);
+  const [allFeeHeads, setAllFeeHeads] = useState<FeeHead[]>([]);
+  const [selectedFeeHeadIds, setSelectedFeeHeadIds] = useState<string[]>([]);
+  const [permLoading, setPermLoading] = useState(false);
+  const [permSaving, setPermSaving] = useState(false);
+  const [permError, setPermError] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -78,6 +100,8 @@ export function UsersPage() {
     setEmail('');
     setPassword('');
     setRole('operator');
+    setAllowMultipleClasses(false);
+    setCanCollectFees(false);
     setIsActive(true);
     setFormError(null);
     setModalOpen(true);
@@ -89,6 +113,8 @@ export function UsersPage() {
     setEmail(u.email);
     setPassword('');
     setRole(u.role);
+    setAllowMultipleClasses(Boolean(u.allow_multiple_classes));
+    setCanCollectFees(Boolean(u.can_collect_fees));
     setIsActive(u.is_active);
     setFormError(null);
     setModalOpen(true);
@@ -126,6 +152,8 @@ export function UsersPage() {
           full_name: trimmedName,
           role,
           is_active: isActive,
+          allow_multiple_classes: role === 'teacher' ? allowMultipleClasses : false,
+          can_collect_fees: role === 'teacher' ? canCollectFees : false,
           password: password ? password : undefined,
         });
         showToast('Staff account updated.', 'success');
@@ -135,6 +163,12 @@ export function UsersPage() {
           email: trimmedEmail,
           password,
           role,
+          ...(role === 'teacher'
+            ? {
+                allow_multiple_classes: allowMultipleClasses,
+                can_collect_fees: canCollectFees,
+              }
+            : {}),
         });
         showToast('Staff account created.', 'success');
       }
@@ -148,6 +182,86 @@ export function UsersPage() {
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openAssignClassesModal = async (u: StaffUserItem) => {
+    setClassTarget(u);
+    setClassLoading(true);
+    setClassError(null);
+    try {
+      const [classesRes, batchesRes] = await Promise.all([
+        teachersApi.getClasses(u.id),
+        batchesApi.list({ is_active: true }),
+      ]);
+      setAllBatches(batchesRes.items);
+      setClassAllowMultiple(classesRes.allow_multiple_classes);
+      setSelectedBatchIds(classesRes.items.map((a) => a.batch_id));
+      const prim = classesRes.items.find((a) => a.is_primary);
+      setPrimaryBatchId(prim?.batch_id ?? classesRes.items[0]?.batch_id ?? '');
+    } catch (err) {
+      setClassError(err instanceof ApiError ? err.message : 'Unable to load class assignments.');
+    } finally {
+      setClassLoading(false);
+    }
+  };
+
+  const handleSaveClasses = async () => {
+    if (!classTarget) return;
+    if (!classAllowMultiple && selectedBatchIds.length > 1) {
+      setClassError('Multiple classes are disabled for this teacher. Select at most 1.');
+      return;
+    }
+    setClassSaving(true);
+    setClassError(null);
+    try {
+      await teachersApi.replaceClasses(classTarget.id, {
+        assignments: selectedBatchIds.map((bid) => ({
+          batch_id: bid,
+          is_primary: bid === primaryBatchId,
+        })),
+      });
+      showToast(`${terms.batches} assignments updated.`, 'success');
+      setClassTarget(null);
+    } catch (err) {
+      setClassError(err instanceof ApiError ? err.message : 'Failed to save class assignments.');
+    } finally {
+      setClassSaving(false);
+    }
+  };
+
+  const openFeePermsModal = async (u: StaffUserItem) => {
+    setPermTarget(u);
+    setPermLoading(true);
+    setPermError(null);
+    try {
+      const [permsRes, headsRes] = await Promise.all([
+        teachersApi.getFeeHeadPermissions(u.id),
+        feeHeadsApi.list({ is_active: true }),
+      ]);
+      setAllFeeHeads(headsRes.items);
+      setSelectedFeeHeadIds(permsRes.items.map((p) => p.fee_head_id));
+    } catch (err) {
+      setPermError(err instanceof ApiError ? err.message : 'Unable to load fee head permissions.');
+    } finally {
+      setPermLoading(false);
+    }
+  };
+
+  const handleSaveFeePerms = async () => {
+    if (!permTarget) return;
+    setPermSaving(true);
+    setPermError(null);
+    try {
+      await teachersApi.replaceFeeHeadPermissions(permTarget.id, {
+        fee_head_ids: selectedFeeHeadIds,
+      });
+      showToast('Fee head permissions updated.', 'success');
+      setPermTarget(null);
+    } catch (err) {
+      setPermError(err instanceof ApiError ? err.message : 'Failed to save fee head permissions.');
+    } finally {
+      setPermSaving(false);
     }
   };
 
@@ -198,6 +312,7 @@ export function UsersPage() {
           <option value="admin">Admin</option>
           <option value="operator">Operator</option>
           <option value="viewer">Viewer</option>
+          <option value="teacher">{terms.supervisor}</option>
         </select>
 
         <select
@@ -268,14 +383,36 @@ export function UsersPage() {
                           {formatDateTimeIST(u.updated_at)}
                         </td>
                         <td className="py-3 pl-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(u)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 min-h-[38px] text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            Edit
-                          </button>
+                          <div className="inline-flex items-center gap-2">
+                            {u.role === 'teacher' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void openAssignClassesModal(u)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 min-h-[38px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                                >
+                                  <BookOpen className="h-3.5 w-3.5" />
+                                  {terms.batches}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void openFeePermsModal(u)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 min-h-[38px] text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  <Layers className="h-3.5 w-3.5" />
+                                  Fee Heads
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(u)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 min-h-[38px] text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              Edit
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -300,19 +437,41 @@ export function UsersPage() {
                       </div>
                       <StatusBadge value={u.role} />
                     </div>
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <StatusBadge
                         value={u.is_active ? 'Active' : 'Inactive'}
                         label={u.is_active ? 'Active' : 'Deactivated'}
                       />
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(u)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-xs font-semibold text-slate-700"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                        Edit
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        {u.role === 'teacher' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void openAssignClassesModal(u)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800"
+                            >
+                              <BookOpen className="h-4 w-4" />
+                              {terms.batches}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void openFeePermsModal(u)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 min-h-[44px] text-xs font-semibold text-emerald-800"
+                            >
+                              <Layers className="h-4 w-4" />
+                              Fee Heads
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(u)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-xs font-semibold text-slate-700"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                          Edit
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -387,8 +546,32 @@ export function UsersPage() {
               <option value="admin">Admin (Full Access)</option>
               <option value="operator">Operator (Daily Operations)</option>
               <option value="viewer">Viewer (Read-Only Auditor)</option>
+              <option value="teacher">{terms.supervisor} (Teacher Portal)</option>
             </select>
           </div>
+
+          {role === 'teacher' && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer min-h-[40px]">
+                <input
+                  type="checkbox"
+                  checked={allowMultipleClasses}
+                  onChange={(e) => setAllowMultipleClasses(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600"
+                />
+                <span>Allow Multiple {terms.batches}</span>
+              </label>
+              <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer min-h-[40px]">
+                <input
+                  type="checkbox"
+                  checked={canCollectFees}
+                  onChange={(e) => setCanCollectFees(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600"
+                />
+                <span>Can Collect Fees (shows permitted fee heads &amp; Handover)</span>
+              </label>
+            </div>
+          )}
 
           <div>
             <label htmlFor="usr-pass" className="block text-sm font-medium text-slate-700 mb-1">
@@ -444,6 +627,153 @@ export function UsersPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Teacher Class Assignments Modal (API-062..063) */}
+      <Modal
+        isOpen={Boolean(classTarget)}
+        onClose={() => setClassTarget(null)}
+        title={`Assign ${terms.batches}`}
+        subtitle={classTarget ? `${classTarget.full_name} • ${classAllowMultiple ? 'Multiple allowed' : 'Max 1 allowed'}` : undefined}
+      >
+        <div className="space-y-4">
+          {classError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+              {classError}
+            </div>
+          )}
+          {classLoading ? (
+            <LoadingSkeleton rows={3} cards={0} />
+          ) : (
+            <div className="space-y-2 max-h-[50vh] overflow-y-auto">
+              {allBatches.map((b) => {
+                const checked = selectedBatchIds.includes(b.id);
+                return (
+                  <div
+                    key={b.id}
+                    className="rounded-xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <label className="inline-flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            const next = classAllowMultiple ? [...selectedBatchIds, b.id] : [b.id];
+                            setSelectedBatchIds(next);
+                            if (!primaryBatchId || !classAllowMultiple) setPrimaryBatchId(b.id);
+                          } else {
+                            const next = selectedBatchIds.filter((id) => id !== b.id);
+                            setSelectedBatchIds(next);
+                            if (primaryBatchId === b.id) setPrimaryBatchId(next[0] ?? '');
+                          }
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-brand-600"
+                      />
+                      <span className="font-medium">{b.batch_name}</span>
+                    </label>
+                    {checked && (
+                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="primary-batch"
+                          checked={primaryBatchId === b.id}
+                          onChange={() => setPrimaryBatchId(b.id)}
+                          className="h-3.5 w-3.5 text-indigo-600"
+                        />
+                        Primary
+                      </label>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setClassTarget(null)}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={classSaving || classLoading}
+              onClick={() => void handleSaveClasses()}
+              className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {classSaving ? 'Saving...' : 'Save Assignments'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Teacher Fee Head Permissions Modal (API-064..065) */}
+      <Modal
+        isOpen={Boolean(permTarget)}
+        onClose={() => setPermTarget(null)}
+        title="Permitted Fee Heads"
+        subtitle={permTarget?.full_name}
+      >
+        <div className="space-y-4">
+          {permError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+              {permError}
+            </div>
+          )}
+          {permLoading ? (
+            <LoadingSkeleton rows={3} cards={0} />
+          ) : (
+            <div className="space-y-2 max-h-[50vh] overflow-y-auto">
+              {allFeeHeads.map((fh) => {
+                const checked = selectedFeeHeadIds.includes(fh.id);
+                return (
+                  <label
+                    key={fh.id}
+                    className="rounded-xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setSelectedFeeHeadIds((prev) =>
+                            e.target.checked
+                              ? [...prev, fh.id]
+                              : prev.filter((id) => id !== fh.id),
+                          );
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                      />
+                      <span className="text-sm font-medium text-slate-900">{fh.head_name}</span>
+                    </div>
+                    <span className="text-xs text-slate-500">
+                      {fh.is_monthly ? 'Monthly' : 'On-Demand'}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setPermTarget(null)}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={permSaving || permLoading}
+              onClick={() => void handleSaveFeePerms()}
+              className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {permSaving ? 'Saving...' : 'Save Permissions'}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

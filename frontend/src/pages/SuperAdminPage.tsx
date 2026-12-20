@@ -23,6 +23,7 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import type {
+  InstituteType,
   PlanStatus,
   SuperAdminCreateInstituteRequest,
   SuperAdminInstituteItem,
@@ -72,6 +73,12 @@ export function SuperAdminPage() {
   const [extendReason, setExtendReason] = useState('');
   const [extendSaving, setExtendSaving] = useState(false);
   const [extendError, setExtendError] = useState<string | null>(null);
+
+  // Institute Mode Switch Modal (API-055)
+  const [modeTarget, setModeTarget] = useState<SuperAdminInstituteItem | null>(null);
+  const [nextMode, setNextMode] = useState<InstituteType>('school');
+  const [modeSubmitting, setModeSubmitting] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
 
   // Status Toggle Modal (Activate / Suspend)
   const [statusTarget, setStatusTarget] = useState<SuperAdminInstituteItem | null>(null);
@@ -234,6 +241,48 @@ export function SuperAdminPage() {
     setExtendDays(14);
     setExtendReason('');
     setExtendError(null);
+  };
+
+  const openModeModal = (inst: SuperAdminInstituteItem) => {
+    const current = inst.institute_type ?? 'tuition';
+    setModeTarget(inst);
+    setNextMode(current === 'tuition' ? 'school' : 'tuition');
+    setModeError(null);
+  };
+
+  const handleModeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modeTarget) return;
+    setModeSubmitting(true);
+    setModeError(null);
+    try {
+      const updated = await superAdminApi.updateInstituteType(modeTarget.id, {
+        institute_type: nextMode,
+      });
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === updated.id ? { ...item, institute_type: updated.institute_type } : item,
+        ),
+      );
+      showToast(
+        `${updated.institute_name} switched to ${updated.institute_type === 'school' ? 'School Mode' : 'Tuition Mode'}.`,
+        'success',
+      );
+      setModeTarget(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setModeError(
+          err.message ||
+            'Cannot downgrade from School to Tuition while non-system fee heads or non-Tuition receipts exist.',
+        );
+      } else if (err instanceof ApiError) {
+        setModeError(err.message);
+      } else {
+        setModeError('Unable to update institute mode.');
+      }
+    } finally {
+      setModeSubmitting(false);
+    }
   };
 
   const handleExtendSubmit = async (e: React.FormEvent) => {
@@ -422,6 +471,13 @@ export function SuperAdminPage() {
                         <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
+                            onClick={() => openModeModal(inst)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                          >
+                            Mode: {(inst.institute_type ?? 'tuition') === 'school' ? 'School' : 'Tuition'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => openExtendModal(inst)}
                             disabled={isSuspended}
                             title={
@@ -508,6 +564,13 @@ export function SuperAdminPage() {
                       <MessageCircle className="h-4 w-4" />
                       WhatsApp Contact
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => openModeModal(inst)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                    >
+                      Mode: {(inst.institute_type ?? 'tuition') === 'school' ? 'School' : 'Tuition'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => openExtendModal(inst)}
@@ -886,6 +949,64 @@ export function SuperAdminPage() {
               className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
             >
               {extendSaving ? 'Extending...' : 'Extend Trial'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Institute Mode Switch Modal (API-055) */}
+      <Modal
+        isOpen={Boolean(modeTarget)}
+        onClose={() => setModeTarget(null)}
+        title="Switch Institute Mode"
+        subtitle={modeTarget?.institute_name}
+      >
+        <form onSubmit={handleModeSubmit} className="space-y-4">
+          {modeError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
+            >
+              {modeError}
+            </div>
+          )}
+
+          <p className="text-xs text-slate-600">
+            <strong>Tuition Mode</strong> uses &ldquo;Batch / Class Supervisor&rdquo; terminology and
+            locks fee heads to the system Tuition Fee. <strong>School Mode</strong> enables
+            &ldquo;Class &amp; Section / Class Teacher&rdquo; terminology and configurable fee heads.
+          </p>
+
+          <div>
+            <label htmlFor="sa-inst-mode" className="block text-sm font-medium text-slate-700 mb-1">
+              Institute Mode
+            </label>
+            <select
+              id="sa-inst-mode"
+              value={nextMode}
+              onChange={(e) => setNextMode(e.target.value as InstituteType)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
+            >
+              <option value="tuition">Tuition Mode</option>
+              <option value="school">School Mode</option>
+            </select>
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setModeTarget(null)}
+              disabled={modeSubmitting}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={modeSubmitting}
+              className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {modeSubmitting ? 'Updating Mode...' : 'Save Mode'}
             </button>
           </div>
         </form>

@@ -2,10 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { feesApi } from '../api/endpoints';
-import type { CreateFeeReceiptResponse, PaymentMode } from '../types/api';
+import type { CreateFeeReceiptResponse, FeeHead, PaymentMode } from '../types/api';
 import { formatFeeMonth } from '../utils/dateFormat';
 import { FEE_MONTH_REGEX, formatINR, todayIST, YMD_REGEX } from '../utils/format';
 import { Modal } from './Modal';
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export interface PaymentTarget {
   student_id: string;
@@ -15,17 +22,26 @@ export interface PaymentTarget {
   fee_month: string;
   amount_due: number;
   balance_remaining: number;
+  fee_head_id?: string;
 }
+
+const EMPTY_FEE_HEADS: FeeHead[] = [];
 
 export function RecordPaymentModal({
   target,
+  feeHeads = EMPTY_FEE_HEADS,
+  defaultFeeHeadId,
   onClose,
   onSuccess,
 }: {
   target: PaymentTarget | null;
+  feeHeads?: FeeHead[];
+  defaultFeeHeadId?: string;
   onClose: () => void;
   onSuccess: (receipt: CreateFeeReceiptResponse) => void;
 }) {
+  const [selectedFeeHeadId, setSelectedFeeHeadId] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
   const [discountAmount, setDiscountAmount] = useState('0');
   const [discountReason, setDiscountReason] = useState('');
@@ -36,8 +52,20 @@ export function RecordPaymentModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const targetKey = target
+    ? `${target.student_id}:${target.fee_month}:${target.fee_head_id ?? ''}:${target.amount_due}:${target.balance_remaining}`
+    : '';
+
   useEffect(() => {
     if (target) {
+      const initialHeadId =
+        target.fee_head_id ||
+        defaultFeeHeadId ||
+        feeHeads.find((h) => h.is_system_default)?.id ||
+        feeHeads[0]?.id ||
+        '';
+      setSelectedFeeHeadId(initialHeadId);
+      setIdempotencyKey(makeIdempotencyKey());
       setAmountPaid(target.balance_remaining.toFixed(2));
       setDiscountAmount('0');
       setDiscountReason('');
@@ -47,7 +75,15 @@ export function RecordPaymentModal({
       setRemarks('');
       setErrorMsg(null);
     }
-  }, [target]);
+    // Reset form only when opening for a new payment target, never on re-renders
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey]);
+
+  const selectedFeeHead = feeHeads.find((h) => h.id === selectedFeeHeadId);
+  const isNonMonthly = selectedFeeHead ? !selectedFeeHead.is_monthly : false;
+  const isTargetHead =
+    !selectedFeeHeadId ||
+    selectedFeeHeadId === (target?.fee_head_id || defaultFeeHeadId || selectedFeeHeadId);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,11 +100,15 @@ export function RecordPaymentModal({
       setErrorMsg('Amount paid must be greater than ₹0 and at most ₹10,00,000.');
       return;
     }
-    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0 || parsedDiscount > 1000000) {
+    if (!isNonMonthly && (!Number.isFinite(parsedDiscount) || parsedDiscount < 0 || parsedDiscount > 1000000)) {
       setErrorMsg('Discount / Rebate must be ₹0 or greater and at most ₹10,00,000.');
       return;
     }
-    if (parsedAmount + parsedDiscount > target.balance_remaining + 0.001) {
+    if (
+      !isNonMonthly &&
+      isTargetHead &&
+      parsedAmount + parsedDiscount > target.balance_remaining + 0.001
+    ) {
       setErrorMsg(
         `Paying Now + Discount (${formatINR(parsedAmount + parsedDiscount)}) cannot exceed remaining balance (${formatINR(target.balance_remaining)}).`,
       );
@@ -96,10 +136,16 @@ export function RecordPaymentModal({
     try {
       const receipt = await feesApi.createReceipt({
         student_id: target.student_id,
+        ...(selectedFeeHeadId ? { fee_head_id: selectedFeeHeadId } : {}),
+        ...(isNonMonthly ? { idempotency_key: idempotencyKey || makeIdempotencyKey() } : {}),
         fee_month: target.fee_month,
         amount_paid: Number(parsedAmount.toFixed(2)),
-        ...(parsedDiscount > 0 ? { discount_amount: Number(parsedDiscount.toFixed(2)) } : {}),
-        ...(discountReason.trim() ? { discount_reason: discountReason.trim() } : {}),
+        ...(!isNonMonthly && parsedDiscount > 0
+          ? { discount_amount: Number(parsedDiscount.toFixed(2)) }
+          : {}),
+        ...(!isNonMonthly && discountReason.trim()
+          ? { discount_reason: discountReason.trim() }
+          : {}),
         payment_mode: paymentMode,
         transaction_ref_no: transactionRefNo.trim() || undefined,
         payment_date: paymentDate,
@@ -130,26 +176,74 @@ export function RecordPaymentModal({
     >
       {target && (
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 grid grid-cols-3 gap-2 text-center">
+          {feeHeads.length > 0 && (
             <div>
-              <p className="text-[11px] font-medium text-slate-500 uppercase">Month</p>
-              <p className="text-sm font-semibold text-slate-900 mt-0.5">
-                {formatFeeMonth(target.fee_month)}
-              </p>
+              <label
+                htmlFor="payment-fee-head"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Fee Head <span className="text-rose-600">*</span>
+              </label>
+              <select
+                id="payment-fee-head"
+                value={selectedFeeHeadId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedFeeHeadId(nextId);
+                  setIdempotencyKey(makeIdempotencyKey());
+                  const head = feeHeads.find((h) => h.id === nextId);
+                  if (head && !head.is_monthly) {
+                    setAmountPaid(Number(head.default_amount).toFixed(2));
+                    setDiscountAmount('0');
+                    setDiscountReason('');
+                  } else if (head && nextId === (target.fee_head_id || defaultFeeHeadId)) {
+                    setAmountPaid(target.balance_remaining.toFixed(2));
+                  } else if (head) {
+                    setAmountPaid(Number(head.default_amount).toFixed(2));
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+              >
+                {feeHeads.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.head_name} (
+                    {h.is_monthly
+                      ? 'Monthly (Recurring)'
+                      : 'One-Time / Term / Annual (Pay on Demand)'}
+                    )
+                  </option>
+                ))}
+              </select>
             </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500 uppercase">Total Due</p>
-              <p className="text-sm font-semibold text-slate-900 mt-0.5">
-                {formatINR(target.amount_due)}
-              </p>
+          )}
+
+          {isNonMonthly ? (
+            <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-xs text-indigo-900">
+              <strong>One-Time / Term / Annual (Pay on Demand):</strong> Recorded as a full paid
+              receipt with automatic duplicate-payment protection (idempotency key).
             </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500 uppercase">Remaining</p>
-              <p className="text-sm font-bold text-brand-700 mt-0.5">
-                {formatINR(target.balance_remaining)}
-              </p>
+          ) : (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 grid grid-cols-3 gap-2 text-center">
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 uppercase">Month</p>
+                <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                  {formatFeeMonth(target.fee_month)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 uppercase">Total Due</p>
+                <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                  {formatINR(target.amount_due)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-slate-500 uppercase">Remaining</p>
+                <p className="text-sm font-bold text-brand-700 mt-0.5">
+                  {formatINR(target.balance_remaining)}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {errorMsg && (
             <div
@@ -174,14 +268,16 @@ export function RecordPaymentModal({
                 type="number"
                 step="0.01"
                 min="0.01"
-                max={target.balance_remaining}
+                max={!isNonMonthly && isTargetHead ? target.balance_remaining : 1000000}
                 required
                 value={amountPaid}
                 onChange={(e) => setAmountPaid(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
               />
               <p className="text-xs text-slate-500 mt-1">
-                Partial payments allowed up to {formatINR(target.balance_remaining)}.
+                {isNonMonthly
+                  ? 'Enter the exact amount collected for this one-time / term / annual fee.'
+                  : `Partial payments allowed up to ${formatINR(target.balance_remaining)}.`}
               </p>
             </div>
 
@@ -204,79 +300,83 @@ export function RecordPaymentModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="payment-discount"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Discount / Rebate (₹)
-              </label>
-              <input
-                id="payment-discount"
-                type="number"
-                step="0.01"
-                min="0"
-                max={target.balance_remaining}
-                value={discountAmount}
-                onChange={(e) => setDiscountAmount(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="payment-discount-reason"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Discount Reason <span className="text-xs text-slate-400">(Optional)</span>
-              </label>
-              <input
-                id="payment-discount-reason"
-                type="text"
-                maxLength={255}
-                placeholder="e.g. Sibling concession, scholarship"
-                value={discountReason}
-                onChange={(e) => setDiscountReason(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
-              />
-            </div>
-          </div>
-
-          {(() => {
-            const alreadySettled = Math.max(0, target.amount_due - target.balance_remaining);
-            const payingNow = Number.isFinite(Number(amountPaid)) ? Math.max(0, Number(amountPaid)) : 0;
-            const discountNow = Number.isFinite(Number(discountAmount))
-              ? Math.max(0, Number(discountAmount))
-              : 0;
-            const remainingAfter = target.amount_due - alreadySettled - payingNow - discountNow;
-            return (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
-                <p className="font-semibold text-slate-800">Settlement Summary</p>
-                <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px]">
-                  <span>Due {formatINR(target.amount_due)}</span>
-                  <span>−</span>
-                  <span>Already Settled {formatINR(alreadySettled)}</span>
-                  <span>−</span>
-                  <span>Paying Now {formatINR(payingNow)}</span>
-                  <span>−</span>
-                  <span>Discount {formatINR(discountNow)}</span>
-                  <span>=</span>
-                  <span
-                    className={`font-bold ${
-                      remainingAfter < -0.001
-                        ? 'text-rose-700'
-                        : remainingAfter <= 0.001
-                          ? 'text-emerald-700'
-                          : 'text-brand-700'
-                    }`}
+          {!isNonMonthly && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="payment-discount"
+                    className="block text-sm font-medium text-slate-700 mb-1"
                   >
-                    Remaining {formatINR(Math.max(0, remainingAfter))}
-                  </span>
-                </p>
+                    Discount / Rebate (₹)
+                  </label>
+                  <input
+                    id="payment-discount"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max={target.balance_remaining}
+                    value={discountAmount}
+                    onChange={(e) => setDiscountAmount(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="payment-discount-reason"
+                    className="block text-sm font-medium text-slate-700 mb-1"
+                  >
+                    Discount Reason <span className="text-xs text-slate-400">(Optional)</span>
+                  </label>
+                  <input
+                    id="payment-discount-reason"
+                    type="text"
+                    maxLength={255}
+                    placeholder="e.g. Sibling concession, scholarship"
+                    value={discountReason}
+                    onChange={(e) => setDiscountReason(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+                  />
+                </div>
               </div>
-            );
-          })()}
+
+              {isTargetHead && (() => {
+                const alreadySettled = Math.max(0, target.amount_due - target.balance_remaining);
+                const payingNow = Number.isFinite(Number(amountPaid)) ? Math.max(0, Number(amountPaid)) : 0;
+                const discountNow = Number.isFinite(Number(discountAmount))
+                  ? Math.max(0, Number(discountAmount))
+                  : 0;
+                const remainingAfter = target.amount_due - alreadySettled - payingNow - discountNow;
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
+                    <p className="font-semibold text-slate-800">Settlement Summary</p>
+                    <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px]">
+                      <span>Due {formatINR(target.amount_due)}</span>
+                      <span>−</span>
+                      <span>Already Settled {formatINR(alreadySettled)}</span>
+                      <span>−</span>
+                      <span>Paying Now {formatINR(payingNow)}</span>
+                      <span>−</span>
+                      <span>Discount {formatINR(discountNow)}</span>
+                      <span>=</span>
+                      <span
+                        className={`font-bold ${
+                          remainingAfter < -0.001
+                            ? 'text-rose-700'
+                            : remainingAfter <= 0.001
+                              ? 'text-emerald-700'
+                              : 'text-brand-700'
+                        }`}
+                      >
+                        Remaining {formatINR(Math.max(0, remainingAfter))}
+                      </span>
+                    </p>
+                  </div>
+                );
+              })()}
+            </>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -289,7 +389,13 @@ export function RecordPaymentModal({
               <select
                 id="payment-mode"
                 value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
+                onChange={(e) => {
+                  const mode = e.target.value as PaymentMode;
+                  setPaymentMode(mode);
+                  if (mode === 'Cash') {
+                    setTransactionRefNo('');
+                  }
+                }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
               >
                 <option value="UPI">UPI</option>
@@ -298,23 +404,27 @@ export function RecordPaymentModal({
               </select>
             </div>
 
-            <div>
-              <label
-                htmlFor="payment-ref"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Transaction Ref No
-              </label>
-              <input
-                id="payment-ref"
-                type="text"
-                maxLength={100}
-                placeholder="UPI UTR / Ref (optional)"
-                value={transactionRefNo}
-                onChange={(e) => setTransactionRefNo(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
-              />
-            </div>
+            {paymentMode !== 'Cash' && (
+              <div>
+                <label
+                  htmlFor="payment-ref"
+                  className="block text-sm font-medium text-slate-700 mb-1"
+                >
+                  Transaction Ref No <span className="text-xs text-slate-400">(Optional)</span>
+                </label>
+                <input
+                  id="payment-ref"
+                  type="text"
+                  maxLength={100}
+                  placeholder={
+                    paymentMode === 'UPI' ? 'UPI UTR / Ref (optional)' : 'Bank Ref / NEFT (optional)'
+                  }
+                  value={transactionRefNo}
+                  onChange={(e) => setTransactionRefNo(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+                />
+              </div>
+            )}
           </div>
 
           <div>

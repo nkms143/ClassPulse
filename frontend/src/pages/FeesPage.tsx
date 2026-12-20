@@ -8,13 +8,15 @@ import {
   Clock,
   Download,
   IndianRupee,
+  Layers,
   MessageCircle,
   Receipt,
   Search,
   Share2,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { batchesApi, feesApi, messagesApi, settingsApi, studentsApi } from '../api/endpoints';
+import { batchesApi, feeHeadsApi, feesApi, messagesApi, settingsApi, studentsApi, usersApi } from '../api/endpoints';
+import { BulkPaymentModal, type BulkPaymentTarget } from '../components/BulkPaymentModal';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -28,12 +30,15 @@ import { VoidReceiptModal, type VoidTarget } from '../components/VoidReceiptModa
 import { useAuth } from '../context/AuthContext';
 import type {
   BatchItem,
+  FeeHead,
   FeeLedgerItem,
   FeeReceiptItem,
+  HandoverSummaryResponse,
   InstituteSettings,
   LedgerStatus,
   PaymentMode,
   ReceiptStatus,
+  StaffUserItem,
 } from '../types/api';
 import {
   buildArrearsFeeReminderMessage,
@@ -49,13 +54,18 @@ import {
   formatINR,
   formatWhatsAppDisplay,
 } from '../utils/format';
+import { getTerms } from '../utils/terminology';
 
 export function FeesPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
+  const terms = getTerms(user?.institute_type);
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const canRecordPayment = hasRole('admin', 'operator');
+  const canBulkPay =
+    hasRole('admin', 'operator') ||
+    (hasRole('teacher') && user?.can_collect_fees === true);
   const canSendReminder = hasRole('admin', 'operator');
   const isAdmin = hasRole('admin');
 
@@ -63,10 +73,12 @@ export function FeesPage() {
   const [activeTab, setActiveTab] = useState<'ledger' | 'receipts'>(initialTab);
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [feeHeads, setFeeHeads] = useState<FeeHead[]>([]);
   const [instituteSettings, setInstituteSettings] = useState<InstituteSettings | null>(null);
 
   // Ledger state
   const [ledgerMonth, setLedgerMonth] = useState(currentMonthIST());
+  const [ledgerFeeHeadId, setLedgerFeeHeadId] = useState('');
   const [ledgerBatchId, setLedgerBatchId] = useState('');
   const [ledgerStatus, setLedgerStatus] = useState<'' | LedgerStatus>('');
   const [ledgerSearch, setLedgerSearch] = useState('');
@@ -88,6 +100,9 @@ export function FeesPage() {
   const [rcptBatchId, setRcptBatchId] = useState('');
   const [rcptStatus, setRcptStatus] = useState<'' | ReceiptStatus>('');
   const [rcptMode, setRcptMode] = useState<'' | PaymentMode>('');
+  const [rcptCreatedBy, setRcptCreatedBy] = useState('');
+  const [teacherUsers, setTeacherUsers] = useState<StaffUserItem[]>([]);
+  const [handoverSummary, setHandoverSummary] = useState<HandoverSummaryResponse | null>(null);
   const [rcptSearch, setRcptSearch] = useState('');
   const [debouncedRcptSearch, setDebouncedRcptSearch] = useState('');
   const [rcptPage, setRcptPage] = useState(1);
@@ -98,6 +113,7 @@ export function FeesPage() {
 
   // Modals & action loading
   const [paymentTarget, setPaymentTarget] = useState<PaymentTarget | null>(null);
+  const [bulkTarget, setBulkTarget] = useState<BulkPaymentTarget | null>(null);
   const [voidTarget, setVoidTarget] = useState<VoidTarget | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
@@ -124,11 +140,27 @@ export function FeesPage() {
       .list()
       .then((res) => setBatches(res.items))
       .catch(() => {});
+    feeHeadsApi
+      .list({ is_active: true })
+      .then((res) => {
+        setFeeHeads(res.items);
+        const sysDefault = res.items.find((h) => h.is_system_default) ?? res.items[0];
+        if (sysDefault) {
+          setLedgerFeeHeadId((prev) => prev || sysDefault.id);
+        }
+      })
+      .catch(() => {});
     settingsApi
       .getInstitute()
       .then((s) => setInstituteSettings(s))
       .catch(() => {});
-  }, []);
+    if (isAdmin) {
+      usersApi
+        .list({ role: 'teacher', page: 1, page_size: 100 })
+        .then((res) => setTeacherUsers(res.items))
+        .catch(() => {});
+    }
+  }, [isAdmin]);
 
   const loadLedger = useCallback(async () => {
     if (!ledgerMonth) return;
@@ -137,6 +169,7 @@ export function FeesPage() {
     try {
       const res = await feesApi.getLedger({
         fee_month: ledgerMonth,
+        fee_head_id: ledgerFeeHeadId || undefined,
         batch_id: ledgerBatchId || undefined,
         status: ledgerStatus || undefined,
         search: debouncedLedgerSearch || undefined,
@@ -150,7 +183,7 @@ export function FeesPage() {
     } finally {
       setLedgerLoading(false);
     }
-  }, [ledgerMonth, ledgerBatchId, ledgerStatus, debouncedLedgerSearch, ledgerPage]);
+  }, [ledgerMonth, ledgerFeeHeadId, ledgerBatchId, ledgerStatus, debouncedLedgerSearch, ledgerPage]);
 
   const loadReceipts = useCallback(async () => {
     setReceiptsLoading(true);
@@ -159,6 +192,7 @@ export function FeesPage() {
       const res = await feesApi.listReceipts({
         fee_month: rcptMonth || undefined,
         batch_id: rcptBatchId || undefined,
+        created_by: rcptCreatedBy || undefined,
         status: rcptStatus || undefined,
         payment_mode: rcptMode || undefined,
         search: debouncedRcptSearch || undefined,
@@ -172,7 +206,15 @@ export function FeesPage() {
     } finally {
       setReceiptsLoading(false);
     }
-  }, [rcptMonth, rcptBatchId, rcptStatus, rcptMode, debouncedRcptSearch, rcptPage]);
+  }, [rcptMonth, rcptBatchId, rcptCreatedBy, rcptStatus, rcptMode, debouncedRcptSearch, rcptPage]);
+
+  useEffect(() => {
+    if (!isAdmin || activeTab !== 'receipts') return;
+    feesApi
+      .getHandoverSummary({ teacher_id: rcptCreatedBy || undefined })
+      .then((res) => setHandoverSummary(res))
+      .catch(() => setHandoverSummary(null));
+  }, [isAdmin, activeTab, rcptCreatedBy]);
 
   useEffect(() => {
     if (activeTab === 'ledger') {
@@ -443,7 +485,7 @@ export function FeesPage() {
       {activeTab === 'ledger' ? (
         <div className="space-y-4">
           {/* Ledger Filters */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label htmlFor="ledger-month" className="block text-xs font-medium text-slate-600 mb-1">
                 Fee Month ({formatFeeMonth(ledgerMonth)})
@@ -463,8 +505,33 @@ export function FeesPage() {
             </div>
 
             <div>
+              <label htmlFor="ledger-fee-head" className="block text-xs font-medium text-slate-600 mb-1">
+                Fee Head
+              </label>
+              <select
+                id="ledger-fee-head"
+                value={ledgerFeeHeadId}
+                onChange={(e) => {
+                  setLedgerFeeHeadId(e.target.value);
+                  setLedgerPage(1);
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+              >
+                {feeHeads.length === 0 ? (
+                  <option value="">Tuition Fee</option>
+                ) : (
+                  feeHeads.map((fh) => (
+                    <option key={fh.id} value={fh.id}>
+                      {fh.head_name} ({fh.is_monthly ? 'Monthly' : 'One-Time / Term / Annual'})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div>
               <label htmlFor="ledger-batch" className="block text-xs font-medium text-slate-600 mb-1">
-                Batch
+                {terms.batch}
               </label>
               <select
                 id="ledger-batch"
@@ -475,7 +542,7 @@ export function FeesPage() {
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
               >
-                <option value="">All Active Batches</option>
+                <option value="">All Active {terms.batches}</option>
                 {batches
                   .filter((b) => b.is_active)
                   .map((b) => (
@@ -580,6 +647,11 @@ export function FeesPage() {
                               </span>
                               <StatusBadge value={row.ledger_status} />
                               {row.is_overdue && <StatusBadge value="Overdue" />}
+                              {row.is_monthly === false && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border border-slate-200 bg-slate-100 text-slate-700">
+                                  One-Time / Term / Annual
+                                </span>
+                              )}
                               {(row.total_discount ?? 0) > 0 && (
                                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border border-indigo-200 bg-indigo-50 text-indigo-800">
                                   Discount: {formatINR(row.total_discount ?? 0)}
@@ -610,7 +682,7 @@ export function FeesPage() {
                             </div>
                             <div>
                               <p className="text-[10px] uppercase text-slate-500 font-semibold">
-                                Paid
+                                {row.is_monthly === false ? 'Paid (Session)' : 'Paid'}
                               </p>
                               <p className="text-sm font-semibold text-emerald-700">
                                 {formatINR(row.total_paid)}
@@ -643,12 +715,36 @@ export function FeesPage() {
                                     fee_month: row.fee_month,
                                     amount_due: row.amount_due,
                                     balance_remaining: row.balance_remaining,
+                                    fee_head_id: ledgerFeeHeadId || undefined,
                                   })
                                 }
                                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-brand-700"
                               >
                                 <IndianRupee className="h-4 w-4" />
                                 Record Payment
+                              </button>
+                            )}
+
+                            {canBulkPay && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBulkTarget({
+                                    student_id: row.student_id,
+                                    student_code: row.student_code,
+                                    full_name: row.full_name,
+                                    batch_id: row.batch_id,
+                                    batch_name: row.batch_name,
+                                    fee_month: row.fee_month,
+                                    amount_due: row.amount_due,
+                                    balance_remaining: row.balance_remaining,
+                                    fee_head_id: ledgerFeeHeadId || undefined,
+                                  })
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-indigo-800 hover:bg-indigo-100"
+                              >
+                                <Layers className="h-4 w-4 shrink-0" />
+                                Pay Full / Bulk
                               </button>
                             )}
 
@@ -786,8 +882,47 @@ export function FeesPage() {
         </div>
       ) : (
         <div className="space-y-4">
+          {isAdmin && handoverSummary && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 shadow-sm space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-emerald-900">
+                  Today&apos;s Handover Summary ({formatDisplayDate(handoverSummary.date)} IST)
+                </p>
+                <span className="text-xs font-medium text-emerald-800">
+                  {handoverSummary.receipt_count} receipt{handoverSummary.receipt_count === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                <div className="rounded-xl bg-white border border-emerald-200 px-3 py-2">
+                  <p className="text-[10px] uppercase font-semibold text-slate-500">Total</p>
+                  <p className="text-sm font-bold text-emerald-700">
+                    {formatINR(handoverSummary.total_collected)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white border border-slate-200 px-3 py-2">
+                  <p className="text-[10px] uppercase font-semibold text-slate-500">Cash</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {formatINR(handoverSummary.by_payment_mode.cash)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white border border-slate-200 px-3 py-2">
+                  <p className="text-[10px] uppercase font-semibold text-slate-500">UPI</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {formatINR(handoverSummary.by_payment_mode.upi)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white border border-slate-200 px-3 py-2">
+                  <p className="text-[10px] uppercase font-semibold text-slate-500">Bank Transfer</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {formatINR(handoverSummary.by_payment_mode.bank_transfer)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Receipts Filters */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div>
               <label htmlFor="rcpt-month" className="block text-xs font-medium text-slate-600 mb-1">
                 Fee Month ({rcptMonth ? formatFeeMonth(rcptMonth) : 'All'})
@@ -867,6 +1002,30 @@ export function FeesPage() {
                 <option value="Bank Transfer">Bank Transfer</option>
               </select>
             </div>
+
+            {isAdmin && (
+              <div>
+                <label htmlFor="rcpt-teacher" className="block text-xs font-medium text-slate-600 mb-1">
+                  Collected by Teacher
+                </label>
+                <select
+                  id="rcpt-teacher"
+                  value={rcptCreatedBy}
+                  onChange={(e) => {
+                    setRcptCreatedBy(e.target.value);
+                    setRcptPage(1);
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
+                >
+                  <option value="">All Collectors</option>
+                  {teacherUsers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.full_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label htmlFor="rcpt-search" className="block text-xs font-medium text-slate-600 mb-1">
@@ -1132,10 +1291,27 @@ export function FeesPage() {
 
       <RecordPaymentModal
         target={paymentTarget}
+        feeHeads={feeHeads}
+        defaultFeeHeadId={ledgerFeeHeadId}
         onClose={() => setPaymentTarget(null)}
         onSuccess={(receipt) => {
           setPaymentTarget(null);
           showToast(`Receipt ${receipt.receipt_no} created (${receipt.status}).`, 'success');
+          if (activeTab === 'ledger') {
+            void loadLedger();
+          } else {
+            void loadReceipts();
+          }
+        }}
+      />
+
+      <BulkPaymentModal
+        target={bulkTarget}
+        feeHeads={feeHeads}
+        isSchoolMode={terms.isSchool}
+        isAdmin={isAdmin}
+        onClose={() => setBulkTarget(null)}
+        onSuccess={() => {
           if (activeTab === 'ledger') {
             void loadLedger();
           } else {

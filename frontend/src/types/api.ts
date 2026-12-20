@@ -1,6 +1,7 @@
 // Strictly mirrors 02_system_contract.yaml (v2.0.0)
 
-export type UserRole = 'super_admin' | 'admin' | 'operator' | 'viewer';
+export type UserRole = 'super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher';
+export type InstituteType = 'tuition' | 'school';
 export type PlanStatus = 'Trial' | 'Active' | 'Suspended';
 export type StudentStatus = 'Active' | 'Inactive';
 export type AttendanceStatus = 'Present' | 'Absent' | 'Late';
@@ -18,7 +19,11 @@ export type AuditEntityType =
   | 'exam'
   | 'exam_score'
   | 'non_billing_month'
-  | 'rollover_run';
+  | 'rollover_run'
+  | 'fee_head'
+  | 'student_fee_override'
+  | 'teacher_class_assignment'
+  | 'teacher_fee_head_permission';
 export type AuditAction =
   | 'CREATE'
   | 'UPDATE'
@@ -32,7 +37,14 @@ export type AuditAction =
   | 'INSTITUTE_ACTIVATED'
   | 'INSTITUTE_SUSPENDED'
   | 'TRIAL_EXTENDED'
-  | 'PASSWORD_RESET';
+  | 'PASSWORD_RESET'
+  | 'TEACHER_FLAGS_UPDATED'
+  | 'CLASS_ASSIGNED'
+  | 'CLASS_UNASSIGNED'
+  | 'FEE_HEAD_PERMISSION_UPDATED'
+  | 'OVERRIDE_UPSERTED'
+  | 'INSTITUTE_TYPE_UPDATED'
+  | 'ROLLOVER_EXECUTED';
 export type ExportFormat = 'xlsx' | 'csv' | 'pdf';
 
 export interface StandardErrorResponse {
@@ -60,6 +72,9 @@ export interface AuthUser {
   role: UserRole;
   institute_id: string | null;
   institute_name?: string | null;
+  institute_type?: InstituteType | null;
+  allow_multiple_classes?: boolean;
+  can_collect_fees?: boolean;
   plan_status?: PlanStatus | null;
   trial_ends_at?: string | null;
   is_active: boolean;
@@ -80,6 +95,8 @@ export interface StaffUserItem {
   full_name: string;
   email: string;
   role: UserRole;
+  allow_multiple_classes?: boolean;
+  can_collect_fees?: boolean;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -90,12 +107,16 @@ export interface CreateUserRequest {
   email: string;
   password: string;
   role: UserRole;
+  allow_multiple_classes?: boolean;
+  can_collect_fees?: boolean;
 }
 
 export interface UpdateUserRequest {
   full_name?: string;
   role?: UserRole;
   is_active?: boolean;
+  allow_multiple_classes?: boolean;
+  can_collect_fees?: boolean;
   password?: string;
 }
 
@@ -109,6 +130,8 @@ export interface UserUpdateResponse {
   full_name: string;
   email: string;
   role: UserRole;
+  allow_multiple_classes: boolean;
+  can_collect_fees: boolean;
   is_active: boolean;
   updated_by: string;
   updated_at: string;
@@ -354,6 +377,9 @@ export interface FeeLedgerItem {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  fee_head_id?: string;
+  head_name?: string;
+  is_monthly?: boolean;
   fee_month: string;
   due_date: string;
   is_overdue: boolean;
@@ -381,6 +407,9 @@ export interface FeeReceiptItem {
   student_name: string;
   batch_id: string;
   batch_name: string;
+  fee_head_id?: string;
+  head_name?: string;
+  is_monthly?: boolean;
   fee_month: string;
   amount_due: number;
   amount_paid: number;
@@ -400,6 +429,8 @@ export interface FeeReceiptItem {
 
 export interface CreateFeeReceiptRequest {
   student_id: string;
+  fee_head_id?: string;
+  idempotency_key?: string;
   fee_month: string;
   amount_paid: number;
   discount_amount?: number;
@@ -418,6 +449,9 @@ export interface CreateFeeReceiptResponse {
   student_name: string;
   batch_id: string;
   batch_name: string;
+  fee_head_id?: string;
+  head_name?: string;
+  is_monthly?: boolean;
   fee_month: string;
   amount_due: number;
   amount_paid: number;
@@ -433,6 +467,31 @@ export interface CreateFeeReceiptResponse {
   updated_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface BulkFeeReceiptItemRequest {
+  fee_head_id: string;
+  fee_month: string;
+  amount_paid: number;
+  discount_amount?: number;
+  discount_reason?: string;
+}
+
+export interface BulkFeeReceiptCreateRequest {
+  student_id: string;
+  payment_mode: PaymentMode;
+  transaction_ref_no?: string;
+  payment_date: string;
+  remarks?: string;
+  idempotency_key: string;
+  items: BulkFeeReceiptItemRequest[];
+}
+
+export interface BulkFeeReceiptResponse {
+  student_id: string;
+  total_paid: number;
+  receipt_count: number;
+  receipts: CreateFeeReceiptResponse[];
 }
 
 export interface VoidReceiptRequest {
@@ -484,6 +543,13 @@ export interface DashboardUnmarkedBatch {
   active_student_count: number;
 }
 
+export interface DashboardCollectedByHeadItem {
+  fee_head_id: string;
+  head_name: string;
+  is_monthly: boolean;
+  total_collected: number;
+}
+
 export interface DashboardOverdueStudent {
   student_id: string;
   student_code: string;
@@ -492,6 +558,9 @@ export interface DashboardOverdueStudent {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  fee_head_id?: string | null;
+  head_name?: string;
+  is_monthly?: boolean;
   fee_month: string;
   due_date: string;
   days_overdue: number;
@@ -521,6 +590,7 @@ export interface DashboardSummaryResponse {
     total_discount?: number;
     total_pending: number;
     collection_percentage: number;
+    collected_by_head?: DashboardCollectedByHeadItem[];
   };
   overdue_students: DashboardOverdueStudent[];
   overdue_amount?: number;
@@ -589,6 +659,7 @@ export interface VerifyInstituteRegistrationResponse {
 export interface SuperAdminInstituteItem {
   id: string;
   institute_name: string;
+  institute_type?: InstituteType;
   phone: string;
   whatsapp_contact_url: string;
   plan_status: PlanStatus;
@@ -955,6 +1026,7 @@ export interface RolloverPreviewResponse {
 
 export interface RolloverExecuteRequest extends RolloverPreviewRequest {
   idempotency_key: string;
+  copy_teachers?: boolean;
 }
 
 export interface RolloverExecuteResponse {
@@ -976,4 +1048,193 @@ export interface RolloverExecuteResponse {
     dropout_count: number;
     total_processed: number;
   };
+}
+
+// API-055: Super Admin Institute Mode Switch
+export interface UpdateInstituteTypeRequest {
+  institute_type: InstituteType;
+}
+
+export interface UpdateInstituteTypeResponse {
+  id: string;
+  institute_name: string;
+  institute_type: InstituteType;
+  updated_by: string;
+  updated_at: string;
+}
+
+// API-056..058: Configurable Fee Heads
+export interface FeeHead {
+  id: string;
+  head_name: string;
+  default_amount: number;
+  is_monthly: boolean;
+  is_system_default: boolean;
+  is_active: boolean;
+  created_by?: string;
+  updated_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FeeHeadsListResponse {
+  items: FeeHead[];
+}
+
+export interface CreateFeeHeadRequest {
+  head_name: string;
+  default_amount: number;
+  is_monthly?: boolean;
+}
+
+export interface UpdateFeeHeadRequest {
+  head_name?: string;
+  default_amount?: number;
+  is_active?: boolean;
+}
+
+// API-059..061: Opt-In Student Fee Overrides
+export interface StudentFeeOverride {
+  id: string;
+  student_id: string;
+  fee_head_id: string;
+  head_name?: string;
+  is_enrolled: boolean;
+  amount: number;
+  effective_from: string;
+  created_by?: string;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface StudentFeeOverridesListResponse {
+  items: StudentFeeOverride[];
+}
+
+export interface CreateStudentFeeOverrideRequest {
+  student_id: string;
+  fee_head_id: string;
+  is_enrolled?: boolean;
+  amount?: number;
+  effective_from: string;
+}
+
+export interface UpdateStudentFeeOverrideRequest {
+  is_enrolled?: boolean;
+  amount?: number;
+}
+
+// API-062..063: Teacher Class Assignments
+export interface TeacherClassAssignment {
+  id: string;
+  batch_id: string;
+  batch_name: string;
+  is_primary: boolean;
+  is_active?: boolean;
+  created_at?: string;
+}
+
+export interface TeacherClassesResponse {
+  user_id: string;
+  allow_multiple_classes: boolean;
+  items: TeacherClassAssignment[];
+}
+
+export interface TeacherClassAssignmentInput {
+  batch_id: string;
+  is_primary?: boolean;
+}
+
+export interface ReplaceTeacherClassesRequest {
+  assignments: TeacherClassAssignmentInput[];
+}
+
+export interface ReplaceTeacherClassesResponse {
+  user_id: string;
+  items: TeacherClassAssignment[];
+}
+
+// API-064..065: Teacher Fee Head Permissions
+export interface TeacherFeeHeadPermission {
+  id: string;
+  fee_head_id: string;
+  head_name: string;
+  is_monthly: boolean;
+  is_active: boolean;
+}
+
+export interface TeacherFeeHeadPermissionsResponse {
+  user_id: string;
+  can_collect_fees: boolean;
+  items: TeacherFeeHeadPermission[];
+}
+
+export interface ReplaceTeacherFeeHeadPermissionsRequest {
+  fee_head_ids: string[];
+}
+
+export interface ReplaceTeacherFeeHeadPermissionsResponse {
+  user_id: string;
+  fee_head_ids: string[];
+}
+
+// API-066: End-of-Day Handover Summary
+export interface HandoverSummaryResponse {
+  date: string;
+  teacher_id: string | null;
+  total_collected: number;
+  receipt_count: number;
+  by_payment_mode: {
+    cash: number;
+    upi: number;
+    bank_transfer: number;
+  };
+}
+
+// API-067: Teacher Dashboard
+export interface TeacherAssignedClassSummary {
+  batch_id: string;
+  batch_name: string;
+  is_primary: boolean;
+  active_student_count: number;
+  today_present_count: number;
+  today_late_count: number;
+  today_absent_count: number;
+  today_marked_count: number;
+}
+
+export interface TeacherDashboardResponse {
+  institute_type: InstituteType;
+  can_collect_fees: boolean;
+  today_date: string;
+  assigned_classes: TeacherAssignedClassSummary[];
+  handover_summary?: HandoverSummaryResponse;
+}
+
+// API-068: Teacher Students
+export interface TeacherPermittedFeeBalance {
+  fee_head_id: string;
+  head_name: string;
+  fee_month: string;
+  amount_due: number;
+  amount_paid: number;
+  balance_remaining: number;
+}
+
+export interface TeacherStudentItem {
+  id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  status: StudentStatus;
+  permitted_fee_balances?: TeacherPermittedFeeBalance[];
+}
+
+export interface TeacherStudentResponse {
+  items: TeacherStudentItem[];
+  total: number;
 }

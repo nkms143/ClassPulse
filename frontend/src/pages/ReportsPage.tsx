@@ -8,11 +8,13 @@ import { useAuth } from '../context/AuthContext';
 import type { BatchItem, ExportFormat } from '../types/api';
 import { formatFeeMonth } from '../utils/dateFormat';
 import { currentMonthIST, FEE_MONTH_REGEX } from '../utils/format';
+import { getTerms } from '../utils/terminology';
 
 export function ReportsPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const { showToast } = useToast();
   const canExportFees = hasRole('admin', 'viewer');
+  const terms = getTerms(user?.institute_type);
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -131,7 +133,7 @@ export function ReportsPage() {
 
             <div>
               <label htmlFor="rep-batch" className="block text-sm font-medium text-slate-700 mb-1">
-                Batch Filter (Optional)
+                {terms.batch} Filter (Optional)
               </label>
               <select
                 id="rep-batch"
@@ -139,7 +141,7 @@ export function ReportsPage() {
                 onChange={(e) => setBatchId(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
               >
-                <option value="">All Active Batches</option>
+                <option value="">All Active {terms.batches}</option>
                 {filteredBatches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.batch_name}

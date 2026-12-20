@@ -20,7 +20,13 @@ export function LoginPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!isLoading && isAuthenticated && user) {
-    return <Navigate to={user.role === 'super_admin' ? '/super-admin' : tenantDefault} replace />;
+    const dest =
+      user.role === 'super_admin'
+        ? '/super-admin'
+        : user.role === 'teacher'
+          ? '/teacher'
+          : tenantDefault;
+    return <Navigate to={dest} replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -41,9 +47,13 @@ export function LoginPage() {
     clearLockout();
     try {
       const loggedInUser = await login(trimmedEmail, password);
-      navigate(loggedInUser.role === 'super_admin' ? '/super-admin' : tenantDefault, {
-        replace: true,
-      });
+      const dest =
+        loggedInUser.role === 'super_admin'
+          ? '/super-admin'
+          : loggedInUser.role === 'teacher'
+            ? '/teacher'
+            : tenantDefault;
+      navigate(dest, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.errorCode !== 'TRIAL_EXPIRED' && err.errorCode !== 'INSTITUTE_SUSPENDED') {

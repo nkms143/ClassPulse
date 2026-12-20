@@ -1,21 +1,21 @@
 {
   "audit_status": "PASS",
   "audit_date": "2026-12-19",
-  "release_version": "2.3.0",
+  "release_version": "3.0.0",
   "contract_version": "2.2.0",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 107,
-  "tests_passed": 107,
+  "tests_executed": 122,
+  "tests_passed": 122,
   "tests_failed": 0,
   "frontend_build_status": "PASS",
   "parity_summary": {
-    "track1_pool_and_ssl": "PASS (database.py uses pool_size=5, max_overflow=5, pool_recycle=240, pool_pre_ping=True, pool_timeout=30, command_timeout=15; config.py normalizes sslmode=require to ssl=require for asyncpg)",
-    "track1_single_query_auth": "PASS (dependencies.py get_current_user fetches User + Institute via single outerjoin query while preserving is_active, token_version, validate_institute_access, and RBAC)",
-    "track1_bcrypt_and_background_tasks": "PASS (security.py hash_password_async/verify_password_async offload bcrypt via asyncio.to_thread; auth.py & auth_service.py dispatch outbound SMTP emails via BackgroundTasks)",
-    "track2_smtp_502_and_backup_script": "PASS (email_service.py raises HTTP 502 EMAIL_DELIVERY_FAILED on production SMTP failure; backend/scripts/backup_aiven.ps1 exists and backups/ is in .gitignore)",
-    "track3_frontend_build_and_checklist": "PASS (npm run build tsc -b && vite build succeeded in 2.96s; DashboardPage.tsx 4-step First-Time Setup Checklist renders only for admin, auto-hides when 4/4 complete, and scopes dismissal in localStorage by institute_id)",
-    "pytest_verification": "PASS (107/107 tests passed in backend via .\\.venv\\Scripts\\python.exe -m pytest -q)"
+    "school_mode_terminology": "PASS (frontend/src/utils/terminology.ts getTerms maps institute_type==='school' to 'Class & Section'/'Classes & Sections' and 'Class Teacher'/'Class Teachers', and 'tuition' to 'Batch'/'Batches' and 'Class Supervisor'/'Class Supervisors' across Layout, BatchesPage, UsersPage, StudentsPage, FeesPage, ReportsPage, TeacherDashboardPage, and TeacherStudentsPage)",
+    "fee_head_selector_and_ledger_parity": "PASS (QA-007 resolved: frontend/src/types/api.ts defines DashboardCollectedByHeadItem, includes collected_by_head?: DashboardCollectedByHeadItem[] on DashboardSummaryResponse.current_month_fees, and includes is_monthly?: boolean and fee_head_id?: string | null on DashboardOverdueStudent matching backend/app/schemas/dashboard.py)",
+    "bus_fee_and_non_tuition_override_tests": "PASS (QA-008 resolved: test_monthly_non_tuition_override_in_ledger_and_dashboard_summary in backend/tests/test_v3_0_0_teacher_fee_heads.py verifies Bus Fee in GET /api/v1/fees/ledger, pending/overdue totals, and current_month_fees.collected_by_head once paid in GET /api/v1/dashboard/summary?fee_month=2026-12)",
+    "enrollment_and_non_monthly_collection": "PASS (StudentsPage.tsx posts optional monthly fee heads on enrollment to POST /api/v1/student-fee-overrides; RecordPaymentModal.tsx posts is_monthly===false receipts to POST /api/v1/fees/receipts with idempotency_key)",
+    "pytest_verification": "PASS (122/122 tests passed in 48.80s via .\\.venv\\Scripts\\python.exe -m pytest -q)",
+    "frontend_build_verification": "PASS (tsc -b && vite build succeeded in 8.74s)"
   },
   "resolved_defects": [
     "QA-001",
@@ -23,7 +23,9 @@
     "QA-003",
     "QA-004",
     "QA-005",
-    "QA-006"
+    "QA-006",
+    "QA-007",
+    "QA-008"
   ],
   "defects": []
 }

@@ -9,7 +9,7 @@ import {
   Users,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { batchesApi, studentsApi } from '../api/endpoints';
+import { batchesApi, feeHeadsApi, studentFeeOverridesApi, studentsApi } from '../api/endpoints';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import {
@@ -22,6 +22,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import type {
   BatchItem,
+  FeeHead,
   StudentDetail,
   StudentFeeHistoryItem,
   StudentItem,
@@ -37,13 +38,21 @@ import {
   todayIST,
   YMD_REGEX,
 } from '../utils/format';
+import { getTerms } from '../utils/terminology';
 
 export function StudentsPage() {
-  const { hasRole } = useAuth();
+  const { user, hasRole } = useAuth();
   const { showToast } = useToast();
   const canEdit = hasRole('admin', 'operator');
+  const isAdmin = hasRole('admin');
+  const isSchoolMode = user?.institute_type === 'school';
+  const terms = getTerms(user?.institute_type);
 
   const [batches, setBatches] = useState<BatchItem[]>([]);
+  const [monthlyOptInHeads, setMonthlyOptInHeads] = useState<FeeHead[]>([]);
+  const [optInSelections, setOptInSelections] = useState<
+    Record<string, { checked: boolean; amount: string }>
+  >({});
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -140,6 +149,23 @@ export function StudentsPage() {
     setEnrollmentDate(todayIST());
     setStatus('Active');
     setFormError(null);
+    setOptInSelections({});
+    if (isSchoolMode && isAdmin) {
+      feeHeadsApi
+        .list({ is_active: true })
+        .then((res) => {
+          const optIn = res.items.filter((h) => !h.is_system_default);
+          setMonthlyOptInHeads(optIn);
+          const init: Record<string, { checked: boolean; amount: string }> = {};
+          for (const h of optIn) {
+            init[h.id] = { checked: false, amount: String(h.default_amount) };
+          }
+          setOptInSelections(init);
+        })
+        .catch(() => setMonthlyOptInHeads([]));
+    } else {
+      setMonthlyOptInHeads([]);
+    }
     setFormModalOpen(true);
   };
 
@@ -194,8 +220,16 @@ export function StudentsPage() {
       setFormError('Please select an active batch.');
       return;
     }
-    if (!Number.isFinite(feeNum) || feeNum <= 0 || feeNum > 1000000) {
-      setFormError('Monthly Fee Amount must be greater than ₹0 and at most ₹10,00,000.');
+    if (isSchoolMode) {
+      if (monthlyFee.trim() === '' || isNaN(feeNum) || !Number.isFinite(feeNum) || feeNum < 0 || feeNum > 1000000) {
+        setFormError('Monthly Fee Amount must be between ₹0 and ₹10,00,000.');
+        return;
+      }
+    } else if (monthlyFee.trim() === '' || isNaN(feeNum) || !Number.isFinite(feeNum) || feeNum <= 0) {
+      setFormError('Monthly fee must be greater than 0 in tuition mode');
+      return;
+    } else if (feeNum > 1000000) {
+      setFormError('Monthly Fee Amount must be at most ₹10,00,000.');
       return;
     }
     if (!Number.isInteger(cycleNum) || cycleNum < 1 || cycleNum > 31) {
@@ -240,6 +274,31 @@ export function StudentsPage() {
           enrollment_date: enrollmentDate,
           status,
         });
+        if (isSchoolMode && isAdmin) {
+          const effectiveFrom = `${enrollmentDate.slice(0, 7)}-01`;
+          const checkedEntries = monthlyOptInHeads.filter(
+            (h) => optInSelections[h.id]?.checked,
+          );
+          for (const h of checkedEntries) {
+            const rawAmt = Number(optInSelections[h.id]?.amount);
+            const finalAmt =
+              Number.isFinite(rawAmt) && rawAmt > 0 ? Number(rawAmt.toFixed(2)) : h.default_amount;
+            await studentFeeOverridesApi
+              .create({
+                student_id: created.id,
+                fee_head_id: h.id,
+                is_enrolled: true,
+                amount: finalAmt,
+                effective_from: effectiveFrom,
+              })
+              .catch(() => {
+                showToast(
+                  `Student created, but failed to enroll in ${h.head_name}.`,
+                  'error',
+                );
+              });
+          }
+        }
         showToast(`Student ${created.student_code} registered.`, 'success');
       }
       setFormModalOpen(false);
@@ -332,7 +391,7 @@ export function StudentsPage() {
         </div>
 
         <select
-          aria-label="Filter by batch"
+          aria-label={`Filter by ${terms.batch}`}
           value={batchFilter}
           onChange={(e) => {
             setBatchFilter(e.target.value);
@@ -340,7 +399,7 @@ export function StudentsPage() {
           }}
           className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
         >
-          <option value="">All Active Batches</option>
+          <option value="">All Active {terms.batches}</option>
           {activeBatches.map((b) => (
             <option key={b.id} value={b.id}>
               {b.batch_name}
@@ -691,7 +750,7 @@ export function StudentsPage() {
                 id="st-fee"
                 type="number"
                 step="0.01"
-                min="0.01"
+                min={isSchoolMode ? '0' : '0.01'}
                 max="1000000"
                 required
                 value={monthlyFee}
@@ -769,6 +828,71 @@ export function StudentsPage() {
               </select>
             </div>
           </div>
+
+          {!editingStudent && isSchoolMode && isAdmin && monthlyOptInHeads.length > 0 && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  Optional Fee Heads
+                </p>
+                <p className="text-xs text-slate-500">
+                  Select any optional monthly or annual/term fee heads to enroll from {enrollmentDate.slice(0, 7)}-01.
+                </p>
+              </div>
+              <div className="space-y-2">
+                {monthlyOptInHeads.map((h) => {
+                  const sel = optInSelections[h.id] ?? {
+                    checked: false,
+                    amount: String(h.default_amount),
+                  };
+                  return (
+                    <div
+                      key={h.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                    >
+                      <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sel.checked}
+                          onChange={(e) =>
+                            setOptInSelections((prev) => ({
+                              ...prev,
+                              [h.id]: { ...sel, checked: e.target.checked },
+                            }))
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                        />
+                        <span className="font-medium">
+                          {h.head_name} ({h.is_monthly ? 'Monthly' : 'One-Time / Term / Annual'})
+                        </span>
+                      </label>
+                      {sel.checked && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-slate-500">
+                            {h.is_monthly ? '₹/mo' : '₹'}
+                          </span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            max="1000000"
+                            value={sel.amount}
+                            onChange={(e) =>
+                              setOptInSelections((prev) => ({
+                                ...prev,
+                                [h.id]: { ...sel, amount: e.target.value },
+                              }))
+                            }
+                            className="w-28 rounded-lg border border-slate-300 px-2.5 min-h-[38px] text-sm"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <button
