@@ -18,6 +18,7 @@ import type {
   TeacherAssignedClassSummary,
   TeacherStudentItem,
 } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { currentMonthIST, formatINR, formatWhatsAppDisplay, todayIST } from '../utils/format';
 import { getTerms } from '../utils/terminology';
 
@@ -179,7 +180,7 @@ export function TeacherStudentsPage() {
           <option value="">All Assigned {terms.batches}</option>
           {assignedClasses.map((cls) => (
             <option key={cls.batch_id} value={cls.batch_id}>
-              {cls.batch_name}
+              {formatClassLabel(cls.batch_name, cls.batch_academic_year)}
             </option>
           ))}
         </select>
@@ -222,7 +223,9 @@ export function TeacherStudentsPage() {
                     <td className="py-3 px-3 text-xs text-slate-600">
                       {s.parent_name} ({formatWhatsAppDisplay(s.parent_whatsapp)})
                     </td>
-                    <td className="py-3 px-3 text-slate-700">{s.batch_name}</td>
+                    <td className="py-3 px-3 text-slate-700">
+                      {formatClassLabel(s.batch_name, s.batch_academic_year)}
+                    </td>
                     <td className="py-3 px-3">
                       <StatusBadge value={s.status} />
                     </td>
@@ -279,7 +282,7 @@ export function TeacherStudentsPage() {
                     <p className="font-mono text-xs font-bold text-slate-700">{s.student_code}</p>
                     <p className="font-semibold text-slate-900 truncate">{s.full_name}</p>
                     <p className="text-xs text-slate-500">
-                      {s.batch_name} • {s.parent_name} ({formatWhatsAppDisplay(s.parent_whatsapp)})
+                      {formatClassLabel(s.batch_name, s.batch_academic_year)} • {s.parent_name} ({formatWhatsAppDisplay(s.parent_whatsapp)})
                     </p>
                   </div>
                   <StatusBadge value={s.status} />

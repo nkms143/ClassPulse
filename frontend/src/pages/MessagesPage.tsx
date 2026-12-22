@@ -28,6 +28,7 @@ import type {
   MessageRecipientItem,
   StudentBirthdayItem,
 } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { buildWhatsAppDirectUrl, formatDisplayDate, formatSentTime } from '../utils/dateFormat';
 import { formatWhatsAppDisplay, todayIST, YMD_REGEX } from '../utils/format';
 
@@ -139,6 +140,7 @@ export function MessagesPage() {
     id: string;
     batch_id: string;
     batch_name: string;
+    batch_academic_year?: string | null;
     exam_name: string;
     exam_date: string;
     max_marks: number;
@@ -682,7 +684,7 @@ export function MessagesPage() {
                     <option value="">All Batches</option>
                     {batches.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.batch_name}
+                        {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                       </option>
                     ))}
                   </select>
@@ -814,7 +816,7 @@ export function MessagesPage() {
                   <option value="">All Batches</option>
                   {batches.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.batch_name}
+                      {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                     </option>
                   ))}
                 </select>
@@ -836,7 +838,7 @@ export function MessagesPage() {
                   ) : (
                     exams.map((ex) => (
                       <option key={ex.id} value={ex.id}>
-                        {ex.exam_name} ({ex.batch_name} • {formatDisplayDate(ex.exam_date)})
+                        {ex.exam_name} ({formatClassLabel(ex.batch_name, ex.batch_academic_year)} • {formatDisplayDate(ex.exam_date)})
                       </option>
                     ))
                   )}
@@ -899,7 +901,7 @@ export function MessagesPage() {
                         )}
                       </div>
                       <p className="text-xs text-slate-500">
-                        {examMeta.batch_name} • Date: {formatDisplayDate(examMeta.exam_date)} • Max
+                        {formatClassLabel(examMeta.batch_name, examMeta.batch_academic_year)} • Date: {formatDisplayDate(examMeta.exam_date)} • Max
                         Marks: {examMeta.max_marks}
                       </p>
                     </div>
@@ -1248,7 +1250,7 @@ export function MessagesPage() {
         onClose={() => setUnlockModalOpen(false)}
         title="Unlock Saved Marks?"
         subtitle={
-          examMeta ? `${examMeta.exam_name} • ${examMeta.batch_name}` : undefined
+          examMeta ? `${examMeta.exam_name} • ${formatClassLabel(examMeta.batch_name, examMeta.batch_academic_year)}` : undefined
         }
       >
         <div className="space-y-4">
@@ -1310,7 +1312,7 @@ export function MessagesPage() {
             >
               {batches.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.batch_name}
+                  {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                 </option>
               ))}
             </select>

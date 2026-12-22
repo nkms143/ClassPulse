@@ -1,4 +1,5 @@
 import type { StandardErrorResponse } from '../types/api';
+import { getApiErrorMessage, isTenantLockoutErrorCode } from '../utils/errors';
 
 const TOKEN_STORAGE_KEY = 'classpulse_access_token';
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ?? '';
@@ -63,7 +64,7 @@ export function registerTenantLockoutHandler(handler: TenantLockoutHandler): voi
 }
 
 function isTenantLockoutCode(code?: string): code is TenantLockoutCode {
-  return code === 'TRIAL_EXPIRED' || code === 'INSTITUTE_SUSPENDED';
+  return isTenantLockoutErrorCode(code);
 }
 
 function buildUrl(path: string, query?: Record<string, string | number | boolean | undefined | null>): string {
@@ -81,37 +82,60 @@ function buildUrl(path: string, query?: Record<string, string | number | boolean
   return qs ? `${full}?${qs}` : full;
 }
 
-async function parseErrorResponse(res: Response): Promise<ApiError> {
-  let message = `Request failed (${res.status})`;
+async function parseErrorResponse(res: Response, requestPath?: string): Promise<ApiError> {
+  let rawMessage = `Request failed (${res.status})`;
   let errorCode: string | undefined;
   const fieldErrors: Record<string, string> = {};
 
   try {
-    const data = (await res.json()) as StandardErrorResponse;
-    errorCode = data.error_code;
-    if (typeof data.detail === 'string') {
-      message = data.detail;
-    } else if (Array.isArray(data.detail)) {
-      const messages: string[] = [];
-      for (const item of data.detail) {
-        const loc = item.loc ? item.loc[item.loc.length - 1] : undefined;
-        if (loc !== undefined && typeof loc === 'string') {
-          fieldErrors[loc] = item.msg;
-          messages.push(`${loc}: ${item.msg}`);
-        } else if (item.msg) {
-          messages.push(item.msg);
+    const contentType = res.headers.get('Content-Type') ?? '';
+    let data: StandardErrorResponse | null = null;
+
+    if (contentType.includes('application/json')) {
+      data = (await res.json()) as StandardErrorResponse;
+    } else {
+      // Safely parse JSON error bodies returned as Blob/text (e.g. failed PDF endpoints)
+      const text = await res.text();
+      if (text.trim()) {
+        try {
+          data = JSON.parse(text) as StandardErrorResponse;
+        } catch {
+          rawMessage = text.trim();
         }
       }
-      if (messages.length > 0) {
-        message = messages.join(' • ');
+    }
+
+    if (data) {
+      errorCode = data.error_code;
+      if (typeof data.detail === 'string') {
+        rawMessage = data.detail;
+      } else if (Array.isArray(data.detail)) {
+        const messages: string[] = [];
+        for (const item of data.detail) {
+          const loc = item.loc ? item.loc[item.loc.length - 1] : undefined;
+          if (loc !== undefined && typeof loc === 'string') {
+            fieldErrors[loc] = item.msg;
+            messages.push(`${loc}: ${item.msg}`);
+          } else if (item.msg) {
+            messages.push(item.msg);
+          }
+        }
+        if (messages.length > 0) {
+          rawMessage = messages.join(' • ');
+        }
       }
     }
   } catch {
     // Fallback to HTTP status text
     if (res.statusText) {
-      message = `${res.status} ${res.statusText}`;
+      rawMessage = `${res.status} ${res.statusText}`;
     }
   }
+
+  const message = getApiErrorMessage(
+    { status: res.status, errorCode, message: rawMessage },
+    { path: requestPath, fallback: rawMessage },
+  );
 
   return new ApiError(res.status, message, errorCode, fieldErrors);
 }
@@ -155,7 +179,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!response.ok) {
-    const apiError = await parseErrorResponse(response);
+    const apiError = await parseErrorResponse(response, path);
     if (response.status === 403 && isTenantLockoutCode(apiError.errorCode)) {
       onTenantLockoutCallback?.({
         error_code: apiError.errorCode,
@@ -208,7 +232,7 @@ export async function fetchBlob(
   }
 
   if (!response.ok) {
-    const apiError = await parseErrorResponse(response);
+    const apiError = await parseErrorResponse(response, path);
     if (response.status === 403 && isTenantLockoutCode(apiError.errorCode)) {
       onTenantLockoutCallback?.({
         error_code: apiError.errorCode,
@@ -269,7 +293,7 @@ export async function downloadBlobPost(
   }
 
   if (!response.ok) {
-    const apiError = await parseErrorResponse(response);
+    const apiError = await parseErrorResponse(response, path);
     if (response.status === 403 && isTenantLockoutCode(apiError.errorCode)) {
       onTenantLockoutCallback?.({
         error_code: apiError.errorCode,

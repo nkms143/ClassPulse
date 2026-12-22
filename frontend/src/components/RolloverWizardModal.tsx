@@ -20,6 +20,7 @@ import type {
   RolloverStudentActionType,
   StudentItem,
 } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { formatFeeMonth } from '../utils/dateFormat';
 import { FEE_MONTH_REGEX, formatINR } from '../utils/format';
 import { Modal } from './Modal';
@@ -32,6 +33,7 @@ interface BatchMappingRow {
   included: boolean;
   from_batch_id: string;
   from_batch_name: string;
+  from_batch_academic_year: string | null;
   from_fee: number;
   mode: 'new' | 'existing';
   to_batch_id: string;
@@ -114,10 +116,11 @@ export function RolloverWizardModal({
       included: false,
       from_batch_id: b.id,
       from_batch_name: b.batch_name,
+      from_batch_academic_year: b.batch_academic_year ?? b.academic_year ?? null,
       from_fee: b.default_monthly_fee ?? 0,
       mode: 'new',
       to_batch_id: '',
-      new_batch_name: `${b.batch_name} (2027-28)`,
+      new_batch_name: b.batch_name,
       new_default_monthly_fee: String(b.default_monthly_fee ?? 0),
       archive_source_batch: false,
     }));
@@ -559,7 +562,7 @@ export function RolloverWizardModal({
                         />
                         <div>
                           <p className="text-sm font-semibold text-slate-900">
-                            {m.from_batch_name}
+                            {formatClassLabel(m.from_batch_name, m.from_batch_academic_year)}
                           </p>
                           <p className="text-xs text-slate-500">
                             Include in Rollover • Current default: {formatINR(m.from_fee)}/mo
@@ -637,7 +640,7 @@ export function RolloverWizardModal({
                             <option value="">Select target batch...</option>
                             {batches.map((b) => (
                               <option key={b.id} value={b.id}>
-                                {b.batch_name} ({formatINR(b.default_monthly_fee)}/mo)
+                                {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)} ({formatINR(b.default_monthly_fee)}/mo)
                               </option>
                             ))}
                           </select>

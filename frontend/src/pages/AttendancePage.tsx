@@ -26,6 +26,7 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
+import { formatClassLabel } from '../utils/academicYear';
 import type {
   AttendanceLogItem,
   AttendanceSheetResponse,
@@ -530,7 +531,7 @@ export function AttendancePage() {
                   >
                     {batches.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.batch_name} ({b.active_student_count} active)
+                        {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)} ({b.active_student_count} active)
                       </option>
                     ))}
                   </select>
@@ -667,7 +668,7 @@ export function AttendancePage() {
                       <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-semibold text-slate-700 mr-1">
-                            {sheet.batch_name} • {formatDisplayDate(sheet.attendance_date)}
+                            {formatClassLabel(sheet.batch_name, sheet.batch_academic_year)} • {formatDisplayDate(sheet.attendance_date)}
                           </span>
                           {isRegisterLocked && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 text-slate-700 border border-slate-300 px-2.5 py-0.5 text-xs font-semibold">
@@ -941,7 +942,7 @@ export function AttendancePage() {
                 <option value="">All Batches</option>
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.batch_name}
+                    {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                   </option>
                 ))}
               </select>
@@ -1039,7 +1040,9 @@ export function AttendancePage() {
                               <p className="font-medium text-slate-900">{row.student_name}</p>
                               <p className="text-xs font-mono text-slate-500">{row.student_code}</p>
                             </td>
-                            <td className="py-3 px-3 text-slate-700">{row.batch_name}</td>
+                            <td className="py-3 px-3 text-slate-700">
+                              {formatClassLabel(row.batch_name, row.batch_academic_year)}
+                            </td>
                             <td className="py-3 px-3">
                               <StatusBadge value={row.status} />
                             </td>
@@ -1097,7 +1100,7 @@ export function AttendancePage() {
                               {row.student_name}
                             </p>
                             <p className="text-xs text-slate-500">
-                              {row.student_code} • {row.batch_name}
+                              {row.student_code} • {formatClassLabel(row.batch_name, row.batch_academic_year)}
                             </p>
                           </div>
                           <StatusBadge value={row.status} />
@@ -1163,7 +1166,7 @@ export function AttendancePage() {
         title="Unlock Saved Attendance"
         subtitle={
           sheet
-            ? `${sheet.batch_name} • ${formatDisplayDate(sheet.attendance_date)}`
+            ? `${formatClassLabel(sheet.batch_name, sheet.batch_academic_year)} • ${formatDisplayDate(sheet.attendance_date)}`
             : undefined
         }
       >

@@ -13,6 +13,7 @@ import {
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
 import type { BatchItem, FeeHead, StaffUserItem, UserRole } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { EMAIL_REGEX, formatDateTimeIST } from '../utils/format';
 import { getTerms } from '../utils/terminology';
 
@@ -683,7 +684,9 @@ export function UsersPage() {
                         }}
                         className="h-4 w-4 rounded border-slate-300 text-brand-600"
                       />
-                      <span className="font-medium">{b.batch_name}</span>
+                      <span className="font-medium">
+                        {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
+                      </span>
                     </label>
                     {checked && (
                       <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 cursor-pointer">

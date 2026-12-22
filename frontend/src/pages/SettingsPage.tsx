@@ -6,6 +6,7 @@ import { useToast } from '../components/Toast';
 import { ErrorBanner, LoadingSkeleton } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
 import type { BatchItem, InstituteSettings } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import {
   formatDateTimeIST,
   PHONE_CONTACT_REGEX,
@@ -377,7 +378,7 @@ export function SettingsPage() {
               <option value="">Whole Institute</option>
               {batches.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.batch_name}
+                  {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                 </option>
               ))}
             </select>

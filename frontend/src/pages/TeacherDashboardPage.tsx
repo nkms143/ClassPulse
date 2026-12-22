@@ -19,6 +19,7 @@ import {
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
 import type { FeeReceiptItem, TeacherDashboardResponse } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { formatDisplayDate } from '../utils/dateFormat';
 import { formatINR } from '../utils/format';
 import { getTerms } from '../utils/terminology';
@@ -177,13 +178,20 @@ export function TeacherDashboardPage() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="text-base font-bold text-slate-900 break-words">
-                        {cls.batch_name}
+                        {formatClassLabel(cls.batch_name, cls.batch_academic_year)}
                       </h3>
-                      {cls.is_primary && (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
-                          Primary
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {cls.active_student_count > 0 && cls.today_marked_count === 0 && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            Unmarked Today
+                          </span>
+                        )}
+                        {cls.is_primary && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            Primary
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <p className="text-xs text-slate-600">
@@ -259,7 +267,9 @@ export function TeacherDashboardPage() {
                           </td>
                           <td className="py-2.5 px-3">
                             <p className="font-medium text-slate-900">{r.student_name}</p>
-                            <p className="text-xs text-slate-500">{r.batch_name}</p>
+                            <p className="text-xs text-slate-500">
+                              {formatClassLabel(r.batch_name, r.batch_academic_year)}
+                            </p>
                           </td>
                           <td className="py-2.5 px-3 text-xs text-slate-600">
                             {r.payment_mode} • {formatDisplayDate(r.payment_date)}

@@ -12,7 +12,14 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
-import type { BatchItem } from '../types/api';
+import type { BatchItem, UpdateBatchRequest } from '../types/api';
+import {
+  formatClassLabel,
+  getAcademicYearOptions,
+  getCurrentAcademicYearIST,
+  hasEmbeddedAcademicYear,
+} from '../utils/academicYear';
+import { getApiErrorMessage } from '../utils/errors';
 import { formatDateTimeIST, formatINR } from '../utils/format';
 import { getTerms } from '../utils/terminology';
 
@@ -34,6 +41,7 @@ export function BatchesPage() {
   const [scheduleDesc, setScheduleDesc] = useState('');
   const [defaultFee, setDefaultFee] = useState('');
   const [academicYear, setAcademicYear] = useState('');
+  const [initialAcademicYear, setInitialAcademicYear] = useState<string | null>(null);
   const [isActive, setIsActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -63,18 +71,22 @@ export function BatchesPage() {
     setBatchName('');
     setScheduleDesc('');
     setDefaultFee('');
-    setAcademicYear('');
+    const defaultAY = isSchool ? getCurrentAcademicYearIST() : '';
+    setAcademicYear(defaultAY);
+    setInitialAcademicYear(null);
     setIsActive(true);
     setFormError(null);
     setModalOpen(true);
   };
 
   const openEditModal = (batch: BatchItem) => {
+    const existingAY = batch.batch_academic_year ?? batch.academic_year ?? null;
     setEditingBatch(batch);
     setBatchName(batch.batch_name);
     setScheduleDesc(batch.schedule_description ?? '');
     setDefaultFee(batch.default_monthly_fee != null ? String(batch.default_monthly_fee) : '');
-    setAcademicYear(batch.academic_year ?? '');
+    setAcademicYear(existingAY ?? '');
+    setInitialAcademicYear(existingAY);
     setIsActive(batch.is_active);
     setFormError(null);
     setModalOpen(true);
@@ -88,11 +100,18 @@ export function BatchesPage() {
     const feeNum = Number(defaultFee);
 
     if (trimmedName.length < 2 || trimmedName.length > 120) {
-      setFormError('Batch Name must be between 2 and 120 characters.');
+      setFormError(`${terms.batch} Name must be between 2 and 120 characters.`);
       return;
     }
     if (trimmedDesc.length > 255) {
       setFormError('Schedule description cannot exceed 255 characters.');
+      return;
+    }
+    const yearChanged = editingBatch
+      ? (trimmedYear || null) !== (initialAcademicYear || null)
+      : true;
+    if (isSchool && (!editingBatch || yearChanged) && !trimmedYear) {
+      setFormError(`Academic Year is required in school mode.`);
       return;
     }
     if (trimmedYear && !/^[0-9]{4}-[0-9]{2}$/.test(trimmedYear)) {
@@ -116,30 +135,38 @@ export function BatchesPage() {
     setFormError(null);
     try {
       if (editingBatch) {
-        await batchesApi.update(editingBatch.id, {
+        const patch: UpdateBatchRequest = {
           batch_name: trimmedName,
           schedule_description: trimmedDesc || undefined,
           default_monthly_fee: Number(feeNum.toFixed(2)),
-          academic_year: trimmedYear || null,
           is_active: isActive,
-        });
-        showToast('Batch updated successfully.', 'success');
+        };
+        if (yearChanged) {
+          patch.academic_year = trimmedYear || null;
+        }
+        await batchesApi.update(editingBatch.id, patch);
+        showToast(`${terms.batch} updated successfully.`, 'success');
       } else {
         await batchesApi.create({
           batch_name: trimmedName,
           schedule_description: trimmedDesc || undefined,
           default_monthly_fee: Number(feeNum.toFixed(2)),
-          ...(trimmedYear ? { academic_year: trimmedYear } : {}),
+          academic_year: trimmedYear || null,
         });
-        showToast('Batch created successfully.', 'success');
+        showToast(`${terms.batch} created successfully.`, 'success');
       }
       setModalOpen(false);
       await loadBatches();
     } catch (err) {
       if (err instanceof ApiError) {
-        setFormError(err.message);
+        setFormError(
+          getApiErrorMessage(err, {
+            path: editingBatch ? `/api/v1/batches/${editingBatch.id}` : '/api/v1/batches',
+            fallback: err.message,
+          }),
+        );
       } else {
-        setFormError('Failed to save batch.');
+        setFormError(`Failed to save ${terms.batch.toLowerCase()}.`);
       }
     } finally {
       setSubmitting(false);
@@ -236,11 +263,11 @@ export function BatchesPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <h2 className="text-base font-bold text-slate-900 break-words">
-                          {b.batch_name}
+                          {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                         </h2>
-                        {b.academic_year && (
+                        {(b.batch_academic_year ?? b.academic_year) && (
                           <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                            AY {b.academic_year}
+                            AY {b.batch_academic_year ?? b.academic_year}
                           </span>
                         )}
                       </div>
@@ -335,11 +362,23 @@ export function BatchesPage() {
               required
               minLength={2}
               maxLength={120}
-              placeholder="e.g., Grade 10 Maths - Morning"
+              placeholder={
+                isSchool
+                  ? 'e.g., Grade 10 - A (without academic year)'
+                  : 'e.g., Grade 10 Maths - Morning'
+              }
               value={batchName}
               onChange={(e) => setBatchName(e.target.value)}
               className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
             />
+            <p className="text-xs text-slate-500 mt-1">
+              Enter the {terms.batch.toLowerCase()} name only — store the year in the Academic Year selector below.
+            </p>
+            {hasEmbeddedAcademicYear(batchName) && (
+              <p className="text-xs text-amber-700 mt-1">
+                Tip: This name already includes a year (YYYY-YY). You can keep it, or remove it and use the Academic Year dropdown instead.
+              </p>
+            )}
           </div>
 
           <div>
@@ -376,19 +415,42 @@ export function BatchesPage() {
 
           <div>
             <label htmlFor="batch-ay" className="block text-sm font-medium text-slate-700 mb-1">
-              Academic Year <span className="text-xs text-slate-400">(Optional)</span>
+              Academic Year{' '}
+              {isSchool && (!editingBatch || Boolean(initialAcademicYear)) ? (
+                <span className="text-rose-600">*</span>
+              ) : (
+                <span className="text-xs text-slate-400">
+                  ({isSchool ? 'Legacy unset — optional unless changed' : 'Optional'})
+                </span>
+              )}
             </label>
-            <input
+            <select
               id="batch-ay"
-              type="text"
-              maxLength={7}
-              placeholder="2026-27"
               value={academicYear}
               onChange={(e) => setAcademicYear(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
-            />
+              required={isSchool && !editingBatch}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20"
+            >
+              {isSchool ? (
+                editingBatch && !initialAcademicYear ? (
+                  <option value="">Not set (legacy {terms.batch.toLowerCase()})</option>
+                ) : (
+                  <option value="">Select academic year...</option>
+                )
+              ) : (
+                <option value="">None (Ongoing / Optional)</option>
+              )}
+              {getAcademicYearOptions(initialAcademicYear).map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
             <p className="text-xs text-slate-500 mt-1">
-              e.g., 2026-27 — keeps year-end reports separate
+              Keeps year-end reports separate.{' '}
+              {editingBatch
+                ? 'Changing this is locked once records exist for this cohort.'
+                : `Current IST academic year: ${getCurrentAcademicYearIST()}.`}
             </p>
           </div>
 
@@ -400,7 +462,7 @@ export function BatchesPage() {
                 onChange={(e) => setIsActive(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
               />
-              <span>Batch is Active</span>
+              <span>{terms.batch} is Active</span>
             </label>
           )}
 
@@ -418,7 +480,7 @@ export function BatchesPage() {
               disabled={submitting}
               className="rounded-xl bg-brand-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
             >
-              {submitting ? 'Saving...' : editingBatch ? 'Save Changes' : 'Create Batch'}
+              {submitting ? 'Saving...' : editingBatch ? 'Save Changes' : `Create ${terms.batch}`}
             </button>
           </div>
         </form>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarDays,
@@ -21,7 +21,9 @@ import type {
   FeeHead,
   PaymentMode,
 } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { formatFeeMonth } from '../utils/dateFormat';
+import { getApiErrorMessage } from '../utils/errors';
 import { formatINR, todayIST, YMD_REGEX } from '../utils/format';
 import { Modal } from './Modal';
 import { useToast } from './Toast';
@@ -71,10 +73,12 @@ export interface BulkPaymentTarget {
   full_name: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   fee_month: string;
   amount_due: number;
   balance_remaining: number;
   fee_head_id?: string;
+  prefill_items?: Array<{ fee_head_id: string; fee_month: string }>;
 }
 
 interface ChecklistRow {
@@ -111,6 +115,7 @@ export function BulkPaymentModal({
   onSuccess: (res: BulkFeeReceiptResponse) => void;
 }) {
   const { showToast } = useToast();
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -365,7 +370,23 @@ export function BulkPaymentModal({
         });
       }
 
-      setItems(nextRows);
+      const prefillSet = t.prefill_items?.length
+        ? new Set(t.prefill_items.map((p) => `${p.fee_head_id}:${p.fee_month}`))
+        : null;
+      setItems(
+        prefillSet
+          ? nextRows.map((row) =>
+              row.statusTag
+                ? row
+                : {
+                    ...row,
+                    checked:
+                      row.checked ||
+                      prefillSet.has(`${row.fee_head_id}:${row.fee_month}`),
+                  },
+            )
+          : nextRows,
+      );
     } catch (err) {
       setLoadError(err instanceof ApiError ? err.message : 'Unable to load student fee checklist.');
     } finally {
@@ -374,6 +395,7 @@ export function BulkPaymentModal({
   }, [feeHeads, isAdmin, isSchoolMode]);
 
   useEffect(() => {
+    idempotencyRef.current = null;
     if (target) {
       setPaymentMode('UPI');
       setTransactionRefNo('');
@@ -487,18 +509,35 @@ export function BulkPaymentModal({
       });
     }
 
+    const normalizedRef = paymentMode === 'Cash' ? null : transactionRefNo.trim() || null;
+    const normalizedRemarks = remarks.trim() || undefined;
+    const payloadFingerprint = JSON.stringify({
+      student_id: target.student_id,
+      payment_mode: paymentMode,
+      transaction_ref_no: normalizedRef,
+      payment_date: paymentDate,
+      remarks: normalizedRemarks ?? null,
+      items: payloadItems,
+    });
+    const idempotencyKey =
+      idempotencyRef.current?.fingerprint === payloadFingerprint
+        ? idempotencyRef.current.key
+        : makeIdempotencyKey();
+    idempotencyRef.current = { fingerprint: payloadFingerprint, key: idempotencyKey };
+
     setSubmitting(true);
     setErrorMsg(null);
     try {
       const res = await feesApi.createBulkReceipts({
         student_id: target.student_id,
         payment_mode: paymentMode,
-        transaction_ref_no: transactionRefNo.trim() || undefined,
+        transaction_ref_no: normalizedRef,
         payment_date: paymentDate,
-        remarks: remarks.trim() || undefined,
-        idempotency_key: makeIdempotencyKey(),
+        remarks: normalizedRemarks,
+        idempotency_key: idempotencyKey,
         items: payloadItems,
       });
+      idempotencyRef.current = null;
       setConfirmedResult(res);
       showToast(
         `${res.receipt_count} receipt${res.receipt_count === 1 ? '' : 's'} created (${formatINR(res.total_paid)}).`,
@@ -509,16 +548,13 @@ export function BulkPaymentModal({
       if (err instanceof ApiError) {
         if (err.status === 400 && err.errorCode === 'OVERPAYMENT_EXCEEDS_BALANCE') {
           setErrorMsg(`Overpayment rejected: ${err.message}`);
-        } else if (err.status === 409) {
-          setErrorMsg(
-            `Conflict (already paid, duplicate item, or inactive fee head): ${err.message}`,
-          );
-        } else if (err.status === 422) {
-          setErrorMsg(
-            `Validation / exemption error: ${err.message}`,
-          );
         } else {
-          setErrorMsg(err.message);
+          setErrorMsg(
+            getApiErrorMessage(err, {
+              path: '/api/v1/fees/receipts/bulk',
+              fallback: err.message,
+            }),
+          );
         }
       } else {
         setErrorMsg('Failed to record bulk payment. Please try again.');
@@ -652,7 +688,7 @@ export function BulkPaymentModal({
       title={confirmedResult ? 'Payment Confirmed' : 'Pay Full / Bulk'}
       subtitle={
         target
-          ? `${target.full_name} (${target.student_code}) • ${target.batch_name}`
+          ? `${target.full_name} (${target.student_code}) • ${formatClassLabel(target.batch_name, target.batch_academic_year)}`
           : undefined
       }
       maxWidthClass="max-w-3xl"
@@ -852,7 +888,11 @@ export function BulkPaymentModal({
 
           {/* Shared Payment Details */}
           <section className="space-y-3 pt-3 border-t border-slate-200">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div
+              className={`grid grid-cols-1 gap-3 ${
+                paymentMode === 'Cash' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+              }`}
+            >
               <div>
                 <label htmlFor="bulk-mode" className="block text-xs font-medium text-slate-700 mb-1">
                   Payment Mode <span className="text-rose-600">*</span>
@@ -860,7 +900,13 @@ export function BulkPaymentModal({
                 <select
                   id="bulk-mode"
                   value={paymentMode}
-                  onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as PaymentMode;
+                    setPaymentMode(nextMode);
+                    if (nextMode === 'Cash') {
+                      setTransactionRefNo('');
+                    }
+                  }}
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[44px] text-sm"
                 >
                   <option value="UPI">UPI</option>
@@ -883,20 +929,24 @@ export function BulkPaymentModal({
                 />
               </div>
 
-              <div>
-                <label htmlFor="bulk-ref" className="block text-xs font-medium text-slate-700 mb-1">
-                  Transaction Ref No <span className="text-slate-400">(Optional)</span>
-                </label>
-                <input
-                  id="bulk-ref"
-                  type="text"
-                  maxLength={100}
-                  placeholder="UTR / Ref No"
-                  value={transactionRefNo}
-                  onChange={(e) => setTransactionRefNo(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-sm"
-                />
-              </div>
+              {paymentMode !== 'Cash' && (
+                <div>
+                  <label htmlFor="bulk-ref" className="block text-xs font-medium text-slate-700 mb-1">
+                    Transaction Ref No <span className="text-slate-400">(Optional)</span>
+                  </label>
+                  <input
+                    id="bulk-ref"
+                    type="text"
+                    maxLength={100}
+                    placeholder={
+                      paymentMode === 'UPI' ? 'UPI UTR / Ref No' : 'Bank Ref / NEFT'
+                    }
+                    value={transactionRefNo}
+                    onChange={(e) => setTransactionRefNo(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 min-h-[44px] text-sm"
+                  />
+                </div>
+              )}
             </div>
 
             <div>

@@ -6,6 +6,7 @@ import { useToast } from '../components/Toast';
 import { ErrorBanner, LoadingSkeleton } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
 import type { BatchItem, ExportFormat } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { formatFeeMonth } from '../utils/dateFormat';
 import { currentMonthIST, FEE_MONTH_REGEX } from '../utils/format';
 import { getTerms } from '../utils/terminology';
@@ -144,7 +145,7 @@ export function ReportsPage() {
                 <option value="">All Active {terms.batches}</option>
                 {filteredBatches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.batch_name}
+                    {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                   </option>
                 ))}
               </select>

@@ -19,10 +19,12 @@ import {
   attendanceApi,
   batchesApi,
   dashboardApi,
+  feeHeadsApi,
   messagesApi,
   settingsApi,
   studentsApi,
 } from '../api/endpoints';
+import { BulkPaymentModal, type BulkPaymentTarget } from '../components/BulkPaymentModal';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
 import {
@@ -32,25 +34,108 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
-import type { DashboardSummaryResponse, StudentBirthdayItem } from '../types/api';
+import type {
+  DashboardOverdueStudent,
+  DashboardSummaryResponse,
+  FeeHead,
+  StudentBirthdayItem,
+} from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import {
   buildWhatsAppDirectUrl,
   formatDisplayDate,
   formatFeeMonth,
   formatSentTime,
-  formatWhatsAppReminderUrl,
 } from '../utils/dateFormat';
 import {
   currentMonthIST,
   formatINR,
   formatWhatsAppDisplay,
 } from '../utils/format';
+import { getTerms } from '../utils/terminology';
+
+interface GroupedOverdueStudent {
+  student_id: string;
+  student_code: string;
+  full_name: string;
+  parent_name: string;
+  parent_whatsapp: string;
+  batch_id: string;
+  batch_name: string;
+  batch_academic_year: string | null;
+  total_balance: number;
+  total_due: number;
+  max_days_overdue: number;
+  items: DashboardOverdueStudent[];
+}
+
+function groupOverdueByStudent(items: DashboardOverdueStudent[]): GroupedOverdueStudent[] {
+  const map = new Map<string, GroupedOverdueStudent>();
+  for (const item of items) {
+    const existing = map.get(item.student_id);
+    if (existing) {
+      existing.items.push(item);
+      existing.total_balance += Number(item.balance_remaining || 0);
+      existing.total_due += Number(item.amount_due || 0);
+      existing.max_days_overdue = Math.max(existing.max_days_overdue, Number(item.days_overdue || 0));
+    } else {
+      map.set(item.student_id, {
+        student_id: item.student_id,
+        student_code: item.student_code,
+        full_name: item.full_name,
+        parent_name: item.parent_name,
+        parent_whatsapp: item.parent_whatsapp,
+        batch_id: item.batch_id,
+        batch_name: item.batch_name,
+        batch_academic_year: item.batch_academic_year ?? null,
+        total_balance: Number(item.balance_remaining || 0),
+        total_due: Number(item.amount_due || 0),
+        max_days_overdue: Number(item.days_overdue || 0),
+        items: [item],
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function formatOverdueItemPeriod(item: DashboardOverdueStudent): string {
+  if (item.is_monthly === false && item.academic_year) {
+    return `Session: ${item.academic_year}`;
+  }
+  return formatFeeMonth(item.fee_month);
+}
+
+function buildConsolidatedOverdueUrl(
+  group: GroupedOverdueStudent,
+  instituteUpiId?: string | null,
+): string {
+  const lines = group.items.map((item) => {
+    const head = item.fee_head_name || item.head_name || 'Tuition Fee';
+    const period = formatOverdueItemPeriod(item);
+    return `• ${head} (${period}): ${formatINR(item.balance_remaining)}`;
+  });
+  const msgLines = [
+    `Hello ${group.parent_name || 'Parent'},`,
+    `Fee reminder for *${group.full_name}* (${group.student_code}):`,
+    '',
+    ...lines,
+    '',
+    `*Total Pending:* ${formatINR(group.total_balance)}`,
+  ];
+  if (instituteUpiId && instituteUpiId.trim()) {
+    msgLines.push(`*UPI ID:* ${instituteUpiId.trim()}`);
+  }
+  msgLines.push('Thank you!');
+  return buildWhatsAppDirectUrl(group.parent_whatsapp, msgLines.join('\n'));
+}
 
 export function DashboardPage() {
   const { user, hasRole } = useAuth();
   const { showToast } = useToast();
+  const terms = getTerms(user?.institute_type);
   const canMutate = hasRole('admin', 'operator');
   const isAdmin = hasRole('admin');
+  const isSchool = user?.institute_type === 'school';
 
   const onboardingDismissKey = `classpulse_onboarding_dismissed_${user?.institute_id || 'default'}`;
 
@@ -62,6 +147,8 @@ export function DashboardPage() {
   const [attendanceTab, setAttendanceTab] = useState<'absent' | 'present'>('absent');
   const [alertSendingId, setAlertSendingId] = useState<string | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<PaymentTarget | null>(null);
+  const [bulkTarget, setBulkTarget] = useState<BulkPaymentTarget | null>(null);
+  const [feeHeads, setFeeHeads] = useState<FeeHead[]>([]);
 
   // First-time onboarding checklist state (admin only)
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
@@ -96,15 +183,19 @@ export function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [data, bdayRes, settingsRes, nonBillingRes, batchesRes] = await Promise.all([
+      const [data, bdayRes, settingsRes, nonBillingRes, batchesRes, feeHeadsRes] = await Promise.all([
         dashboardApi.getSummary({ fee_month: feeMonth }),
         studentsApi.getBirthdays({ days_ahead: 0 }).catch(() => ({ items: [] })),
         isAdmin ? settingsApi.getInstitute().catch(() => null) : Promise.resolve(null),
         isAdmin ? settingsApi.getNonBillingMonths().catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
         isAdmin ? batchesApi.list().catch(() => ({ items: [], total: 0 })) : Promise.resolve({ items: [], total: 0 }),
+        canMutate ? feeHeadsApi.list({ is_active: true }).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
       ]);
       setSummary(data);
       setBirthdays(bdayRes.items);
+      if (canMutate) {
+        setFeeHeads(feeHeadsRes.items);
+      }
       if (isAdmin) {
         setHasInstituteUpi(Boolean(settingsRes?.upi_id && settingsRes.upi_id.trim().length > 0));
         setNonBillingCount(nonBillingRes.items.length);
@@ -115,7 +206,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [feeMonth, isAdmin]);
+  }, [feeMonth, isAdmin, canMutate]);
 
   useEffect(() => {
     void fetchSummary();
@@ -494,7 +585,7 @@ export function DashboardPage() {
                           {b.full_name}
                         </p>
                         <p className="text-xs text-slate-500 truncate">
-                          {b.batch_name}
+                          {formatClassLabel(b.batch_name, b.batch_academic_year)}
                           {b.turns_age > 0 ? ` • Turning ${b.turns_age}` : ''}
                         </p>
                         {sentTimeLabel && (
@@ -542,51 +633,60 @@ export function DashboardPage() {
           </section>
 
           {/* Unmarked Batches Alert Banner */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Clock className="h-5 w-5 text-amber-600 shrink-0" />
-                <h2 className="text-base font-semibold text-slate-900">
-                  Unmarked Batches Today ({formatDisplayDate(summary.today_date)})
-                </h2>
-              </div>
-              <span className="text-xs font-medium text-slate-500">
-                {summary.today_attendance.unmarked_batches.length} pending
-              </span>
-            </div>
-
-            {summary.today_attendance.unmarked_batches.length === 0 ? (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800 flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-                <span>All active batches have attendance marked for today.</span>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {summary.today_attendance.unmarked_batches.map((b) => (
-                  <div
-                    key={b.batch_id}
-                    className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-sm text-slate-900 truncate">{b.batch_name}</p>
-                      <p className="text-xs text-slate-600">
-                        {b.active_student_count} active student
-                        {b.active_student_count === 1 ? '' : 's'}
-                      </p>
-                    </div>
-                    {canMutate && (
-                      <Link
-                        to={`/attendance?batch_id=${b.batch_id}&date=${summary.today_date}`}
-                        className="inline-flex items-center justify-center rounded-lg bg-amber-600 px-3 min-h-[44px] text-xs font-semibold text-white hover:bg-amber-700 shrink-0"
-                      >
-                        Mark Now
-                      </Link>
-                    )}
+          {(() => {
+            const unmarkedBatches = summary.today_attendance.unmarked_batches.filter(
+              (b) => b.active_student_count > 0,
+            );
+            return (
+              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-5 w-5 text-amber-600 shrink-0" />
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Unmarked {terms.batches} Today ({formatDisplayDate(summary.today_date)})
+                    </h2>
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
+                  <span className="text-xs font-medium text-slate-500">
+                    {unmarkedBatches.length} pending
+                  </span>
+                </div>
+
+                {unmarkedBatches.length === 0 ? (
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800 flex items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                    <span>All active {terms.batches.toLowerCase()} have attendance marked for today.</span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {unmarkedBatches.map((b) => (
+                      <div
+                        key={b.batch_id}
+                        className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-sm text-slate-900 truncate">
+                            {formatClassLabel(b.batch_name, b.batch_academic_year)}
+                          </p>
+                          <p className="text-xs text-slate-600">
+                            {b.active_student_count} active student
+                            {b.active_student_count === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                        {canMutate && (
+                          <Link
+                            to={`/attendance?batch_id=${b.batch_id}&date=${summary.today_date}`}
+                            className="inline-flex items-center justify-center rounded-lg bg-amber-600 px-3 min-h-[44px] text-xs font-semibold text-white hover:bg-amber-700 shrink-0"
+                          >
+                            Mark Now
+                          </Link>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           {/* Today's Attendance Drill-Down */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
@@ -653,7 +753,9 @@ export function DashboardPage() {
                               <p className="font-medium text-slate-900">{s.full_name}</p>
                               <p className="text-xs font-mono text-slate-500">{s.student_code}</p>
                             </td>
-                            <td className="py-3 px-3 text-slate-700">{s.batch_name}</td>
+                            <td className="py-3 px-3 text-slate-700">
+                              {formatClassLabel(s.batch_name, s.batch_academic_year)}
+                            </td>
                             <td className="py-3 px-3 font-mono text-xs text-slate-700">
                               {formatWhatsAppDisplay(s.parent_whatsapp)}
                             </td>
@@ -693,7 +795,8 @@ export function DashboardPage() {
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900 truncate">{s.full_name}</p>
                             <p className="text-xs text-slate-500">
-                              {s.student_code} • {s.batch_name}
+                              {s.student_code} •{' '}
+                              {formatClassLabel(s.batch_name, s.batch_academic_year)}
                             </p>
                           </div>
                           <StatusBadge
@@ -736,7 +839,8 @@ export function DashboardPage() {
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-slate-900 truncate">{s.full_name}</p>
                       <p className="text-xs text-slate-500 truncate">
-                        {s.student_code} • {s.batch_name}
+                        {s.student_code} •{' '}
+                        {formatClassLabel(s.batch_name, s.batch_academic_year)}
                       </p>
                     </div>
                     <StatusBadge value={s.status} />
@@ -779,62 +883,79 @@ export function DashboardPage() {
                     <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
                       <tr>
                         <th className="py-2.5 pr-3">Student</th>
-                        <th className="py-2.5 px-3">Batch</th>
-                        <th className="py-2.5 px-3">Fee Month</th>
-                        <th className="py-2.5 px-3">Clamped Due Date</th>
+                        <th className="py-2.5 px-3">{terms.batch}</th>
+                        <th className="py-2.5 px-3">Overdue Breakdown</th>
                         <th className="py-2.5 px-3">Overdue</th>
-                        <th className="py-2.5 px-3 text-right">Balance</th>
+                        <th className="py-2.5 px-3 text-right">Total Balance</th>
                         {canMutate && <th className="py-2.5 pl-3 text-right">Actions</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {summary.overdue_students.map((item) => (
-                        <tr
-                          key={`${item.student_id}-${item.fee_month}`}
-                          className="hover:bg-slate-50/70"
-                        >
-                          <td className="py-3 pr-3">
-                            <p className="font-medium text-slate-900">{item.full_name}</p>
-                            <p className="text-xs text-slate-500">
-                              {item.student_code} • {item.parent_name} (
-                              {formatWhatsAppDisplay(item.parent_whatsapp)})
-                            </p>
-                          </td>
-                          <td className="py-3 px-3 text-slate-700">{item.batch_name}</td>
-                          <td className="py-3 px-3 font-medium text-slate-800">
-                            {formatFeeMonth(item.fee_month)}
-                          </td>
-                          <td className="py-3 px-3 text-slate-700">
-                            {item.due_date ? formatDisplayDate(item.due_date) : '—'}
-                          </td>
-                          <td className="py-3 px-3">
-                            <StatusBadge value="Overdue" label={`${item.days_overdue} days`} />
-                          </td>
-                          <td className="py-3 px-3 text-right">
-                            <p className="font-bold text-rose-700">
-                              {formatINR(item.balance_remaining)}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              of {formatINR(item.amount_due)}
-                            </p>
-                          </td>
-                          {canMutate && (
-                            <td className="py-3 pl-3 text-right">
-                              <div className="inline-flex items-center gap-2">
-                                {item.whatsapp_reminder_url && (
+                      {groupOverdueByStudent(summary.overdue_students).map((group) => {
+                        const firstItem = group.items[0];
+                        return (
+                          <tr key={group.student_id} className="hover:bg-slate-50/70">
+                            <td className="py-3 pr-3 align-top">
+                              <p className="font-medium text-slate-900">{group.full_name}</p>
+                              <p className="text-xs text-slate-500">
+                                {group.student_code} • {group.parent_name} (
+                                {formatWhatsAppDisplay(group.parent_whatsapp)})
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 text-slate-700 align-top">
+                              {formatClassLabel(group.batch_name, group.batch_academic_year)}
+                            </td>
+                            <td className="py-3 px-3 align-top">
+                              <ul className="space-y-1 text-xs">
+                                {group.items.map((item) => {
+                                  const head = item.fee_head_name || item.head_name || 'Tuition Fee';
+                                  return (
+                                    <li
+                                      key={`${item.student_id}-${item.fee_head_id ?? 'tuition'}-${item.fee_month}`}
+                                      className="flex flex-wrap items-center gap-x-1.5"
+                                    >
+                                      <span className="font-medium text-slate-800">{head}</span>
+                                      <span className="text-slate-500">
+                                        ({formatOverdueItemPeriod(item)})
+                                      </span>
+                                      <span className="font-semibold text-rose-700">
+                                        {formatINR(item.balance_remaining)}
+                                      </span>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </td>
+                            <td className="py-3 px-3 align-top">
+                              <StatusBadge
+                                value="Overdue"
+                                label={`${group.max_days_overdue} days`}
+                              />
+                            </td>
+                            <td className="py-3 px-3 text-right align-top">
+                              <p className="font-bold text-rose-700">
+                                {formatINR(group.total_balance)}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                {group.items.length} item{group.items.length === 1 ? '' : 's'}
+                              </p>
+                            </td>
+                            {canMutate && (
+                              <td className="py-3 pl-3 text-right align-top">
+                                <div className="inline-flex items-center gap-2">
                                   <a
-                                    href={formatWhatsAppReminderUrl(
-                                      item.whatsapp_reminder_url,
-                                      item.fee_month,
+                                    href={buildConsolidatedOverdueUrl(
+                                      group,
+                                      summary.institute_upi_id,
                                     )}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     onClick={() => {
                                       void messagesApi
                                         .logSent({
-                                          student_id: item.student_id,
+                                          student_id: group.student_id,
                                           message_type: 'fee_reminder',
-                                          context_key: item.fee_month,
+                                          context_key: firstItem.fee_month,
                                         })
                                         .catch(() => {});
                                     }}
@@ -843,125 +964,173 @@ export function DashboardPage() {
                                     <MessageCircle className="h-3.5 w-3.5" />
                                     Remind
                                   </a>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPaymentTarget({
-                                      student_id: item.student_id,
-                                      student_code: item.student_code,
-                                      full_name: item.full_name,
-                                      batch_name: item.batch_name,
-                                      fee_month: item.fee_month,
-                                      amount_due: item.amount_due,
-                                      balance_remaining: item.balance_remaining,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg bg-brand-600 px-3 min-h-[40px] text-xs font-semibold text-white hover:bg-brand-700"
-                                >
-                                  Pay
-                                </button>
-                              </div>
-                            </td>
-                          )}
-                        </tr>
-                      ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (group.items.length > 1) {
+                                        setBulkTarget({
+                                          student_id: group.student_id,
+                                          student_code: group.student_code,
+                                          full_name: group.full_name,
+                                          batch_id: group.batch_id,
+                                          batch_name: group.batch_name,
+                                          batch_academic_year: group.batch_academic_year,
+                                          fee_month: firstItem.fee_month,
+                                          amount_due: group.total_due,
+                                          balance_remaining: group.total_balance,
+                                          fee_head_id: firstItem.fee_head_id ?? undefined,
+                                          prefill_items: group.items
+                                            .filter((i) => Boolean(i.fee_head_id))
+                                            .map((i) => ({
+                                              fee_head_id: i.fee_head_id as string,
+                                              fee_month: i.fee_month,
+                                            })),
+                                        });
+                                      } else {
+                                        setPaymentTarget({
+                                          student_id: firstItem.student_id,
+                                          student_code: firstItem.student_code,
+                                          full_name: firstItem.full_name,
+                                          batch_name: firstItem.batch_name,
+                                          batch_academic_year: firstItem.batch_academic_year,
+                                          fee_month: firstItem.fee_month,
+                                          amount_due: firstItem.amount_due,
+                                          balance_remaining: firstItem.balance_remaining,
+                                          fee_head_id: firstItem.fee_head_id ?? undefined,
+                                        });
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-brand-600 px-3 min-h-[40px] text-xs font-semibold text-white hover:bg-brand-700"
+                                  >
+                                    Pay
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
                 {/* Mobile / Tablet Cards */}
                 <div className="lg:hidden space-y-3">
-                  {summary.overdue_students.map((item) => (
-                    <div
-                      key={`${item.student_id}-${item.fee_month}`}
-                      className="rounded-xl border border-slate-200 p-4 space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-slate-900 truncate">{item.full_name}</p>
-                          <p className="text-xs text-slate-500">
-                            {item.student_code} • {item.batch_name}
-                          </p>
+                  {groupOverdueByStudent(summary.overdue_students).map((group) => {
+                    const firstItem = group.items[0];
+                    return (
+                      <div
+                        key={group.student_id}
+                        className="rounded-xl border border-slate-200 p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {group.full_name}
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              {group.student_code} •{' '}
+                              {formatClassLabel(group.batch_name, group.batch_academic_year)}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {group.parent_name} ({formatWhatsAppDisplay(group.parent_whatsapp)})
+                            </p>
+                          </div>
+                          <StatusBadge
+                            value="Overdue"
+                            label={`${group.max_days_overdue}d overdue`}
+                          />
                         </div>
-                        <StatusBadge value="Overdue" label={`${item.days_overdue}d overdue`} />
-                      </div>
 
-                      <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
-                        <div>
-                          <span className="text-slate-500">Fee Month: </span>
-                          <span className="font-semibold text-slate-900">
-                            {formatFeeMonth(item.fee_month)}
-                          </span>
+                        <div className="rounded-lg bg-slate-50 p-2.5 space-y-1.5 text-xs">
+                          {group.items.map((item) => {
+                            const head = item.fee_head_name || item.head_name || 'Tuition Fee';
+                            return (
+                              <div
+                                key={`${item.student_id}-${item.fee_head_id ?? 'tuition'}-${item.fee_month}`}
+                                className="flex items-center justify-between gap-2"
+                              >
+                                <span className="text-slate-700 truncate">
+                                  <span className="font-medium text-slate-900">{head}</span> (
+                                  {formatOverdueItemPeriod(item)})
+                                </span>
+                                <span className="font-semibold text-rose-700 shrink-0">
+                                  {formatINR(item.balance_remaining)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 font-semibold">
+                            <span className="text-slate-700">Total Pending</span>
+                            <span className="text-rose-700">{formatINR(group.total_balance)}</span>
+                          </div>
                         </div>
-                        <div>
-                          <span className="text-slate-500">Due: </span>
-                          <span className="font-semibold text-slate-900">
-                            {item.due_date ? formatDisplayDate(item.due_date) : '—'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-500">Balance: </span>
-                          <span className="font-bold text-rose-700">
-                            {formatINR(item.balance_remaining)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-500">Total Due: </span>
-                          <span className="font-medium text-slate-800">
-                            {formatINR(item.amount_due)}
-                          </span>
-                        </div>
-                      </div>
 
-                      {canMutate && (
-                        <div className="grid grid-cols-2 gap-2">
-                          {item.whatsapp_reminder_url ? (
+                        {canMutate && (
+                          <div className="grid grid-cols-2 gap-2">
                             <a
-                              href={formatWhatsAppReminderUrl(
-                                item.whatsapp_reminder_url,
-                                item.fee_month,
-                              )}
+                              href={buildConsolidatedOverdueUrl(group, summary.institute_upi_id)}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={() => {
                                 void messagesApi
                                   .logSent({
-                                    student_id: item.student_id,
+                                    student_id: group.student_id,
                                     message_type: 'fee_reminder',
-                                    context_key: item.fee_month,
+                                    context_key: firstItem.fee_month,
                                   })
                                   .catch(() => {});
                               }}
                               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-emerald-700"
                             >
                               <MessageCircle className="h-4 w-4" />
-                              WhatsApp
+                              Remind
                             </a>
-                          ) : (
-                            <div />
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPaymentTarget({
-                                student_id: item.student_id,
-                                student_code: item.student_code,
-                                full_name: item.full_name,
-                                batch_name: item.batch_name,
-                                fee_month: item.fee_month,
-                                amount_due: item.amount_due,
-                                balance_remaining: item.balance_remaining,
-                              })
-                            }
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700"
-                          >
-                            Record Fee
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (group.items.length > 1) {
+                                  setBulkTarget({
+                                    student_id: group.student_id,
+                                    student_code: group.student_code,
+                                    full_name: group.full_name,
+                                    batch_id: group.batch_id,
+                                    batch_name: group.batch_name,
+                                    batch_academic_year: group.batch_academic_year,
+                                    fee_month: firstItem.fee_month,
+                                    amount_due: group.total_due,
+                                    balance_remaining: group.total_balance,
+                                    fee_head_id: firstItem.fee_head_id ?? undefined,
+                                    prefill_items: group.items
+                                      .filter((i) => Boolean(i.fee_head_id))
+                                      .map((i) => ({
+                                        fee_head_id: i.fee_head_id as string,
+                                        fee_month: i.fee_month,
+                                      })),
+                                  });
+                                } else {
+                                  setPaymentTarget({
+                                    student_id: firstItem.student_id,
+                                    student_code: firstItem.student_code,
+                                    full_name: firstItem.full_name,
+                                    batch_name: firstItem.batch_name,
+                                    batch_academic_year: firstItem.batch_academic_year,
+                                    fee_month: firstItem.fee_month,
+                                    amount_due: firstItem.amount_due,
+                                    balance_remaining: firstItem.balance_remaining,
+                                    fee_head_id: firstItem.fee_head_id ?? undefined,
+                                  });
+                                }
+                              }}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700"
+                            >
+                              Pay
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -971,10 +1140,22 @@ export function DashboardPage() {
 
       <RecordPaymentModal
         target={paymentTarget}
+        feeHeads={feeHeads}
         onClose={() => setPaymentTarget(null)}
         onSuccess={(receipt) => {
           setPaymentTarget(null);
           showToast(`Receipt ${receipt.receipt_no} saved successfully.`, 'success');
+          void fetchSummary();
+        }}
+      />
+
+      <BulkPaymentModal
+        target={bulkTarget}
+        feeHeads={feeHeads}
+        isSchoolMode={isSchool}
+        isAdmin={isAdmin}
+        onClose={() => setBulkTarget(null)}
+        onSuccess={() => {
           void fetchSummary();
         }}
       />

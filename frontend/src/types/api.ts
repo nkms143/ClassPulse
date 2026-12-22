@@ -1,4 +1,4 @@
-// Strictly mirrors 02_system_contract.yaml (v2.0.0)
+// Strictly mirrors 02_system_contract.yaml (v3.1.0)
 
 export type UserRole = 'super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher';
 export type InstituteType = 'tuition' | 'school';
@@ -162,6 +162,7 @@ export interface BatchItem {
   schedule_description: string | null;
   default_monthly_fee?: number;
   academic_year?: string | null;
+  batch_academic_year?: string | null;
   start_date?: string | null;
   is_active: boolean;
   active_student_count: number;
@@ -178,7 +179,7 @@ export interface CreateBatchRequest {
   batch_name: string;
   schedule_description?: string;
   default_monthly_fee?: number;
-  academic_year?: string;
+  academic_year?: string | null;
 }
 
 export interface UpdateBatchRequest {
@@ -222,6 +223,7 @@ export interface StudentItem {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   monthly_fee_amount: number;
   billing_cycle_day: number;
   date_of_birth?: string | null;
@@ -268,6 +270,7 @@ export interface StudentUpdateResponse {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   monthly_fee_amount: number;
   billing_cycle_day: number;
   date_of_birth?: string | null;
@@ -294,6 +297,7 @@ export interface AttendanceSheetStudent {
 export interface AttendanceSheetResponse {
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   attendance_date: string;
   is_editable: boolean;
   students: AttendanceSheetStudent[];
@@ -335,6 +339,7 @@ export interface AttendanceLogItem {
   attendance_date: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   student_id: string;
   student_code: string;
   student_name: string;
@@ -377,8 +382,10 @@ export interface FeeLedgerItem {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   fee_head_id?: string;
   head_name?: string;
+  fee_head_name?: string;
   is_monthly?: boolean;
   fee_month: string;
   academic_year: string | null;
@@ -408,6 +415,7 @@ export interface FeeReceiptItem {
   student_name: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   fee_head_id?: string;
   head_name?: string;
   is_monthly?: boolean;
@@ -437,7 +445,7 @@ export interface CreateFeeReceiptRequest {
   discount_amount?: number;
   discount_reason?: string;
   payment_mode: PaymentMode;
-  transaction_ref_no?: string;
+  transaction_ref_no?: string | null;
   payment_date: string;
   remarks?: string;
 }
@@ -450,6 +458,7 @@ export interface CreateFeeReceiptResponse {
   student_name: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   fee_head_id?: string;
   head_name?: string;
   is_monthly?: boolean;
@@ -481,7 +490,7 @@ export interface BulkFeeReceiptItemRequest {
 export interface BulkFeeReceiptCreateRequest {
   student_id: string;
   payment_mode: PaymentMode;
-  transaction_ref_no?: string;
+  transaction_ref_no?: string | null;
   payment_date: string;
   remarks?: string;
   idempotency_key: string;
@@ -513,6 +522,7 @@ export interface VoidReceiptResponse {
 export interface FeeReminderLinkResponse {
   student_id: string;
   student_name: string;
+  fee_head_name: string;
   fee_month: string;
   pending_amount: number;
   upi_id: string;
@@ -525,6 +535,7 @@ export interface DashboardPresentStudent {
   student_code: string;
   full_name: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   status: 'Present' | 'Late';
 }
 
@@ -535,12 +546,14 @@ export interface DashboardAbsentStudent {
   full_name: string;
   parent_whatsapp: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   alert_sent: boolean;
 }
 
 export interface DashboardUnmarkedBatch {
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   active_student_count: number;
 }
 
@@ -559,8 +572,10 @@ export interface DashboardOverdueStudent {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   fee_head_id?: string | null;
   head_name?: string;
+  fee_head_name?: string;
   is_monthly?: boolean;
   fee_month: string;
   academic_year: string | null;
@@ -595,6 +610,7 @@ export interface DashboardSummaryResponse {
     collected_by_head?: DashboardCollectedByHeadItem[];
   };
   overdue_students: DashboardOverdueStudent[];
+  institute_upi_id?: string | null;
   overdue_amount?: number;
   all_time_pending_amount?: number;
 }
@@ -758,6 +774,7 @@ export interface PriorDueStudentItem {
   full_name: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   prior_due_amount: number;
   overdue_months: string[];
 }
@@ -778,6 +795,7 @@ export interface StudentBirthdayItem {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   date_of_birth: string;
   birthday_date: string;
   turns_age: number;
@@ -799,6 +817,7 @@ export interface MessageRecipientItem {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   status: StudentStatus;
   last_sent_at?: string | null;
 }
@@ -828,6 +847,7 @@ export interface ExamItem {
   id: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   exam_name: string;
   exam_date: string;
   max_marks: number;
@@ -847,6 +867,7 @@ export interface CreateExamResponse {
   id: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   exam_name: string;
   exam_date: string;
   max_marks: number;
@@ -876,6 +897,7 @@ export interface ExamScoresResponse {
     id: string;
     batch_id: string;
     batch_name: string;
+    batch_academic_year?: string | null;
     exam_name: string;
     exam_date: string;
     max_marks: number;
@@ -925,6 +947,7 @@ export interface StudentFeeHistoryItem {
   student_id: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   monthly_fee_amount: number;
   effective_from: string;
   effective_to: string | null;
@@ -1132,6 +1155,7 @@ export interface TeacherClassAssignment {
   id: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   is_primary: boolean;
   is_active?: boolean;
   created_at?: string;
@@ -1198,6 +1222,7 @@ export interface HandoverSummaryResponse {
 export interface TeacherAssignedClassSummary {
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   is_primary: boolean;
   active_student_count: number;
   today_present_count: number;
@@ -1232,6 +1257,7 @@ export interface TeacherStudentItem {
   parent_whatsapp: string;
   batch_id: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   status: StudentStatus;
   permitted_fee_balances?: TeacherPermittedFeeBalance[];
 }

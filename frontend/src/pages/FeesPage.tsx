@@ -9,10 +9,12 @@ import {
   Download,
   IndianRupee,
   Layers,
+  Loader2,
   MessageCircle,
   Receipt,
   Search,
   Share2,
+  X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { batchesApi, feeHeadsApi, feesApi, messagesApi, settingsApi, studentsApi, usersApi } from '../api/endpoints';
@@ -40,6 +42,7 @@ import type {
   ReceiptStatus,
   StaffUserItem,
 } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import {
   buildArrearsFeeReminderMessage,
   buildWhatsAppDirectUrl,
@@ -49,6 +52,7 @@ import {
   formatWhatsAppReminderUrl,
   type PriorUnpaidMonth,
 } from '../utils/dateFormat';
+import { getApiErrorMessage } from '../utils/errors';
 import {
   currentMonthIST,
   formatINR,
@@ -118,6 +122,10 @@ export function FeesPage() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [remindingStudentId, setRemindingStudentId] = useState<string | null>(null);
+  const [selectedReceiptIds, setSelectedReceiptIds] = useState<string[]>([]);
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [selectedStudentCode, setSelectedStudentCode] = useState<string | null>(null);
+  const [downloadingCombinedPdf, setDownloadingCombinedPdf] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -288,6 +296,60 @@ export function FeesPage() {
     setSearchParams(next, { replace: true });
   };
 
+  const clearReceiptSelection = () => {
+    setSelectedReceiptIds([]);
+    setSelectedStudentId(null);
+    setSelectedStudentCode(null);
+  };
+
+  const toggleReceiptSelection = (receipt: FeeReceiptItem) => {
+    setSelectedReceiptIds((prev) => {
+      if (prev.includes(receipt.id)) {
+        const next = prev.filter((id) => id !== receipt.id);
+        if (next.length === 0) {
+          setSelectedStudentId(null);
+          setSelectedStudentCode(null);
+        }
+        return next;
+      }
+      if (selectedStudentId && selectedStudentId !== receipt.student_id) {
+        showToast('Combined PDFs need receipts from one student.', 'error');
+        return prev;
+      }
+      if (prev.length >= 36) {
+        showToast('You can combine at most 36 receipts into one PDF.', 'error');
+        return prev;
+      }
+      if (!selectedStudentId) {
+        setSelectedStudentId(receipt.student_id);
+        setSelectedStudentCode(receipt.student_code);
+      }
+      return [...prev, receipt.id];
+    });
+  };
+
+  const handleDownloadCombinedReceipts = async () => {
+    if (selectedReceiptIds.length === 0 || !selectedStudentCode) return;
+    setDownloadingCombinedPdf(true);
+    try {
+      await feesApi.downloadBulkReceiptPdf(selectedReceiptIds, selectedStudentCode);
+      showToast(
+        `Downloaded consolidated_receipt_${selectedStudentCode}.pdf`,
+        'success',
+      );
+    } catch (err) {
+      showToast(
+        getApiErrorMessage(err, {
+          path: '/api/v1/fees/receipts/bulk-pdf',
+          fallback: 'Unable to download combined receipt PDF.',
+        }),
+        'error',
+      );
+    } finally {
+      setDownloadingCombinedPdf(false);
+    }
+  };
+
   const handleDownloadPdf = async (receiptId: string, receiptNo: string) => {
     setDownloadingId(receiptId);
     try {
@@ -410,6 +472,7 @@ export function FeesPage() {
         const res = await feesApi.getReminderLink({
           student_id: row.student_id,
           fee_month: row.fee_month,
+          fee_head_id: ledgerFeeHeadId || row.fee_head_id || undefined,
         });
         const formattedUrl = formatWhatsAppReminderUrl(res.whatsapp_url, res.fee_month);
         window.open(formattedUrl, '_blank', 'noopener,noreferrer');
@@ -420,7 +483,10 @@ export function FeesPage() {
             context_key: row.fee_month,
           })
           .catch(() => {});
-        showToast(`Opened WhatsApp reminder for ${res.student_name}.`, 'success');
+        showToast(
+          `Opened WhatsApp ${res.fee_head_name || 'fee'} reminder for ${res.student_name}.`,
+          'success',
+        );
       }
     } catch (err) {
       showToast(
@@ -547,7 +613,7 @@ export function FeesPage() {
                   .filter((b) => b.is_active)
                   .map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.batch_name}
+                      {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                     </option>
                   ))}
               </select>
@@ -665,7 +731,8 @@ export function FeesPage() {
                               )}
                             </div>
                             <p className="text-xs text-slate-500">
-                              {row.batch_name} • {formatFeeMonth(row.fee_month)}
+                              {formatClassLabel(row.batch_name, row.batch_academic_year)} •{' '}
+                              {formatFeeMonth(row.fee_month)}
                               {row.is_monthly === false && row.academic_year
                                 ? ` • Session: ${row.academic_year}`
                                 : ''}{' '}
@@ -716,6 +783,7 @@ export function FeesPage() {
                                     student_code: row.student_code,
                                     full_name: row.full_name,
                                     batch_name: row.batch_name,
+                                    batch_academic_year: row.batch_academic_year,
                                     fee_month: row.fee_month,
                                     amount_due: row.amount_due,
                                     balance_remaining: row.balance_remaining,
@@ -739,6 +807,7 @@ export function FeesPage() {
                                     full_name: row.full_name,
                                     batch_id: row.batch_id,
                                     batch_name: row.batch_name,
+                                    batch_academic_year: row.batch_academic_year,
                                     fee_month: row.fee_month,
                                     amount_due: row.amount_due,
                                     balance_remaining: row.balance_remaining,
@@ -961,7 +1030,7 @@ export function FeesPage() {
                   .filter((b) => b.is_active)
                   .map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.batch_name}
+                      {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                     </option>
                   ))}
               </select>
@@ -1077,12 +1146,52 @@ export function FeesPage() {
                   }}
                 />
               ) : (
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+                  {selectedReceiptIds.length > 0 && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-2.5">
+                      <p className="text-xs sm:text-sm font-medium text-brand-900">
+                        {selectedReceiptIds.length} receipt
+                        {selectedReceiptIds.length === 1 ? '' : 's'} selected for{' '}
+                        <span className="font-mono font-semibold">{selectedStudentCode}</span>
+                        <span className="text-brand-700"> (max 36, same student)</span>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={clearReceiptSelection}
+                          disabled={downloadingCombinedPdf}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 min-h-[38px] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadCombinedReceipts()}
+                          disabled={downloadingCombinedPdf}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 min-h-[38px] text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+                        >
+                          {downloadingCombinedPdf ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          {downloadingCombinedPdf
+                            ? 'Generating...'
+                            : `Download Combined PDF (${selectedReceiptIds.length})`}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Desktop Table */}
                   <div className="hidden lg:block overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
                         <tr>
+                          <th className="py-2.5 pr-2 w-10">
+                            <span className="sr-only">Select</span>
+                          </th>
                           <th className="py-2.5 pr-3">Receipt No</th>
                           <th className="py-2.5 px-3">Student</th>
                           <th className="py-2.5 px-3">Month</th>
@@ -1093,17 +1202,40 @@ export function FeesPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {receipts.map((r) => (
-                          <tr key={r.id} className="hover:bg-slate-50/70">
-                            <td className="py-3 pr-3 font-mono text-xs font-semibold text-slate-900">
-                              {r.receipt_no}
-                            </td>
-                            <td className="py-3 px-3">
-                              <p className="font-medium text-slate-900">{r.student_name}</p>
-                              <p className="text-xs text-slate-500">
-                                {r.student_code} • {r.batch_name}
-                              </p>
-                            </td>
+                        {receipts.map((r) => {
+                          const isChecked = selectedReceiptIds.includes(r.id);
+                          const isOtherStudent =
+                            Boolean(selectedStudentId) && selectedStudentId !== r.student_id;
+                          return (
+                            <tr
+                              key={r.id}
+                              className={isChecked ? 'bg-brand-50/40' : 'hover:bg-slate-50/70'}
+                            >
+                              <td className="py-3 pr-2">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  disabled={isOtherStudent}
+                                  title={
+                                    isOtherStudent
+                                      ? 'Combined PDFs require receipts from the same student.'
+                                      : 'Select receipt for combined PDF download'
+                                  }
+                                  aria-label={`Select receipt ${r.receipt_no}`}
+                                  onChange={() => toggleReceiptSelection(r)}
+                                  className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                                />
+                              </td>
+                              <td className="py-3 pr-3 font-mono text-xs font-semibold text-slate-900">
+                                {r.receipt_no}
+                              </td>
+                              <td className="py-3 px-3">
+                                <p className="font-medium text-slate-900">{r.student_name}</p>
+                                <p className="text-xs text-slate-500">
+                                  {r.student_code} •{' '}
+                                  {formatClassLabel(r.batch_name, r.batch_academic_year)}
+                                </p>
+                              </td>
                             <td className="py-3 px-3 font-medium text-slate-800">
                               {formatFeeMonth(r.fee_month)}
                             </td>
@@ -1177,32 +1309,55 @@ export function FeesPage() {
                               </div>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
                   {/* Mobile Cards */}
                   <div className="lg:hidden space-y-3">
-                    {receipts.map((r) => (
-                      <div
-                        key={r.id}
-                        className="rounded-xl border border-slate-200 p-4 space-y-2.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="font-mono text-xs font-bold text-slate-900">
-                              {r.receipt_no}
-                            </p>
-                            <p className="font-semibold text-slate-900 truncate mt-0.5">
-                              {r.student_name}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {r.student_code} • {r.batch_name}
-                            </p>
+                    {receipts.map((r) => {
+                      const isChecked = selectedReceiptIds.includes(r.id);
+                      const isOtherStudent =
+                        Boolean(selectedStudentId) && selectedStudentId !== r.student_id;
+                      return (
+                        <div
+                          key={r.id}
+                          className={`rounded-xl border p-4 space-y-2.5 ${
+                            isChecked ? 'border-brand-300 bg-brand-50/30' : 'border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                disabled={isOtherStudent}
+                                title={
+                                  isOtherStudent
+                                    ? 'Combined PDFs require receipts from the same student.'
+                                    : 'Select receipt for combined PDF download'
+                                }
+                                aria-label={`Select receipt ${r.receipt_no}`}
+                                onChange={() => toggleReceiptSelection(r)}
+                                className="mt-1 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-mono text-xs font-bold text-slate-900">
+                                  {r.receipt_no}
+                                </p>
+                                <p className="font-semibold text-slate-900 truncate mt-0.5">
+                                  {r.student_name}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  {r.student_code} •{' '}
+                                  {formatClassLabel(r.batch_name, r.batch_academic_year)}
+                                </p>
+                              </div>
+                            </div>
+                            <StatusBadge value={r.status} />
                           </div>
-                          <StatusBadge value={r.status} />
-                        </div>
 
                         <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
                           <div>
@@ -1277,7 +1432,8 @@ export function FeesPage() {
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <PaginationBar

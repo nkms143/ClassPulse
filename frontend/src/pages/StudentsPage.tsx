@@ -28,6 +28,7 @@ import type {
   StudentItem,
   StudentStatus,
 } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { formatDisplayDate } from '../utils/dateFormat';
 import {
   formatDateTimeIST,
@@ -404,7 +405,7 @@ export function StudentsPage() {
           <option value="">All Active {terms.batches}</option>
           {activeBatches.map((b) => (
             <option key={b.id} value={b.id}>
-              {b.batch_name}
+              {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
             </option>
           ))}
         </select>
@@ -485,7 +486,9 @@ export function StudentsPage() {
                             {formatWhatsAppDisplay(s.parent_whatsapp)}
                           </p>
                         </td>
-                        <td className="py-3 px-3 text-slate-700">{s.batch_name}</td>
+                        <td className="py-3 px-3 text-slate-700">
+                          {formatClassLabel(s.batch_name, s.batch_academic_year)}
+                        </td>
                         <td className="py-3 px-3 text-right font-semibold text-slate-900">
                           {formatINR(s.monthly_fee_amount)}
                         </td>
@@ -560,7 +563,9 @@ export function StudentsPage() {
                     <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
                       <div>
                         <span className="text-slate-400">Batch: </span>
-                        <span className="font-medium text-slate-800">{s.batch_name}</span>
+                        <span className="font-medium text-slate-800">
+                          {formatClassLabel(s.batch_name, s.batch_academic_year)}
+                        </span>
                       </div>
                       <div>
                         <span className="text-slate-400">Fee: </span>
@@ -721,7 +726,7 @@ export function StudentsPage() {
                 </option>
                 {activeBatches.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.batch_name}
+                    {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
                     {b.default_monthly_fee != null ? ` (${formatINR(b.default_monthly_fee)}/mo)` : ''}
                   </option>
                 ))}
@@ -942,7 +947,9 @@ export function StudentsPage() {
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">Active Batch</p>
-                  <p className="font-semibold text-slate-900 mt-0.5">{detailStudent.batch_name}</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {formatClassLabel(detailStudent.batch_name, detailStudent.batch_academic_year)}
+                  </p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">Parent Name</p>
@@ -1010,7 +1017,9 @@ export function StudentsPage() {
                               {formatINR(item.monthly_fee_amount)}/mo
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600">{item.batch_name}</p>
+                          <p className="text-xs text-slate-600">
+                            {formatClassLabel(item.batch_name, item.batch_academic_year)}
+                          </p>
                           {item.reason && (
                             <p className="text-[11px] text-slate-500 italic">{item.reason}</p>
                           )}

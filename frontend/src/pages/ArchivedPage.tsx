@@ -24,6 +24,7 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { useAuth } from '../context/AuthContext';
+import { formatClassLabel } from '../utils/academicYear';
 import type {
   BatchItem,
   FeeLedgerItem,
@@ -290,7 +291,9 @@ export function ArchivedPage() {
                   <tbody className="divide-y divide-slate-100">
                     {closedBatches.map((b) => (
                       <tr key={b.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 pr-3 font-semibold text-slate-900">{b.batch_name}</td>
+                        <td className="py-3 pr-3 font-semibold text-slate-900">
+                          {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
+                        </td>
                         <td className="py-3 px-3 text-slate-700">
                           {b.academic_year ? `AY ${b.academic_year}` : '—'}
                         </td>
@@ -327,7 +330,9 @@ export function ArchivedPage() {
                   <div key={b.id} className="rounded-xl border border-slate-200 p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="font-semibold text-slate-900">{b.batch_name}</p>
+                        <p className="font-semibold text-slate-900">
+                          {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
+                        </p>
                         <p className="text-xs text-slate-500">
                           {b.academic_year ? `AY ${b.academic_year}` : 'No academic year'}
                           {b.default_monthly_fee != null ? ` • ${formatINR(b.default_monthly_fee)}/mo` : ''}
@@ -414,7 +419,9 @@ export function ArchivedPage() {
                             Parent: {s.parent_name} ({formatWhatsAppDisplay(s.parent_whatsapp)})
                           </p>
                         </td>
-                        <td className="py-3 px-3 text-slate-700">{s.batch_name}</td>
+                        <td className="py-3 px-3 text-slate-700">
+                          {formatClassLabel(s.batch_name, s.batch_academic_year)}
+                        </td>
                         <td className="py-3 px-3 text-right font-semibold text-slate-900">
                           {formatINR(s.monthly_fee_amount)}
                         </td>
@@ -460,7 +467,7 @@ export function ArchivedPage() {
                         </p>
                         <p className="font-semibold text-slate-900 truncate">{s.full_name}</p>
                         <p className="text-xs text-slate-500">
-                          Last Batch: {s.batch_name} • {formatINR(s.monthly_fee_amount)}/mo
+                          Last Batch: {formatClassLabel(s.batch_name, s.batch_academic_year)} • {formatINR(s.monthly_fee_amount)}/mo
                         </p>
                       </div>
                       <StatusBadge value={s.status} />
@@ -521,7 +528,9 @@ export function ArchivedPage() {
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">Last Batch</p>
-                  <p className="font-semibold text-slate-900 mt-0.5">{detailStudent.batch_name}</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {formatClassLabel(detailStudent.batch_name, detailStudent.batch_academic_year)}
+                  </p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-500">Parent</p>
@@ -567,7 +576,9 @@ export function ArchivedPage() {
                               {formatINR(item.monthly_fee_amount)}/mo
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600">{item.batch_name}</p>
+                          <p className="text-xs text-slate-600">
+                            {formatClassLabel(item.batch_name, item.batch_academic_year)}
+                          </p>
                           {item.reason && (
                             <p className="text-[11px] text-slate-500 italic">{item.reason}</p>
                           )}

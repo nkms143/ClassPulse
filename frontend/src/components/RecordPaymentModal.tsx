@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { feesApi } from '../api/endpoints';
 import type { CreateFeeReceiptResponse, FeeHead, PaymentMode } from '../types/api';
+import { formatClassLabel } from '../utils/academicYear';
 import { formatFeeMonth } from '../utils/dateFormat';
+import { getApiErrorMessage } from '../utils/errors';
 import { FEE_MONTH_REGEX, formatINR, todayIST, YMD_REGEX } from '../utils/format';
 import { Modal } from './Modal';
 
@@ -19,6 +21,7 @@ export interface PaymentTarget {
   student_code: string;
   full_name: string;
   batch_name: string;
+  batch_academic_year?: string | null;
   fee_month: string;
   amount_due: number;
   balance_remaining: number;
@@ -40,8 +43,8 @@ export function RecordPaymentModal({
   onClose: () => void;
   onSuccess: (receipt: CreateFeeReceiptResponse) => void;
 }) {
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [selectedFeeHeadId, setSelectedFeeHeadId] = useState('');
-  const [idempotencyKey, setIdempotencyKey] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
   const [discountAmount, setDiscountAmount] = useState('0');
   const [discountReason, setDiscountReason] = useState('');
@@ -65,7 +68,7 @@ export function RecordPaymentModal({
         feeHeads[0]?.id ||
         '';
       setSelectedFeeHeadId(initialHeadId);
-      setIdempotencyKey(makeIdempotencyKey());
+      idempotencyRef.current = null;
       setAmountPaid(target.balance_remaining.toFixed(2));
       setDiscountAmount('0');
       setDiscountReason('');
@@ -131,37 +134,63 @@ export function RecordPaymentModal({
       return;
     }
 
+    const normalizedRef = paymentMode === 'Cash' ? null : transactionRefNo.trim() || null;
+    const normalizedRemarks = remarks.trim() || undefined;
+    const normalizedAmount = Number(parsedAmount.toFixed(2));
+    const normalizedDiscount =
+      !isNonMonthly && parsedDiscount > 0 ? Number(parsedDiscount.toFixed(2)) : undefined;
+    const normalizedDiscountReason =
+      !isNonMonthly && discountReason.trim() ? discountReason.trim() : undefined;
+
+    let idempotencyKeyToSend: string | undefined;
+    if (isNonMonthly) {
+      const fingerprint = JSON.stringify({
+        student_id: target.student_id,
+        fee_head_id: selectedFeeHeadId || null,
+        fee_month: target.fee_month,
+        amount_paid: normalizedAmount,
+        payment_mode: paymentMode,
+        transaction_ref_no: normalizedRef,
+        payment_date: paymentDate,
+        remarks: normalizedRemarks ?? null,
+      });
+      if (idempotencyRef.current?.fingerprint === fingerprint) {
+        idempotencyKeyToSend = idempotencyRef.current.key;
+      } else {
+        idempotencyKeyToSend = makeIdempotencyKey();
+        idempotencyRef.current = { fingerprint, key: idempotencyKeyToSend };
+      }
+    }
+
     setSubmitting(true);
     setErrorMsg(null);
     try {
       const receipt = await feesApi.createReceipt({
         student_id: target.student_id,
         ...(selectedFeeHeadId ? { fee_head_id: selectedFeeHeadId } : {}),
-        ...(isNonMonthly ? { idempotency_key: idempotencyKey || makeIdempotencyKey() } : {}),
+        ...(idempotencyKeyToSend ? { idempotency_key: idempotencyKeyToSend } : {}),
         fee_month: target.fee_month,
-        amount_paid: Number(parsedAmount.toFixed(2)),
-        ...(!isNonMonthly && parsedDiscount > 0
-          ? { discount_amount: Number(parsedDiscount.toFixed(2)) }
-          : {}),
-        ...(!isNonMonthly && discountReason.trim()
-          ? { discount_reason: discountReason.trim() }
-          : {}),
+        amount_paid: normalizedAmount,
+        ...(normalizedDiscount !== undefined ? { discount_amount: normalizedDiscount } : {}),
+        ...(normalizedDiscountReason ? { discount_reason: normalizedDiscountReason } : {}),
         payment_mode: paymentMode,
-        transaction_ref_no: transactionRefNo.trim() || undefined,
+        transaction_ref_no: normalizedRef,
         payment_date: paymentDate,
-        remarks: remarks.trim() || undefined,
+        remarks: normalizedRemarks,
       });
+      idempotencyRef.current = null;
       onSuccess(receipt);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 400 && err.errorCode === 'OVERPAYMENT_EXCEEDS_BALANCE') {
           setErrorMsg(`Overpayment rejected: ${err.message}`);
-        } else if (err.status === 409) {
-          setErrorMsg(`Conflict (already fully paid or duplicate request): ${err.message}`);
-        } else if (err.status === 422) {
-          setErrorMsg(`Validation / exemption error: ${err.message}`);
         } else {
-          setErrorMsg(err.message);
+          setErrorMsg(
+            getApiErrorMessage(err, {
+              path: '/api/v1/fees/receipts',
+              fallback: err.message,
+            }),
+          );
         }
       } else {
         setErrorMsg('Failed to record payment. Please try again.');
@@ -178,7 +207,7 @@ export function RecordPaymentModal({
       title="Record Fee Payment"
       subtitle={
         target
-          ? `${target.full_name} (${target.student_code}) • ${target.batch_name}`
+          ? `${target.full_name} (${target.student_code}) • ${formatClassLabel(target.batch_name, target.batch_academic_year)}`
           : undefined
       }
     >
@@ -198,7 +227,7 @@ export function RecordPaymentModal({
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setSelectedFeeHeadId(nextId);
-                  setIdempotencyKey(makeIdempotencyKey());
+                  idempotencyRef.current = null;
                   const head = feeHeads.find((h) => h.id === nextId);
                   if (head && !head.is_monthly) {
                     setAmountPaid(Number(head.default_amount).toFixed(2));
