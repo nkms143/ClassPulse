@@ -67,6 +67,7 @@ def generate_fee_receipt_pdf(
     head_name: str = "Tuition Fee",
     is_monthly: bool = True,
     institute_type: str = "tuition",
+    batch_academic_year: str | None = None,
     persist_to_disk: bool = True,
 ) -> tuple[bytes, str]:
     """Render a fee receipt PDF in memory and persist safely to disk."""
@@ -132,21 +133,27 @@ def generate_fee_receipt_pdf(
         ("Student Name", student_name),
         ("Student ID", student_code),
         (batch_label, batch_name),
-        ("Fee Head", fee_head_display),
-        (period_label, period_value),
-        ("Payment Date", format_display_date(payment_date)),
-        ("Payment Mode", payment_mode),
-        ("Transaction Ref No", transaction_ref_no or "-"),
-        ("Receipt Status", status_display),
-        ("Amount Due (INR)", f"INR {amount_due:,.2f}"),
-        (
-            "Discount (INR)",
-            f"INR {discount_amount:,.2f}" + (f" ({discount_reason})" if discount_reason else ""),
-        ),
-        ("Amount Paid (INR)", f"INR {amount_paid:,.2f}"),
-        ("Balance Remaining (INR)", f"INR {balance_remaining:,.2f}"),
-        ("Remarks", remarks or "-"),
     ]
+    if batch_academic_year:
+        rows.append(("Academic Year", batch_academic_year))
+    rows.extend(
+        [
+            ("Fee Head", fee_head_display),
+            (period_label, period_value),
+            ("Payment Date", format_display_date(payment_date)),
+            ("Payment Mode", payment_mode),
+            ("Transaction Ref No", transaction_ref_no or "-"),
+            ("Receipt Status", status_display),
+            ("Amount Due (INR)", f"INR {amount_due:,.2f}"),
+            (
+                "Discount (INR)",
+                f"INR {discount_amount:,.2f}" + (f" ({discount_reason})" if discount_reason else ""),
+            ),
+            ("Amount Paid (INR)", f"INR {amount_paid:,.2f}"),
+            ("Balance Remaining (INR)", f"INR {balance_remaining:,.2f}"),
+            ("Remarks", remarks or "-"),
+        ]
+    )
     if status_value == "Voided" and void_reason:
         rows.append(("Void Reason", void_reason))
 
@@ -293,6 +300,7 @@ def generate_consolidated_fee_receipt_pdf(
     student_name: str,
     student_code: str,
     batch_name: str,
+    batch_academic_year: str | None = None,
     payment_date: str,
     payment_mode: str,
     transaction_ref_no: str | None,
@@ -443,17 +451,28 @@ def generate_consolidated_fee_receipt_pdf(
             Paragraph(f"<b>{batch_label}:</b> {escape(batch_name)}", meta_style),
             Paragraph(f"<b>Payment Date:</b> {escape(format_display_date(payment_date))}", meta_style),
         ],
-        [
-            Paragraph(f"<b>Payment Mode:</b> {escape(payment_mode)}", meta_style),
-            Paragraph(
-                f"<b>Transaction Ref No:</b> {escape(transaction_ref_no or '-')}", meta_style
-            ),
-        ],
-        [
-            Paragraph(f"<b>Collected By:</b> {escape(collected_by)}", meta_style),
-            Paragraph(f"<b>Receipts Included:</b> {len(items)}", meta_style),
-        ],
     ]
+    if batch_academic_year:
+        meta_rows.append(
+            [
+                Paragraph(f"<b>Academic Year:</b> {escape(batch_academic_year)}", meta_style),
+                Paragraph("", meta_style),
+            ]
+        )
+    meta_rows.extend(
+        [
+            [
+                Paragraph(f"<b>Payment Mode:</b> {escape(payment_mode)}", meta_style),
+                Paragraph(
+                    f"<b>Transaction Ref No:</b> {escape(transaction_ref_no or '-')}", meta_style
+                ),
+            ],
+            [
+                Paragraph(f"<b>Collected By:</b> {escape(collected_by)}", meta_style),
+                Paragraph(f"<b>Receipts Included:</b> {len(items)}", meta_style),
+            ],
+        ]
+    )
     meta_table = Table(meta_rows, colWidths=[91 * mm, 91 * mm])
     meta_table.setStyle(
         TableStyle(

@@ -25,6 +25,7 @@ class StudentFeeHistoryItem(BaseModel):
     student_id: UUID
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     monthly_fee_amount: MoneyDecimal
     effective_from: date
     effective_to: date | None

@@ -81,11 +81,12 @@ async def get_teacher_classes(
             detail="Teachers may only view their own class assignments.",
             error_code="FORBIDDEN",
         )
+    assert actor.institute_id is not None
     teacher = await _get_teacher_user(db, user_id=user_id, institute_id=actor.institute_id)
 
     rows = (
         await db.execute(
-            select(TeacherClassAssignment, Batch.batch_name, Batch.is_active)
+            select(TeacherClassAssignment, Batch.batch_name, Batch.is_active, Batch.academic_year)
             .join(Batch, TeacherClassAssignment.batch_id == Batch.id)
             .where(
                 TeacherClassAssignment.institute_id == actor.institute_id,
@@ -97,17 +98,19 @@ async def get_teacher_classes(
 
     return TeacherClassesResponse(
         user_id=teacher.id,
-        allow_multiple_classes=bool(getattr(teacher, "allow_multiple_classes", False)),
+        allow_multiple_classes=getattr(teacher, "allow_multiple_classes", False),
         items=[
             TeacherClassItem(
                 id=tca.id,
                 batch_id=tca.batch_id,
-                batch_name=batch_name,
+                batch_name=row[1],
+                batch_academic_year=row[3] if len(row) > 3 else None,
                 is_primary=tca.is_primary,
-                is_active=batch_active,
+                is_active=row[2],
                 created_at=tca.created_at,
             )
-            for tca, batch_name, batch_active in rows
+            for row in rows
+            for tca in (row[0],)
         ],
     )
 
@@ -241,6 +244,7 @@ async def replace_teacher_classes(
                 id=r.id,
                 batch_id=r.batch_id,
                 batch_name=batch_map[r.batch_id].batch_name,
+                batch_academic_year=getattr(batch_map[r.batch_id], "academic_year", None),
                 is_primary=r.is_primary,
             )
             for r in created_rows
@@ -258,6 +262,7 @@ async def get_teacher_fee_head_permissions(
             detail="Teachers may only view their own fee head permissions.",
             error_code="FORBIDDEN",
         )
+    assert actor.institute_id is not None
     teacher = await _get_teacher_user(db, user_id=user_id, institute_id=actor.institute_id)
 
     rows = (
@@ -274,7 +279,7 @@ async def get_teacher_fee_head_permissions(
 
     return TeacherFeeHeadPermsResponse(
         user_id=teacher.id,
-        can_collect_fees=bool(getattr(teacher, "can_collect_fees", False)),
+        can_collect_fees=getattr(teacher, "can_collect_fees", False),
         items=[
             TeacherFeeHeadPermItem(
                 id=perm.id,
@@ -300,6 +305,7 @@ async def replace_teacher_fee_head_permissions(
     now = now_ist()
 
     async with db.begin():
+        assert actor.institute_id is not None
         teacher = await _get_teacher_user(db, user_id=user_id, institute_id=actor.institute_id)
         if unique_head_ids:
             found_heads = (
@@ -420,7 +426,7 @@ async def get_teacher_dashboard(
 
     assigned_rows = (
         await db.execute(
-            select(TeacherClassAssignment, Batch.batch_name)
+            select(TeacherClassAssignment, Batch.batch_name, Batch.academic_year)
             .join(Batch, TeacherClassAssignment.batch_id == Batch.id)
             .where(
                 TeacherClassAssignment.institute_id == actor.institute_id,
@@ -430,7 +436,7 @@ async def get_teacher_dashboard(
         )
     ).all()
 
-    batch_ids = [tca.batch_id for tca, _ in assigned_rows]
+    batch_ids = [row[0].batch_id for row in assigned_rows]
     active_counts: dict[UUID, int] = defaultdict(int)
     att_counts: dict[tuple[UUID, str], int] = defaultdict(int)
 
@@ -464,7 +470,9 @@ async def get_teacher_dashboard(
             att_counts[(bid, st)] = int(cnt)
 
     assigned_classes = []
-    for tca, batch_name in assigned_rows:
+    for row in assigned_rows:
+        tca, batch_name = row[0], row[1]
+        batch_ay = row[2] if len(row) > 2 else None
         p_cnt = att_counts.get((tca.batch_id, "Present"), 0)
         l_cnt = att_counts.get((tca.batch_id, "Late"), 0)
         a_cnt = att_counts.get((tca.batch_id, "Absent"), 0)
@@ -472,6 +480,7 @@ async def get_teacher_dashboard(
             TeacherAssignedClassItem(
                 batch_id=tca.batch_id,
                 batch_name=batch_name,
+                batch_academic_year=batch_ay,
                 is_primary=tca.is_primary,
                 active_student_count=active_counts.get(tca.batch_id, 0),
                 today_present_count=p_cnt,
@@ -481,7 +490,7 @@ async def get_teacher_dashboard(
             )
         )
 
-    can_collect = bool(getattr(actor, "can_collect_fees", False))
+    can_collect = getattr(actor, "can_collect_fees", False)
     handover: HandoverSummaryResponse | None = None
     if can_collect:
         handover = await get_handover_summary(db, actor=actor, target_date=today)
@@ -544,21 +553,21 @@ async def get_teacher_students(
 
     rows = (
         await db.execute(
-            select(Student, Batch.batch_name)
+            select(Student, Batch.batch_name, Batch.academic_year)
             .join(Batch, Student.batch_id == Batch.id)
             .where(*conditions)
             .order_by(Student.student_code.asc(), Student.full_name.asc())
         )
     ).all()
 
-    can_collect = bool(getattr(actor, "can_collect_fees", False))
+    can_collect = getattr(actor, "can_collect_fees", False)
     balances_by_student: dict[UUID, list[TeacherPermittedFeeBalance]] = defaultdict(list)
 
     if can_collect and rows:
         today = today_ist()
         current_month = f"{today.year:04d}-{today.month:02d}"
         month_first = month_first_day(current_month)
-        student_ids = [s.id for s, _ in rows]
+        student_ids = [row[0].id for row in rows]
 
         perm_heads = (
             await db.execute(
@@ -609,7 +618,8 @@ async def get_teacher_students(
             for ov in ov_rows:
                 latest_ov.setdefault((ov.student_id, ov.fee_head_id), ov)
 
-            for stu, _ in rows:
+            for row in rows:
+                stu = row[0]
                 for fh in perm_heads:
                     stu_rcpts = rcpt_map.get((stu.id, fh.id), [])
                     paid = _q(sum((r.amount_paid for r in stu_rcpts), Decimal("0.00")))
@@ -651,16 +661,17 @@ async def get_teacher_students(
 
     items = [
         TeacherStudentItem(
-            id=stu.id,
-            student_code=stu.student_code,
-            full_name=stu.full_name,
-            parent_name=stu.parent_name,
-            parent_whatsapp=stu.parent_whatsapp,
-            batch_id=stu.batch_id,
-            batch_name=batch_name,
-            status=cast(StudentStatusType, stu.status),
-            permitted_fee_balances=balances_by_student.get(stu.id, []) if can_collect else None,
+            id=row[0].id,
+            student_code=row[0].student_code,
+            full_name=row[0].full_name,
+            parent_name=row[0].parent_name,
+            parent_whatsapp=row[0].parent_whatsapp,
+            batch_id=row[0].batch_id,
+            batch_name=row[1],
+            batch_academic_year=row[2] if len(row) > 2 else None,
+            status=cast(StudentStatusType, row[0].status),
+            permitted_fee_balances=balances_by_student.get(row[0].id, []) if can_collect else None,
         )
-        for stu, batch_name in rows
+        for row in rows
     ]
     return TeacherStudentListResponse(items=items, total=len(items))

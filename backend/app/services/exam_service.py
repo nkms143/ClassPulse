@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from typing import cast
 from uuid import UUID
 
 from fastapi import status
@@ -16,6 +17,7 @@ from app.models.exam import Exam
 from app.models.exam_score import ExamScore
 from app.models.student import Student
 from app.models.user import User
+from app.schemas.attendance import AttendanceStatusType
 from app.schemas.exam import (
     ExamCreateRequest,
     ExamCreateResponse,
@@ -68,7 +70,7 @@ async def list_exams(
 
     rows = (
         await db.execute(
-            select(Exam, Batch.batch_name)
+            select(Exam, Batch.batch_name, Batch.academic_year)
             .join(Batch, Exam.batch_id == Batch.id)
             .where(*conditions)
             .order_by(Exam.exam_date.desc(), Exam.created_at.desc())
@@ -77,7 +79,7 @@ async def list_exams(
         )
     ).all()
 
-    exam_ids = [exam.id for exam, _ in rows]
+    exam_ids = [row[0].id for row in rows]
     scored_counts: dict[UUID, int] = {}
     if exam_ids:
         count_rows = (
@@ -94,17 +96,18 @@ async def list_exams(
 
     items = [
         ExamListItem(
-            id=exam.id,
-            batch_id=exam.batch_id,
-            batch_name=batch_name,
-            exam_name=exam.exam_name,
-            exam_date=exam.exam_date,
-            max_marks=exam.max_marks,
-            scored_count=scored_counts.get(exam.id, 0),
-            created_at=exam.created_at,
-            updated_at=exam.updated_at,
+            id=row[0].id,
+            batch_id=row[0].batch_id,
+            batch_name=row[1],
+            batch_academic_year=row[2] if len(row) > 2 else None,
+            exam_name=row[0].exam_name,
+            exam_date=row[0].exam_date,
+            max_marks=row[0].max_marks,
+            scored_count=scored_counts.get(row[0].id, 0),
+            created_at=row[0].created_at,
+            updated_at=row[0].updated_at,
         )
-        for exam, batch_name in rows
+        for row in rows
     ]
     return ExamListResponse(items=items, total=total, page=page, page_size=page_size)
 
@@ -170,6 +173,7 @@ async def create_exam(
         id=exam.id,
         batch_id=exam.batch_id,
         batch_name=batch.batch_name,
+        batch_academic_year=getattr(batch, "academic_year", None),
         exam_name=exam.exam_name,
         exam_date=exam.exam_date,
         max_marks=exam.max_marks,
@@ -186,7 +190,7 @@ async def get_exam_scores(
     """Fetch exam metadata and student score roster scoped to institute_id (API-046)."""
     row = (
         await db.execute(
-            select(Exam, Batch.batch_name)
+            select(Exam, Batch.batch_name, Batch.academic_year)
             .join(Batch, Exam.batch_id == Batch.id)
             .where(Exam.id == exam_id, Exam.institute_id == institute_id)
         )
@@ -197,7 +201,8 @@ async def get_exam_scores(
             detail="Exam not found.",
             error_code="EXAM_NOT_FOUND",
         )
-    exam, batch_name = row
+    exam, batch_name = row[0], row[1]
+    batch_ay = row[2] if len(row) > 2 else None
 
     existing_scores = (
         await db.execute(
@@ -251,7 +256,9 @@ async def get_exam_scores(
                 remarks=sc.remarks if sc is not None else None,
                 alert_sent=sc.alert_sent if sc is not None else False,
                 alert_sent_at=sc.alert_sent_at if sc is not None else None,
-                attendance_status=attendance_by_student.get(stu.id),
+                attendance_status=cast(
+                    AttendanceStatusType | None, attendance_by_student.get(stu.id)
+                ),
                 updated_at=sc.updated_at if sc is not None else None,
             )
         )
@@ -261,6 +268,7 @@ async def get_exam_scores(
             id=exam.id,
             batch_id=exam.batch_id,
             batch_name=batch_name,
+            batch_academic_year=batch_ay,
             exam_name=exam.exam_name,
             exam_date=exam.exam_date,
             max_marks=exam.max_marks,
@@ -488,6 +496,7 @@ async def mark_exam_score_alert_sent(
         )
     whatsapp_url = build_whatsapp_url(student.parent_whatsapp, message)
 
+    assert score.alert_sent_at is not None
     return ExamScoreAlertResponse(
         exam_id=exam.id,
         student_id=student.id,

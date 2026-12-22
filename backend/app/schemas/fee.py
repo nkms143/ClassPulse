@@ -45,9 +45,11 @@ class FeeLedgerStudentItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     academic_year: str | None = None
     fee_head_id: UUID | None = None
     head_name: str = "Tuition Fee"
+    fee_head_name: str = "Tuition Fee"
     is_monthly: bool = True
     fee_month: str
     due_date: date | None = None
@@ -80,6 +82,7 @@ class FeeReceiptListItem(BaseModel):
     student_name: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     fee_head_id: UUID | None = None
     head_name: str = "Tuition Fee"
     fee_month: str
@@ -141,6 +144,7 @@ class FeeReceiptCreateResponse(BaseModel):
     student_name: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     fee_head_id: UUID | None = None
     head_name: str = "Tuition Fee"
     fee_month: str
@@ -185,6 +189,7 @@ class FeeReminderLinkResponse(BaseModel):
 
     student_id: UUID
     student_name: str
+    fee_head_name: str = "Tuition Fee"
     fee_month: str
     pending_amount: MoneyDecimal
     upi_id: str
@@ -199,6 +204,7 @@ class PriorDueStudentItem(BaseModel):
     full_name: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     prior_due_amount: MoneyDecimal
     overdue_months: list[str]
 

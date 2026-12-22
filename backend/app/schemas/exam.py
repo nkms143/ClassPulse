@@ -18,6 +18,7 @@ class ExamListItem(BaseModel):
     id: UUID
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     exam_name: str
     exam_date: date
     max_marks: MoneyDecimal
@@ -62,6 +63,7 @@ class ExamCreateResponse(BaseModel):
     id: UUID
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     exam_name: str
     exam_date: date
     max_marks: MoneyDecimal
@@ -77,6 +79,7 @@ class ExamSummaryInfo(BaseModel):
     id: UUID
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     exam_name: str
     exam_date: date
     max_marks: MoneyDecimal

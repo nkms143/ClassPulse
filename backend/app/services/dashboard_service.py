@@ -3,6 +3,7 @@
 from collections import defaultdict
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Protocol
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -47,6 +48,14 @@ from app.services.fee_service import (
 from app.services.settings_service import get_institute_by_id
 
 
+class _FeeHeadLike(Protocol):
+    id: UUID | None
+    head_name: str
+    is_monthly: bool
+    is_system_default: bool
+    is_active: bool
+
+
 def _resolve_enrolled_override_for_month(
     overrides_asc: list[StudentFeeOverride], fee_month: str
 ) -> StudentFeeOverride | None:
@@ -76,18 +85,21 @@ async def get_dashboard_summary(
     _, target_month_end = month_start_end(target_month)
 
     # 1. Active students & active batches
-    active_students_rows = (
+    raw_active_students = (
         await db.execute(
-            select(Student, Batch.batch_name)
+            select(Student, Batch.batch_name, Batch.academic_year)
             .join(Batch, Student.batch_id == Batch.id)
             .where(Student.institute_id == actor.institute_id, Student.status == "Active")
             .order_by(Student.student_code.asc())
         )
     ).all()
+    active_students_rows = [
+        (row[0], row[1], row[2] if len(row) > 2 else None) for row in raw_active_students
+    ]
     total_active_students = len(active_students_rows)
 
     active_count_by_batch: dict[UUID, int] = defaultdict(int)
-    for stu, _ in active_students_rows:
+    for stu, _, _ in active_students_rows:
         active_count_by_batch[stu.batch_id] += 1
 
     active_batches = (
@@ -99,9 +111,9 @@ async def get_dashboard_summary(
     ).scalars().all()
 
     # 2. Today's attendance summary
-    today_att_rows = (
+    raw_today_att = (
         await db.execute(
-            select(Attendance, Student, Batch.batch_name)
+            select(Attendance, Student, Batch.batch_name, Batch.academic_year)
             .join(Student, Attendance.student_id == Student.id)
             .join(Batch, Attendance.batch_id == Batch.id)
             .where(
@@ -119,7 +131,9 @@ async def get_dashboard_summary(
     present_or_late: list[PresentOrLateStudentItem] = []
     absent_students: list[AbsentStudentItem] = []
 
-    for att, stu, batch_name in today_att_rows:
+    for row in raw_today_att:
+        att, stu, batch_name = row[0], row[1], row[2]
+        batch_ay = row[3] if len(row) > 3 else None
         marked_batch_ids.add(att.batch_id)
         if att.status == "Present":
             present_count += 1
@@ -129,6 +143,7 @@ async def get_dashboard_summary(
                     student_code=stu.student_code,
                     full_name=stu.full_name,
                     batch_name=batch_name,
+                    batch_academic_year=batch_ay,
                     status="Present",
                 )
             )
@@ -140,6 +155,7 @@ async def get_dashboard_summary(
                     student_code=stu.student_code,
                     full_name=stu.full_name,
                     batch_name=batch_name,
+                    batch_academic_year=batch_ay,
                     status="Late",
                 )
             )
@@ -153,6 +169,7 @@ async def get_dashboard_summary(
                     full_name=stu.full_name,
                     parent_whatsapp=stu.parent_whatsapp,
                     batch_name=batch_name,
+                    batch_academic_year=batch_ay,
                     alert_sent=att.alert_sent,
                 )
             )
@@ -166,10 +183,11 @@ async def get_dashboard_summary(
         UnmarkedBatchItem(
             batch_id=b.id,
             batch_name=b.batch_name,
+            batch_academic_year=getattr(b, "academic_year", None),
             active_student_count=active_count_by_batch.get(b.id, 0),
         )
         for b in active_batches
-        if b.id not in marked_batch_ids
+        if b.id not in marked_batch_ids and active_count_by_batch.get(b.id, 0) > 0
     ]
 
     # 3. Current month fees summary (for target_month) + non-billing & fee history lookup
@@ -205,7 +223,7 @@ async def get_dashboard_summary(
     default_tuition_id = default_tuition_fh.id if default_tuition_fh is not None else None
 
     if fh_map:
-        active_monthly_heads: list[object] = [
+        active_monthly_heads: list[_FeeHeadLike] = [
             fh for fh in fh_map.values() if fh.is_monthly and fh.is_active
         ]
         # Ensure Tuition comes first deterministically
@@ -265,9 +283,9 @@ async def get_dashboard_summary(
     total_pending = Decimal("0.00")
 
     # Evaluate active students enrolled on or before target_month_end plus any student with valid receipts in target_month
-    active_student_map = {stu.id: stu for stu, _ in active_students_rows}
+    active_student_map = {stu.id: stu for stu, _, _ in active_students_rows}
     base_enrolled_ids: set[UUID] = {
-        stu.id for stu, _ in active_students_rows if stu.enrollment_date <= target_month_end
+        stu.id for stu, _, _ in active_students_rows if stu.enrollment_date <= target_month_end
     }
 
     for fh in active_monthly_heads:
@@ -334,6 +352,7 @@ async def get_dashboard_summary(
         )
 
     # 4. Overdue students across current and prior unpaid months (from enrollment_date up to current_ist_month)
+    assert actor.institute_id is not None
     institute = await get_institute_by_id(db, actor.institute_id)
     all_valid_receipts = (
         await db.execute(
@@ -354,7 +373,7 @@ async def get_dashboard_summary(
     overdue_students: list[OverdueStudentItem] = []
     overdue_amount = Decimal("0.00")
     all_time_pending_amount = Decimal("0.00")
-    for stu, batch_name in active_students_rows:
+    for stu, batch_name, batch_ay in active_students_rows:
         stu_hist = history_by_student.get(stu.id, [])
         for m_str in iter_months_inclusive(stu.enrollment_date, current_ist_month):
             for fh in active_monthly_heads:
@@ -382,7 +401,11 @@ async def get_dashboard_summary(
                     )
                     if not rcpts and ov is None:
                         continue
-                    amt_due = rcpts[0].amount_due if rcpts else ov.amount
+                    if rcpts:
+                        amt_due = rcpts[0].amount_due
+                    else:
+                        assert ov is not None
+                        amt_due = ov.amount
                 amt_paid = sum((r.amount_paid for r in rcpts), Decimal("0.00"))
                 amt_disc = sum(
                     (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00") for r in rcpts),
@@ -415,9 +438,12 @@ async def get_dashboard_summary(
                             parent_whatsapp=stu.parent_whatsapp,
                             batch_id=stu.batch_id,
                             batch_name=batch_name,
+                            batch_academic_year=batch_ay,
                             fee_head_id=fh.id,
                             head_name=fh.head_name,
+                            fee_head_name=fh.head_name,
                             is_monthly=fh.is_monthly,
+                            academic_year=None,
                             fee_month=m_str,
                             due_date=due_date,
                             days_overdue=days_overdue,
@@ -457,7 +483,7 @@ async def get_dashboard_summary(
             if isinstance(ov, StudentFeeOverride):
                 nm_overrides[(ov.student_id, ov.fee_head_id)].append(ov)
 
-        for stu, _ in active_students_rows:
+        for stu, _, _ in active_students_rows:
             if stu.enrollment_date > sess_end_date:
                 continue
             for fh in active_non_monthly_heads:
@@ -513,6 +539,7 @@ async def get_dashboard_summary(
             collected_by_head=collected_by_head,
         ),
         overdue_students=overdue_students,
+        institute_upi_id=institute.upi_id if actor.role in ("admin", "operator") else None,
         overdue_amount=overdue_amount.quantize(Decimal("0.01")),
         all_time_pending_amount=all_time_pending_amount.quantize(Decimal("0.01")),
     )

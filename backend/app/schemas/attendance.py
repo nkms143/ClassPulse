@@ -31,6 +31,7 @@ class AttendanceSheetResponse(BaseModel):
 
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     attendance_date: date
     is_editable: bool
     students: list[AttendanceSheetStudentItem]
@@ -98,6 +99,7 @@ class AttendanceListItem(BaseModel):
     attendance_date: date
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     student_id: UUID
     student_code: str
     student_name: str

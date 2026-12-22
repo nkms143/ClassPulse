@@ -73,7 +73,7 @@ async def get_student_fee_history(
 
     rows = (
         await db.execute(
-            select(StudentFeeHistory, Batch.batch_name)
+            select(StudentFeeHistory, Batch.batch_name, Batch.academic_year)
             .join(Batch, StudentFeeHistory.batch_id == Batch.id)
             .where(
                 StudentFeeHistory.institute_id == institute_id,
@@ -85,18 +85,19 @@ async def get_student_fee_history(
 
     items = [
         StudentFeeHistoryItem(
-            id=hist.id,
-            student_id=hist.student_id,
-            batch_id=hist.batch_id,
-            batch_name=batch_name,
-            monthly_fee_amount=hist.monthly_fee_amount,
-            effective_from=hist.effective_from,
-            effective_to=hist.effective_to,
-            reason=hist.reason,
-            created_by=hist.created_by,
-            created_at=hist.created_at,
+            id=row[0].id,
+            student_id=row[0].student_id,
+            batch_id=row[0].batch_id,
+            batch_name=row[1],
+            batch_academic_year=row[2] if len(row) > 2 else None,
+            monthly_fee_amount=row[0].monthly_fee_amount,
+            effective_from=row[0].effective_from,
+            effective_to=row[0].effective_to,
+            reason=row[0].reason,
+            created_by=row[0].created_by,
+            created_at=row[0].created_at,
         )
-        for hist, batch_name in rows
+        for row in rows
     ]
     return StudentFeeHistoryResponse(student_id=student_id, items=items)
 
@@ -191,6 +192,7 @@ async def replace_non_billing_months(
                 )
 
             await db.flush()
+            assert actor.institute_id is not None
             add_audit_log(
                 db,
                 actor=actor,
@@ -574,7 +576,7 @@ async def execute_rollover(
                         valid_student_ids.add(s.id)
                         stu_pre_map[s.id] = s
                     else:
-                        valid_student_ids.add(s)
+                        valid_student_ids.add(cast(UUID, s))
 
             for sa_item in payload.student_actions:
                 if sa_item.student_id not in valid_student_ids:
@@ -805,7 +807,7 @@ async def execute_rollover(
                             )
                         )
                     ).scalar_one()
-                    if int(remaining_active) == 0:
+                    if remaining_active == 0:
                         src_b = (
                             await db.execute(
                                 select(Batch).where(
@@ -821,7 +823,7 @@ async def execute_rollover(
 
             if payload.copy_teachers:
                 for bm in payload.batch_mappings:
-                    target_bid = resolved_target_batch.get(bm.from_batch_id)
+                    target_bid = resolved_target_batches.get(bm.from_batch_id)
                     if target_bid is None or target_bid == bm.from_batch_id:
                         continue
                     src_assignments = (
@@ -863,7 +865,7 @@ async def execute_rollover(
                                     )
                                 )
                             ).scalar_one()
-                            if int(existing_count) >= 1:
+                            if existing_count >= 1:
                                 continue
                         db.add(
                             TeacherClassAssignment(

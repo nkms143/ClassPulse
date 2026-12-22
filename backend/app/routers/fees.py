@@ -111,6 +111,7 @@ async def get_receipts(
     current_user: User = Depends(require_roles("admin", "operator", "viewer", "teacher")),
 ) -> FeeReceiptListResponse:
     """List fee receipts with multi-filter search (REQ-009, REQ-010, REQ-017, API-020)."""
+    assert current_user.institute_id is not None
     return await list_fee_receipts(
         db,
         institute_id=current_user.institute_id,
@@ -228,6 +229,7 @@ async def download_receipt_pdf(
     current_user: User = Depends(require_roles("admin", "operator", "viewer", "teacher")),
 ) -> Response:
     """Download fee receipt PDF with VOID watermark if voided (REQ-011, REQ-017, API-026)."""
+    assert current_user.institute_id is not None
     pdf_bytes, receipt_no = await get_fee_receipt_pdf(
         db, receipt_id, institute_id=current_user.institute_id, actor=current_user
     )
@@ -246,13 +248,13 @@ async def post_bulk_receipt_pdf(
 ) -> Response:
     """Download a 1-page consolidated PDF covering multiple receipts for one student."""
     assert current_user.institute_id is not None
-    pdf_bytes, student_code, payment_date_str = await get_bulk_fee_receipt_pdf(
+    pdf_bytes, student_code, _payment_date_str = await get_bulk_fee_receipt_pdf(
         db,
         receipt_ids=payload.receipt_ids,
         institute_id=current_user.institute_id,
         actor=current_user,
     )
-    filename = f"consolidated_receipt_{student_code}_{payment_date_str}.pdf"
+    filename = f"consolidated_receipt_{student_code}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 from uuid import uuid4
 
 import pytest
@@ -614,7 +615,7 @@ async def test_non_monthly_fee_head_idempotency_replay_and_conflict() -> None:
 
 @pytest.mark.asyncio
 async def test_opt_in_monthly_non_tuition_requires_override() -> None:
-    """EDGE-033: Opt-in monthly non-Tuition head without active override returns 400 NOT_ENROLLED_IN_FEE_HEAD."""
+    """EDGE-037 / EDGE-038 / EDGE-047: Opt-in monthly non-Tuition head without active override returns 422 NOT_ENROLLED_IN_FEE_HEAD."""
     inst = _make_institute()
     admin = _make_user("admin", inst.id)
     batch_id = uuid4()
@@ -693,7 +694,7 @@ async def test_opt_in_monthly_non_tuition_requires_override() -> None:
                     "payment_date": "2026-04-10",
                 },
             )
-        assert resp.status_code == 400
+        assert resp.status_code == 422
         assert resp.json()["error_code"] == "NOT_ENROLLED_IN_FEE_HEAD"
     finally:
         app.dependency_overrides.clear()
@@ -1140,6 +1141,7 @@ async def test_mode_aware_zero_monthly_fee_guard_for_batches_and_students() -> N
                     "batch_name": "Class 1A",
                     "schedule_description": "Morning",
                     "default_monthly_fee": 0,
+                    "academic_year": "2026-27",
                 },
             )
             assert school_batch_resp.status_code == 201
@@ -1809,7 +1811,7 @@ async def test_consolidated_bulk_receipt_pdf_success_and_guards() -> None:
             )
             assert ok.status_code == 200
             assert ok.headers["content-type"] == "application/pdf"
-            assert "consolidated_receipt_CP-2026-0070_2026-12-12.pdf" in ok.headers.get(
+            assert "consolidated_receipt_CP-2026-0070.pdf" in ok.headers.get(
                 "content-disposition", ""
             )
             assert ok.content.startswith(b"%PDF-")
@@ -1923,13 +1925,13 @@ async def test_annual_fee_june_may_session_installments_overpay_void_and_reset()
             if "fee_receipts.idempotency_key =" in sql:
                 return _FakeResult(value=None)
             if "WHERE fee_receipts.id =" in sql and "SELECT fee_receipts.student_id" in sql:
-                rcpts = state["receipts"]
+                rcpts = cast(list[FeeReceipt], state["receipts"])
                 return _FakeResult(value=rcpts[0].student_id if rcpts else None)
             if "WHERE fee_receipts.id =" in sql:
-                rcpts = state["receipts"]
+                rcpts = cast(list[FeeReceipt], state["receipts"])
                 return _FakeResult(value=rcpts[0] if rcpts else None)
             # Filter session receipts by fee_month bounds when queried
-            rcpts = [r for r in state["receipts"] if r.status != "Voided"]
+            rcpts = [r for r in cast(list[FeeReceipt], state["receipts"]) if r.status != "Voided"]
             params = stmt.compile().params
             bound_months = [
                 v for v in params.values() if isinstance(v, str) and len(v) == 7 and "-" in v
@@ -1939,7 +1941,7 @@ async def test_annual_fee_june_may_session_installments_overpay_void_and_reset()
                 rcpts = [r for r in rcpts if lo <= r.fee_month <= hi]
             return _FakeResult(rows=rcpts)
         if "nextval('receipt_no_seq')" in sql:
-            state["seq"] = int(state["seq"]) + 1
+            state["seq"] = cast(int, state["seq"]) + 1
             return _FakeResult(value=state["seq"])
         return _FakeResult()
 

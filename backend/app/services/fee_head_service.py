@@ -91,7 +91,7 @@ async def update_institute_type(
                     )
                 )
             ).scalar_one()
-            if int(non_system_heads) > 0 or int(non_tuition_receipts) > 0:
+            if non_system_heads > 0 or non_tuition_receipts > 0:
                 raise AppException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Cannot downgrade from school to tuition while non-system fee heads or non-Tuition receipts exist.",
@@ -132,10 +132,10 @@ async def update_institute_type(
                 )
             ).scalar_one()
             if (
-                int(zero_batches) > 0
-                or int(zero_students) > 0
-                or int(zero_history) > 0
-                or int(zero_tuition_head) > 0
+                zero_batches > 0
+                or zero_students > 0
+                or zero_history > 0
+                or zero_tuition_head > 0
             ):
                 raise AppException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -462,10 +462,12 @@ async def create_student_fee_override(
         async with db.begin():
             stu = (
                 await db.execute(
-                    select(Student).where(
+                    select(Student)
+                    .where(
                         Student.id == payload.student_id,
                         Student.institute_id == actor.institute_id,
                     )
+                    .with_for_update()
                 )
             ).scalar_one_or_none()
             if stu is None:
@@ -626,6 +628,42 @@ async def update_student_fee_override(
     """Update is_enrolled or snapshot amount on an existing student_fee_overrides row (API-061)."""
     now = now_ist()
     async with db.begin():
+        # 1. Unlocked lookup to resolve student_id (404 if not found)
+        raw_ov_student = (
+            await db.execute(
+                select(StudentFeeOverride.student_id).where(
+                    StudentFeeOverride.id == override_id,
+                    StudentFeeOverride.institute_id == actor.institute_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if raw_ov_student is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Student fee override not found.",
+                error_code="OVERRIDE_NOT_FOUND",
+            )
+        ov_student_id = getattr(raw_ov_student, "student_id", raw_ov_student)
+
+        # 2. Acquire students ... FOR UPDATE lock FIRST (consistent lock order)
+        stu_locked = (
+            await db.execute(
+                select(Student.id)
+                .where(
+                    Student.id == ov_student_id,
+                    Student.institute_id == actor.institute_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if stu_locked is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Student not found.",
+                error_code="STUDENT_NOT_FOUND",
+            )
+
+        # 3. Re-read override WITH FOR UPDATE; 404 if it no longer exists
         ov = (
             await db.execute(
                 select(StudentFeeOverride)
@@ -643,6 +681,7 @@ async def update_student_fee_override(
                 error_code="OVERRIDE_NOT_FOUND",
             )
 
+        # 4. Re-run BOTH past-month check and already-billed check on freshly re-read row
         today = today_ist()
         current_month_first = date(today.year, today.month, 1)
         if ov.effective_from < current_month_first:

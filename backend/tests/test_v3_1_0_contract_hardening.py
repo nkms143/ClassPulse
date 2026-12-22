@@ -670,6 +670,8 @@ async def test_v31_bulk_idempotency_201_200_409_user_demotion_downgrade_and_miss
         if "FROM fee_receipts" in sql:
             if "fee_receipts.idempotency_key =" in sql:
                 return _FakeResult(value=state["idem"])
+            if "LIKE" in sql and state["idem"] is not None:
+                return _FakeResult(rows=[state["idem"]])
             return _FakeResult(rows=[])
         if "FROM teacher_class_assignments" in sql:
             return _FakeResult(rows=[c_id])

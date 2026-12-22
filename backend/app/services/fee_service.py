@@ -18,6 +18,7 @@ from app.core.exceptions import AppException
 from app.core.utils import (
     build_whatsapp_url,
     escape_ilike,
+    format_fee_month,
     is_month_overdue,
     iter_months_inclusive,
     month_start_end,
@@ -539,9 +540,13 @@ async def get_monthly_fee_ledger(
                 parent_whatsapp=stu.parent_whatsapp,
                 batch_id=stu.batch_id,
                 batch_name=batch_name,
-                academic_year=batch_ay,
+                batch_academic_year=batch_ay,
+                academic_year=(
+                    academic_session_bounds(fee_month)[4] if not fee_head.is_monthly else None
+                ),
                 fee_head_id=fee_head.id,
                 head_name=fee_head.head_name,
+                fee_head_name=fee_head.head_name,
                 is_monthly=fee_head.is_monthly,
                 fee_month=fee_month,
                 due_date=due_date,
@@ -651,6 +656,7 @@ async def list_fee_receipts(
             Student.full_name,
             Batch.batch_name,
             FeeHead.head_name,
+            Batch.academic_year,
         )
         .join(Student, FeeReceipt.student_id == Student.id)
         .join(Batch, FeeReceipt.batch_id == Batch.id)
@@ -664,11 +670,15 @@ async def list_fee_receipts(
 
     items = []
     for row in rows:
-        if len(row) == 5:
+        if len(row) >= 6:
+            rcpt, student_code, student_name, batch_name, head_name, batch_ay = row[:6]
+        elif len(row) == 5:
             rcpt, student_code, student_name, batch_name, head_name = row
+            batch_ay = None
         else:
             rcpt, student_code, student_name, batch_name = row
             head_name = "Tuition Fee"
+            batch_ay = None
         items.append(
             FeeReceiptListItem(
                 id=rcpt.id,
@@ -678,6 +688,7 @@ async def list_fee_receipts(
                 student_name=student_name,
                 batch_id=rcpt.batch_id,
                 batch_name=batch_name,
+                batch_academic_year=batch_ay,
                 fee_head_id=getattr(rcpt, "fee_head_id", None),
                 head_name=head_name or "Tuition Fee",
                 fee_month=rcpt.fee_month,
@@ -765,11 +776,7 @@ async def _create_single_receipt_in_tx(
 
     batch = preloaded_batch
     institute = preloaded_institute
-    effective_fee_month = (
-        f"{payload.payment_date.year:04d}-{payload.payment_date.month:02d}"
-        if not fee_head.is_monthly
-        else payload.fee_month
-    )
+    effective_fee_month = payload.fee_month
 
     if cleaned_idem_key is not None:
         existing_idem = (
@@ -784,7 +791,7 @@ async def _create_single_receipt_in_tx(
             same_payload = (
                 existing_idem.student_id == student.id
                 and getattr(existing_idem, "fee_head_id", fee_head.id) == fee_head.id
-                and (not fee_head.is_monthly or existing_idem.fee_month == effective_fee_month)
+                and existing_idem.fee_month == effective_fee_month
                 and _q(existing_idem.amount_paid) == paid_amount
                 and _q(
                     getattr(existing_idem, "discount_amount", Decimal("0.00"))
@@ -873,6 +880,7 @@ async def _create_single_receipt_in_tx(
                     student_name=student.full_name,
                     batch_id=existing_idem.batch_id,
                     batch_name=batch.batch_name,
+                    batch_academic_year=getattr(batch, "academic_year", None),
                     fee_head_id=getattr(existing_idem, "fee_head_id", fee_head.id),
                     head_name=fee_head.head_name,
                     fee_month=existing_idem.fee_month,
@@ -1061,7 +1069,7 @@ async def _create_single_receipt_in_tx(
             ).scalar_one_or_none()
             if latest_ov is None or not latest_ov.is_enrolled:
                 raise AppException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Student is not enrolled in this monthly fee head for the selected month.",
                     error_code="NOT_ENROLLED_IN_FEE_HEAD",
                 )
@@ -1165,6 +1173,7 @@ async def _create_single_receipt_in_tx(
         head_name=fee_head.head_name,
         is_monthly=fee_head.is_monthly,
         institute_type=getattr(institute, "institute_type", "tuition"),
+        batch_academic_year=getattr(batch, "academic_year", None),
         persist_to_disk=False,
     )
 
@@ -1195,6 +1204,7 @@ async def _create_single_receipt_in_tx(
             student_name=student.full_name,
             batch_id=receipt.batch_id,
             batch_name=batch.batch_name,
+            batch_academic_year=getattr(batch, "academic_year", None),
             fee_head_id=fee_head.id,
             head_name=fee_head.head_name,
             fee_month=receipt.fee_month,
@@ -1368,86 +1378,551 @@ async def create_bulk_fee_receipts(
             ).scalar_one_or_none()
             if assigned_match is None:
                 raise AppException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Student does not belong to your assigned classes.",
-                    error_code="FORBIDDEN",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Student not found in your assigned classes.",
+                    error_code="STUDENT_NOT_FOUND",
                 )
-
-        # Resolve all fee heads & reject duplicate (fee_head_id, fee_month) for monthly heads
-        resolved_heads: dict[UUID, tuple[_FeeHeadLike, bool]] = {}
-        seen_monthly_keys: set[tuple[UUID, str]] = set()
-        for item in payload.items:
-            if item.fee_head_id not in resolved_heads:
-                resolved_heads[item.fee_head_id] = await _resolve_fee_head(
-                    db, institute_id=actor.institute_id, fee_head_id=item.fee_head_id
-                )
-            fh, _ = resolved_heads[item.fee_head_id]
-            if fh.is_monthly:
-                key = (item.fee_head_id, item.fee_month)
-                if key in seen_monthly_keys:
-                    raise AppException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Duplicate (fee_head_id, fee_month) entry in bulk payment request.",
-                        error_code="DUPLICATE_BULK_FEE_ITEM",
-                    )
-                seen_monthly_keys.add(key)
 
         batch = (
             await db.execute(select(Batch).where(Batch.id == student.batch_id))
         ).scalar_one()
         institute = await get_institute_by_id(db, actor.institute_id)
 
-        created_receipts: list[FeeReceiptCreateResponse] = []
-        replay_flags: list[bool] = []
-        total_paid = Decimal("0.00")
+        # Phase 1a: Full derived-key replay check BEFORE any nextval() or insert (CR-3)
+        prefix = f"{cleaned_base_key}:"
+        prefix_rows = (
+            await db.execute(
+                select(FeeReceipt).where(
+                    FeeReceipt.institute_id == actor.institute_id,
+                    FeeReceipt.idempotency_key.startswith(prefix, autoescape=True),
+                )
+            )
+        ).scalars().all()
+        stored_by_index: dict[int, FeeReceipt] = {}
+        for r in prefix_rows:
+            if not isinstance(r, FeeReceipt) or not r.idempotency_key:
+                continue
+            if not r.idempotency_key.startswith(prefix):
+                continue
+            rem = r.idempotency_key[len(prefix) :]
+            if rem.isdigit():
+                stored_by_index[int(rem)] = r
+
+        # Resolve all fee heads (needed for both replay verification and Phase 1b validation)
+        resolved_heads: dict[UUID, tuple[_FeeHeadLike, bool]] = {}
+        for item in payload.items:
+            if item.fee_head_id not in resolved_heads:
+                resolved_heads[item.fee_head_id] = await _resolve_fee_head(
+                    db, institute_id=actor.institute_id, fee_head_id=item.fee_head_id
+                )
+
+        if stored_by_index:
+            expected_indices = set(range(len(payload.items)))
+            if set(stored_by_index.keys()) != expected_indices:
+                raise AppException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency key partially conflicts with an existing bulk payment.",
+                    error_code="IDEMPOTENCY_CONFLICT",
+                )
+            replay_receipts: list[FeeReceiptCreateResponse] = []
+            replay_total_paid = Decimal("0.00")
+            for idx, item in enumerate(payload.items):
+                stored = stored_by_index[idx]
+                fh, is_synthetic_head = resolved_heads[item.fee_head_id]
+                same_item = (
+                    stored.student_id == payload.student_id
+                    and getattr(stored, "fee_head_id", fh.id) == fh.id
+                    and stored.fee_month == item.fee_month
+                    and _q(stored.amount_paid) == _q(item.amount_paid)
+                    and _q(
+                        getattr(stored, "discount_amount", Decimal("0.00")) or Decimal("0.00")
+                    )
+                    == _q(item.discount_amount)
+                    and stored.payment_mode == payload.payment_mode
+                    and stored.payment_date == payload.payment_date
+                )
+                if not same_item:
+                    raise AppException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Idempotency key already used with a different payment payload.",
+                        error_code="IDEMPOTENCY_CONFLICT",
+                    )
+
+                if not fh.is_monthly:
+                    s_start_m, s_end_m, _, _, _ = academic_session_bounds(stored.fee_month)
+                    rep_rows = (
+                        await db.execute(
+                            select(FeeReceipt).where(
+                                FeeReceipt.institute_id == actor.institute_id,
+                                FeeReceipt.student_id == student.id,
+                                FeeReceipt.fee_head_id == fh.id,
+                                FeeReceipt.fee_month >= s_start_m,
+                                FeeReceipt.fee_month <= s_end_m,
+                                FeeReceipt.status != "Voided",
+                            )
+                        )
+                    ).scalars().all()
+                    valid_rep = [
+                        r
+                        for r in rep_rows
+                        if isinstance(r, FeeReceipt)
+                        and getattr(r, "fee_head_id", None) == fh.id
+                        and s_start_m <= r.fee_month <= s_end_m
+                        and r.status != "Voided"
+                    ]
+                else:
+                    rep_conds = [
+                        FeeReceipt.student_id == student.id,
+                        FeeReceipt.fee_month == stored.fee_month,
+                        FeeReceipt.status != "Voided",
+                    ]
+                    if not is_synthetic_head:
+                        rep_conds.append(FeeReceipt.fee_head_id == fh.id)
+                    rep_rows = (await db.execute(select(FeeReceipt).where(*rep_conds))).scalars().all()
+                    valid_rep = [
+                        r
+                        for r in rep_rows
+                        if isinstance(r, FeeReceipt)
+                        and r.fee_month == stored.fee_month
+                        and r.status != "Voided"
+                        and (is_synthetic_head or getattr(r, "fee_head_id", None) == fh.id)
+                    ]
+                if stored.status != "Voided" and all(
+                    getattr(r, "id", None) != stored.id for r in valid_rep
+                ):
+                    valid_rep.append(stored)
+                covered_tot = _q(
+                    sum(
+                        (
+                            r.amount_paid
+                            + (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00"))
+                            for r in valid_rep
+                        ),
+                        Decimal("0.00"),
+                    )
+                )
+                rep_balance = _q(max(Decimal("0.00"), _q(stored.amount_due) - covered_tot))
+                replay_total_paid += stored.amount_paid
+                replay_receipts.append(
+                    FeeReceiptCreateResponse(
+                        id=stored.id,
+                        receipt_no=stored.receipt_no,
+                        student_id=stored.student_id,
+                        student_code=student.student_code,
+                        student_name=student.full_name,
+                        batch_id=stored.batch_id,
+                        batch_name=batch.batch_name,
+                        batch_academic_year=getattr(batch, "academic_year", None),
+                        fee_head_id=getattr(stored, "fee_head_id", fh.id),
+                        head_name=fh.head_name,
+                        fee_month=stored.fee_month,
+                        idempotency_key=getattr(stored, "idempotency_key", None),
+                        amount_due=stored.amount_due,
+                        amount_paid=stored.amount_paid,
+                        discount_amount=_q(
+                            getattr(stored, "discount_amount", Decimal("0.00")) or Decimal("0.00")
+                        ),
+                        discount_reason=getattr(stored, "discount_reason", None),
+                        balance_remaining=rep_balance,
+                        payment_mode=cast(PaymentModeType, stored.payment_mode),
+                        transaction_ref_no=stored.transaction_ref_no,
+                        payment_date=stored.payment_date,
+                        status=cast(ReceiptStatusType, stored.status),
+                        remarks=stored.remarks,
+                        created_by=stored.created_by,
+                        updated_by=stored.updated_by,
+                        created_at=stored.created_at,
+                        updated_at=stored.updated_at,
+                    )
+                )
+
+            if response is not None:
+                response.status_code = status.HTTP_200_OK
+            return BulkFeeReceiptResponse(
+                student_id=student.id,
+                total_paid=_q(replay_total_paid),
+                receipt_count=len(replay_receipts),
+                receipts=replay_receipts,
+            )
+
+        # Phase 1b: Validate ALL items BEFORE any nextval() or insert (CR-3).
+        # Mirrors _create_single_receipt_in_tx; update test_single_vs_bulk_receipt_parity whenever either path changes.
+        seen_monthly_keys: set[tuple[UUID, str]] = set()
         in_tx_non_monthly_covered: dict[tuple[UUID, str], Decimal] = {}
+        planned_items: list[dict[str, object]] = []
 
         for idx, item in enumerate(payload.items):
-            suffix = f":{idx}"
-            item_idem_key = f"{cleaned_base_key}{suffix}"
-            cleaned_discount_reason = (
-                normalize_whitespace(item.discount_reason)
-                if item.discount_reason and item.discount_reason.strip()
-                else None
+            fh, is_synthetic_head = resolved_heads[item.fee_head_id]
+            if not fh.is_active:
+                raise AppException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Selected fee head is inactive.",
+                    error_code="INACTIVE_FEE_HEAD",
+                )
+            if actor.role == "teacher" and not is_synthetic_head:
+                perm_match = (
+                    await db.execute(
+                        select(TeacherFeeHeadPermission.id).where(
+                            TeacherFeeHeadPermission.institute_id == actor.institute_id,
+                            TeacherFeeHeadPermission.user_id == actor.id,
+                            TeacherFeeHeadPermission.fee_head_id == fh.id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if perm_match is None:
+                    raise AppException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You do not have permission to collect this fee head.",
+                        error_code="FORBIDDEN",
+                    )
+
+            if fh.is_monthly:
+                m_key = (item.fee_head_id, item.fee_month)
+                if m_key in seen_monthly_keys:
+                    raise AppException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Duplicate (fee_head_id, fee_month) entry in bulk payment request.",
+                        error_code="DUPLICATE_BULK_FEE_ITEM",
+                    )
+                seen_monthly_keys.add(m_key)
+
+            paid_amount = _q(item.amount_paid)
+            discount_amount = _q(item.discount_amount)
+            effective_fee_month = item.fee_month
+
+            if not fh.is_monthly:
+                sess_start_m, sess_end_m, _, sess_end_date, _ = academic_session_bounds(
+                    effective_fee_month
+                )
+                ov_rows_nm = (
+                    await db.execute(
+                        select(StudentFeeOverride)
+                        .where(
+                            StudentFeeOverride.institute_id == actor.institute_id,
+                            StudentFeeOverride.student_id == student.id,
+                            StudentFeeOverride.fee_head_id == fh.id,
+                            StudentFeeOverride.effective_from <= sess_end_date,
+                        )
+                        .order_by(
+                            StudentFeeOverride.effective_from.desc(),
+                            StudentFeeOverride.created_at.desc(),
+                        )
+                    )
+                ).scalars().all()
+                matching_ov_nm = [
+                    ov
+                    for ov in ov_rows_nm
+                    if isinstance(ov, StudentFeeOverride) and ov.fee_head_id == fh.id
+                ]
+                expected_amount = _resolve_non_monthly_expected_amount(
+                    matching_ov_nm,
+                    default_amount=fh.default_amount,
+                    session_end_date=sess_end_date,
+                )
+                if expected_amount <= Decimal("0.00"):
+                    raise AppException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Student is exempt from this fee head.",
+                        error_code="EXEMPT_FROM_FEE_HEAD",
+                    )
+                session_receipts = (
+                    await db.execute(
+                        select(FeeReceipt)
+                        .where(
+                            FeeReceipt.institute_id == actor.institute_id,
+                            FeeReceipt.student_id == student.id,
+                            FeeReceipt.fee_head_id == fh.id,
+                            FeeReceipt.fee_month >= sess_start_m,
+                            FeeReceipt.fee_month <= sess_end_m,
+                            FeeReceipt.status != "Voided",
+                        )
+                        .order_by(FeeReceipt.created_at.asc())
+                    )
+                ).scalars().all()
+                valid_sess_rcpts = [
+                    r
+                    for r in session_receipts
+                    if isinstance(r, FeeReceipt)
+                    and getattr(r, "fee_head_id", None) == fh.id
+                    and sess_start_m <= r.fee_month <= sess_end_m
+                    and r.status != "Voided"
+                ]
+                if not matching_ov_nm:
+                    expected_amount = resolve_non_monthly_session_due(
+                        matching_ov_nm,
+                        valid_sess_rcpts,
+                        session_end_date=sess_end_date,
+                        live_default_amount=fh.default_amount,
+                    )
+                db_covered = _q(
+                    sum(
+                        (
+                            r.amount_paid
+                            + (getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00"))
+                            for r in valid_sess_rcpts
+                        ),
+                        Decimal("0.00"),
+                    )
+                )
+                tx_key = (fh.id, sess_start_m)
+                extra_tx_covered = in_tx_non_monthly_covered.get(tx_key, Decimal("0.00"))
+                cumulative_covered = _q(max(db_covered, extra_tx_covered))
+                remaining_before = _q(max(Decimal("0.00"), expected_amount - cumulative_covered))
+                if remaining_before <= Decimal("0.00"):
+                    raise AppException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Fee for this student and academic session is already fully paid.",
+                        error_code="ALREADY_FULLY_PAID",
+                    )
+                if paid_amount + discount_amount > remaining_before:
+                    raise AppException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            f"Payment exceeds remaining balance of INR {remaining_before:,.2f} "
+                            f"for this fee head in the current academic session."
+                        ),
+                        error_code="OVERPAYMENT_EXCEEDS_BALANCE",
+                    )
+                new_covered = _q(cumulative_covered + paid_amount + discount_amount)
+                in_tx_non_monthly_covered[tx_key] = new_covered
+                amount_due = expected_amount
+                balance_remaining = _q(max(Decimal("0.00"), expected_amount - new_covered))
+                receipt_status = "Paid" if balance_remaining == Decimal("0.00") else "Partial"
+            else:
+                valid_conds = [
+                    FeeReceipt.student_id == student.id,
+                    FeeReceipt.fee_month == effective_fee_month,
+                    FeeReceipt.status != "Voided",
+                ]
+                if not is_synthetic_head:
+                    valid_conds.append(FeeReceipt.fee_head_id == fh.id)
+                existing_valid = (
+                    await db.execute(
+                        select(FeeReceipt).where(*valid_conds).order_by(FeeReceipt.created_at.asc())
+                    )
+                ).scalars().all()
+                if existing_valid:
+                    amount_due = _q(existing_valid[0].amount_due)
+                elif fh.is_system_default:
+                    hist_rows = (
+                        await db.execute(
+                            select(StudentFeeHistory)
+                            .where(
+                                StudentFeeHistory.institute_id == actor.institute_id,
+                                StudentFeeHistory.student_id == student.id,
+                            )
+                            .order_by(StudentFeeHistory.effective_from.asc())
+                        )
+                    ).scalars().all()
+                    resolved = resolve_month_amount_due(
+                        list(hist_rows),
+                        fee_month=effective_fee_month,
+                        fallback_amount=student.monthly_fee_amount,
+                    )
+                    amount_due = _q(resolved if resolved is not None else student.monthly_fee_amount)
+                else:
+                    month_first = month_first_day(effective_fee_month)
+                    latest_ov = (
+                        await db.execute(
+                            select(StudentFeeOverride)
+                            .where(
+                                StudentFeeOverride.institute_id == actor.institute_id,
+                                StudentFeeOverride.student_id == student.id,
+                                StudentFeeOverride.fee_head_id == fh.id,
+                                StudentFeeOverride.effective_from <= month_first,
+                            )
+                            .order_by(StudentFeeOverride.effective_from.desc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if latest_ov is None or not latest_ov.is_enrolled:
+                        raise AppException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="Student is not enrolled in this monthly fee head for the selected month.",
+                            error_code="NOT_ENROLLED_IN_FEE_HEAD",
+                        )
+                    amount_due = _q(latest_ov.amount)
+
+                total_paid_before = _q(sum((r.amount_paid for r in existing_valid), Decimal("0.00")))
+                total_disc_before = _q(
+                    sum(
+                        (
+                            getattr(r, "discount_amount", Decimal("0.00")) or Decimal("0.00")
+                            for r in existing_valid
+                        ),
+                        Decimal("0.00"),
+                    )
+                )
+                remaining_before = _q(amount_due - (total_paid_before + total_disc_before))
+                if remaining_before <= Decimal("0.00"):
+                    raise AppException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Fee for this student and fee_month is already fully paid.",
+                        error_code="ALREADY_FULLY_PAID",
+                    )
+                if paid_amount + discount_amount > remaining_before:
+                    raise AppException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="amount_paid + discount_amount exceeds remaining balance for (student_id, fee_month).",
+                        error_code="OVERPAYMENT_EXCEEDS_BALANCE",
+                    )
+                balance_remaining = _q(remaining_before - (paid_amount + discount_amount))
+                receipt_status = "Paid" if balance_remaining == Decimal("0.00") else "Partial"
+
+            planned_items.append(
+                {
+                    "idx": idx,
+                    "fh": fh,
+                    "effective_fee_month": effective_fee_month,
+                    "item_idem_key": f"{cleaned_base_key}:{idx}",
+                    "amount_due": amount_due,
+                    "paid_amount": paid_amount,
+                    "discount_amount": discount_amount,
+                    "cleaned_discount_reason": (
+                        normalize_whitespace(item.discount_reason)
+                        if item.discount_reason and item.discount_reason.strip()
+                        else None
+                    ),
+                    "balance_remaining": balance_remaining,
+                    "receipt_status": receipt_status,
+                }
             )
-            single_req = FeeReceiptCreateRequest(
-                student_id=payload.student_id,
-                fee_head_id=item.fee_head_id,
+
+        # Phase 2: Allocate nextval('receipt_no_seq') and insert ALL validated rows
+        created_receipts: list[FeeReceiptCreateResponse] = []
+        total_paid = Decimal("0.00")
+        now = now_ist()
+
+        for plan in planned_items:
+            fh = cast(_FeeHeadLike, plan["fh"])
+            eff_month = cast(str, plan["effective_fee_month"])
+            item_idem_key = cast(str, plan["item_idem_key"])
+            amount_due = cast(Decimal, plan["amount_due"])
+            paid_amount = cast(Decimal, plan["paid_amount"])
+            discount_amount = cast(Decimal, plan["discount_amount"])
+            cleaned_discount_reason = cast(str | None, plan["cleaned_discount_reason"])
+            balance_remaining = cast(Decimal, plan["balance_remaining"])
+            receipt_status = cast(str, plan["receipt_status"])
+
+            seq_val = (await db.execute(text("SELECT nextval('receipt_no_seq')"))).scalar_one()
+            receipt_no = f"RCPT-{eff_month.replace('-', '')}-{int(seq_val):05d}"
+
+            receipt = FeeReceipt(
+                institute_id=actor.institute_id,
+                receipt_no=receipt_no,
+                student_id=student.id,
+                batch_id=student.batch_id,
+                fee_head_id=fh.id,
+                fee_month=eff_month,
                 idempotency_key=item_idem_key,
-                fee_month=item.fee_month,
-                amount_paid=item.amount_paid,
-                discount_amount=item.discount_amount,
+                amount_due=amount_due,
+                amount_paid=paid_amount,
+                discount_amount=discount_amount,
                 discount_reason=cleaned_discount_reason,
                 payment_mode=payload.payment_mode,
                 transaction_ref_no=cleaned_ref,
                 payment_date=payload.payment_date,
+                status=receipt_status,
                 remarks=cleaned_remarks,
+                pdf_storage_key=None,
+                void_reason=None,
+                voided_by=None,
+                voided_at=None,
+                created_by=actor.id,
+                updated_by=actor.id,
+                created_at=now,
+                updated_at=now,
             )
-            receipt_resp, batch, institute, item_is_replay = await _create_single_receipt_in_tx(
+            db.add(receipt)
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                err_text = str(getattr(exc, "orig", exc))
+                if "uq_fee_receipts_inst_idempotency" in err_text:
+                    raise AppException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Idempotency key already used with a different payment payload.",
+                        error_code="IDEMPOTENCY_CONFLICT",
+                    ) from exc
+                raise
+
+            generate_fee_receipt_pdf(
+                receipt_id=receipt.id,
+                receipt_no=receipt.receipt_no,
+                institute_name=institute.institute_name,
+                institute_address=institute.address,
+                institute_phone=institute.phone,
+                institute_upi_id=institute.upi_id,
+                student_name=student.full_name,
+                student_code=student.student_code,
+                batch_name=batch.batch_name,
+                fee_month=receipt.fee_month,
+                amount_due=receipt.amount_due,
+                amount_paid=receipt.amount_paid,
+                balance_remaining=balance_remaining,
+                payment_mode=receipt.payment_mode,
+                transaction_ref_no=receipt.transaction_ref_no,
+                payment_date=receipt.payment_date.isoformat(),
+                status_value=receipt.status,
+                remarks=receipt.remarks,
+                discount_amount=receipt.discount_amount,
+                discount_reason=receipt.discount_reason,
+                head_name=fh.head_name,
+                is_monthly=fh.is_monthly,
+                institute_type=getattr(institute, "institute_type", "tuition"),
+                batch_academic_year=getattr(batch, "academic_year", None),
+                persist_to_disk=False,
+            )
+
+            add_audit_log(
                 db,
                 actor=actor,
-                student=student,
-                payload=single_req,
-                cleaned_ref=cleaned_ref,
-                cleaned_remarks=cleaned_remarks,
-                cleaned_discount_reason=cleaned_discount_reason,
-                preloaded_batch=batch,
-                preloaded_institute=institute,
-                preloaded_fee_head=resolved_heads[item.fee_head_id],
-                in_tx_non_monthly_covered=in_tx_non_monthly_covered,
+                entity_type="fee_receipt",
+                entity_id=receipt.id,
+                action="CREATE",
+                metadata={
+                    "receipt_no": receipt.receipt_no,
+                    "student_id": str(receipt.student_id),
+                    "fee_head_id": str(fh.id),
+                    "fee_month": receipt.fee_month,
+                    "amount_paid": str(receipt.amount_paid),
+                    "discount_amount": str(receipt.discount_amount),
+                    "status": receipt.status,
+                    "payment_mode": receipt.payment_mode,
+                },
             )
-            created_receipts.append(receipt_resp)
-            replay_flags.append(item_is_replay)
-            total_paid += receipt_resp.amount_paid
 
-        if any(replay_flags) and not all(replay_flags):
-            raise AppException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Idempotency key partially conflicts with an existing bulk payment.",
-                error_code="IDEMPOTENCY_CONFLICT",
+            total_paid += receipt.amount_paid
+            created_receipts.append(
+                FeeReceiptCreateResponse(
+                    id=receipt.id,
+                    receipt_no=receipt.receipt_no,
+                    student_id=receipt.student_id,
+                    student_code=student.student_code,
+                    student_name=student.full_name,
+                    batch_id=receipt.batch_id,
+                    batch_name=batch.batch_name,
+                    batch_academic_year=getattr(batch, "academic_year", None),
+                    fee_head_id=fh.id,
+                    head_name=fh.head_name,
+                    fee_month=receipt.fee_month,
+                    idempotency_key=receipt.idempotency_key,
+                    amount_due=receipt.amount_due,
+                    amount_paid=receipt.amount_paid,
+                    discount_amount=receipt.discount_amount,
+                    discount_reason=receipt.discount_reason,
+                    balance_remaining=balance_remaining,
+                    payment_mode=cast(PaymentModeType, receipt.payment_mode),
+                    transaction_ref_no=receipt.transaction_ref_no,
+                    payment_date=receipt.payment_date,
+                    status=cast(ReceiptStatusType, receipt.status),
+                    remarks=receipt.remarks,
+                    created_by=receipt.created_by,
+                    updated_by=receipt.updated_by,
+                    created_at=receipt.created_at,
+                    updated_at=receipt.updated_at,
+                )
             )
-        if all(replay_flags) and response is not None:
-            response.status_code = status.HTTP_200_OK
 
     return BulkFeeReceiptResponse(
         student_id=student.id,
@@ -1755,6 +2230,7 @@ async def get_fee_receipt_pdf(
         head_name=head_name,
         is_monthly=is_monthly,
         institute_type=getattr(institute, "institute_type", "tuition"),
+        batch_academic_year=getattr(batch, "academic_year", None),
         persist_to_disk=False,
     )
     return pdf_bytes, receipt.receipt_no
@@ -1980,6 +2456,7 @@ async def get_bulk_fee_receipt_pdf(
         student_name=student.full_name,
         student_code=student.student_code,
         batch_name=batch.batch_name,
+        batch_academic_year=getattr(batch, "academic_year", None),
         payment_date=latest_payment_date.isoformat(),
         payment_mode=", ".join(modes),
         transaction_ref_no=", ".join(refs) if refs else None,
@@ -2059,7 +2536,7 @@ async def get_fee_reminder_link(
             session_end_date=sess_end_date,
             live_default_amount=None,
         )
-        period_text = f"Session: {sess_label} ({target_head.head_name})"
+        period_text = f"{target_head.head_name} (Session: {sess_label})"
     else:
         rem_conds = [
             FeeReceipt.student_id == student.id,
@@ -2136,9 +2613,7 @@ async def get_fee_reminder_link(
                         error_code="NO_BALANCE_DUE",
                     )
                 amount_due = _q(latest_ov.amount)
-        period_text = (
-            fee_month if target_head.is_system_default else f"{fee_month} ({target_head.head_name})"
-        )
+        period_text = f"{target_head.head_name} ({format_fee_month(fee_month)})"
 
     total_paid = _q(sum((r.amount_paid for r in valid_receipts), Decimal("0.00")))
     total_discount = _q(
@@ -2167,6 +2642,7 @@ async def get_fee_reminder_link(
     return FeeReminderLinkResponse(
         student_id=student.id,
         student_name=student.full_name,
+        fee_head_name=target_head.head_name,
         fee_month=fee_month,
         pending_amount=pending_amount,
         upi_id=institute.upi_id,
@@ -2210,14 +2686,14 @@ async def get_prior_dues(
 
     student_rows = (
         await db.execute(
-            select(Student, Batch.batch_name)
+            select(Student, Batch.batch_name, Batch.academic_year)
             .join(Batch, Student.batch_id == Batch.id)
             .where(*conditions)
             .order_by(Student.student_code.asc(), Student.full_name.asc())
         )
     ).all()
 
-    student_ids = [stu.id for stu, _ in student_rows]
+    student_ids = [row[0].id for row in student_rows]
     receipts_by_stu_month: dict[tuple[UUID, str], list[FeeReceipt]] = defaultdict(list)
     history_by_student: dict[UUID, list[StudentFeeHistory]] = defaultdict(list)
     non_billing_set: set[tuple[UUID | None, str]] = set()
@@ -2270,7 +2746,9 @@ async def get_prior_dues(
 
     items: list[PriorDueStudentItem] = []
     total_prior_due = Decimal("0.00")
-    for stu, batch_name in student_rows:
+    for row in student_rows:
+        stu, batch_name = row[0], row[1]
+        batch_ay = row[2] if len(row) > 2 else None
         overdue_months: list[str] = []
         stu_prior_due = Decimal("0.00")
         stu_hist = history_by_student.get(stu.id, [])
@@ -2314,6 +2792,7 @@ async def get_prior_dues(
                     full_name=stu.full_name,
                     batch_id=stu.batch_id,
                     batch_name=batch_name,
+                    batch_academic_year=batch_ay,
                     prior_due_amount=stu_prior_due,
                     overdue_months=overdue_months,
                 )

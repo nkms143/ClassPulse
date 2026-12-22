@@ -4,6 +4,7 @@ import calendar
 import logging
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import cast
 from uuid import UUID
 
 from fastapi import status
@@ -31,6 +32,7 @@ from app.schemas.student import (
     StudentDetailResponse,
     StudentListItem,
     StudentListResponse,
+    StudentStatusType,
     StudentUpdateRequest,
     StudentUpdateResponse,
 )
@@ -111,7 +113,7 @@ async def list_students(
     total = (await db.execute(select(func.count(Student.id)).where(*conditions))).scalar_one()
 
     stmt = (
-        select(Student, Batch.batch_name)
+        select(Student, Batch.batch_name, Batch.academic_year)
         .join(Batch, Student.batch_id == Batch.id)
         .where(*conditions)
         .order_by(Student.created_at.desc(), Student.full_name.asc())
@@ -122,22 +124,23 @@ async def list_students(
 
     items = [
         StudentListItem(
-            id=student.id,
-            student_code=student.student_code,
-            full_name=student.full_name,
-            parent_name=student.parent_name,
-            parent_whatsapp=student.parent_whatsapp,
-            batch_id=student.batch_id,
-            batch_name=batch_name,
-            monthly_fee_amount=student.monthly_fee_amount,
-            billing_cycle_day=student.billing_cycle_day,
-            date_of_birth=getattr(student, "date_of_birth", None),
-            enrollment_date=student.enrollment_date,
-            status=student.status,
-            created_at=student.created_at,
-            updated_at=student.updated_at,
+            id=row[0].id,
+            student_code=row[0].student_code,
+            full_name=row[0].full_name,
+            parent_name=row[0].parent_name,
+            parent_whatsapp=row[0].parent_whatsapp,
+            batch_id=row[0].batch_id,
+            batch_name=row[1],
+            batch_academic_year=row[2] if len(row) > 2 else None,
+            monthly_fee_amount=row[0].monthly_fee_amount,
+            billing_cycle_day=row[0].billing_cycle_day,
+            date_of_birth=getattr(row[0], "date_of_birth", None),
+            enrollment_date=row[0].enrollment_date,
+            status=row[0].status,
+            created_at=row[0].created_at,
+            updated_at=row[0].updated_at,
         )
-        for student, batch_name in rows
+        for row in rows
     ]
     return StudentListResponse(items=items, total=total, page=page, page_size=page_size)
 
@@ -148,7 +151,7 @@ async def get_student_detail(
     """Fetch single student detail with batch name scoped to institute_id (API-012)."""
     row = (
         await db.execute(
-            select(Student, Batch.batch_name)
+            select(Student, Batch.batch_name, Batch.academic_year)
             .join(Batch, Student.batch_id == Batch.id)
             .where(Student.id == student_id, Student.institute_id == institute_id)
         )
@@ -159,7 +162,8 @@ async def get_student_detail(
             detail="Student not found.",
             error_code="STUDENT_NOT_FOUND",
         )
-    student, batch_name = row
+    student, batch_name = row[0], row[1]
+    batch_ay = row[2] if len(row) > 2 else None
     return StudentDetailResponse(
         id=student.id,
         student_code=student.student_code,
@@ -168,10 +172,11 @@ async def get_student_detail(
         parent_whatsapp=student.parent_whatsapp,
         batch_id=student.batch_id,
         batch_name=batch_name,
+        batch_academic_year=batch_ay,
         monthly_fee_amount=student.monthly_fee_amount,
         billing_cycle_day=student.billing_cycle_day,
         enrollment_date=student.enrollment_date,
-        status=student.status,
+        status=cast(StudentStatusType, student.status),
         created_by=student.created_by,
         updated_by=student.updated_by,
         created_at=student.created_at,
@@ -305,10 +310,11 @@ async def create_student(
         parent_whatsapp=student.parent_whatsapp,
         batch_id=student.batch_id,
         batch_name=batch.batch_name,
+        batch_academic_year=getattr(batch, "academic_year", None),
         monthly_fee_amount=student.monthly_fee_amount,
         billing_cycle_day=student.billing_cycle_day,
         enrollment_date=student.enrollment_date,
-        status=student.status,
+        status=cast(StudentStatusType, student.status),
         created_by=student.created_by,
         updated_by=student.updated_by,
         created_at=student.created_at,
@@ -503,10 +509,11 @@ async def update_student(
         parent_whatsapp=student.parent_whatsapp,
         batch_id=student.batch_id,
         batch_name=batch.batch_name,
+        batch_academic_year=getattr(batch, "academic_year", None),
         monthly_fee_amount=student.monthly_fee_amount,
         billing_cycle_day=student.billing_cycle_day,
         enrollment_date=student.enrollment_date,
-        status=student.status,
+        status=cast(StudentStatusType, student.status),
         updated_by=student.updated_by,
         updated_at=student.updated_at,
     )
@@ -529,7 +536,7 @@ async def list_student_birthdays(
 
     rows = (
         await db.execute(
-            select(Student, Batch.batch_name)
+            select(Student, Batch.batch_name, Batch.academic_year)
             .join(Batch, Student.batch_id == Batch.id)
             .where(
                 Student.institute_id == institute_id,
@@ -541,7 +548,9 @@ async def list_student_birthdays(
     ).all()
 
     items: list[StudentBirthdayItem] = []
-    for stu, batch_name in rows:
+    for row in rows:
+        stu, batch_name = row[0], row[1]
+        batch_ay = row[2] if len(row) > 2 else None
         dob = stu.date_of_birth
         if dob is None:
             continue
@@ -558,6 +567,7 @@ async def list_student_birthdays(
                     parent_whatsapp=stu.parent_whatsapp,
                     batch_id=stu.batch_id,
                     batch_name=batch_name,
+                    batch_academic_year=batch_ay,
                     date_of_birth=dob,
                     birthday_date=bday,
                     turns_age=bday.year - dob.year,
@@ -614,7 +624,7 @@ async def list_message_recipients(
 
     rows = (
         await db.execute(
-            select(Student, Batch.batch_name)
+            select(Student, Batch.batch_name, Batch.academic_year)
             .join(Batch, Student.batch_id == Batch.id)
             .where(*conditions)
             .order_by(Student.status.asc(), Student.student_code.asc(), Student.full_name.asc())
@@ -623,16 +633,17 @@ async def list_message_recipients(
 
     items = [
         MessageRecipientItem(
-            student_id=stu.id,
-            student_code=stu.student_code,
-            full_name=stu.full_name,
-            parent_name=stu.parent_name,
-            parent_whatsapp=stu.parent_whatsapp,
-            batch_id=stu.batch_id,
-            batch_name=batch_name,
-            status=stu.status,
+            student_id=row[0].id,
+            student_code=row[0].student_code,
+            full_name=row[0].full_name,
+            parent_name=row[0].parent_name,
+            parent_whatsapp=row[0].parent_whatsapp,
+            batch_id=row[0].batch_id,
+            batch_name=row[1],
+            batch_academic_year=row[2] if len(row) > 2 else None,
+            status=row[0].status,
         )
-        for stu, batch_name in rows
+        for row in rows
     ]
 
     if items and message_type and context_key:

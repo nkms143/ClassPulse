@@ -1,6 +1,7 @@
 """Daily attendance marking, log viewing, and WhatsApp absent alert service (REQ-006, REQ-007, REQ-008, REQ-015)."""
 
 from datetime import date, timedelta
+from typing import cast
 from uuid import UUID
 
 from fastapi import status
@@ -24,6 +25,7 @@ from app.schemas.attendance import (
     AttendanceListResponse,
     AttendanceSheetResponse,
     AttendanceSheetStudentItem,
+    AttendanceStatusType,
 )
 from app.services.audit_service import add_audit_log
 
@@ -119,7 +121,7 @@ async def get_attendance_sheet(
                 parent_whatsapp=st.parent_whatsapp,
                 attendance_id=att.id if att else None,
                 attendance_code=att.attendance_code if att else None,
-                status=att.status if att else "Present",
+                status=cast(AttendanceStatusType, att.status if att else "Present"),
                 is_saved=att is not None,
                 alert_sent=att.alert_sent if att else False,
             )
@@ -128,6 +130,7 @@ async def get_attendance_sheet(
     return AttendanceSheetResponse(
         batch_id=batch.id,
         batch_name=batch.batch_name,
+        batch_academic_year=getattr(batch, "academic_year", None),
         attendance_date=attendance_date,
         is_editable=is_editable,
         students=items,
@@ -295,7 +298,7 @@ async def bulk_upsert_attendance(
                     student_id=att.student_id,
                     student_code=st.student_code,
                     full_name=st.full_name,
-                    status=att.status,
+                    status=cast(AttendanceStatusType, att.status),
                     alert_sent=att.alert_sent,
                     marked_by=att.marked_by,
                     updated_at=att.updated_at,
@@ -374,6 +377,7 @@ async def list_attendance_logs(
             Student.full_name,
             Student.parent_whatsapp,
             User.full_name.label("marked_by_name"),
+            Batch.academic_year,
         )
         .join(Batch, Attendance.batch_id == Batch.id)
         .join(Student, Attendance.student_id == Student.id)
@@ -387,23 +391,24 @@ async def list_attendance_logs(
 
     items = [
         AttendanceListItem(
-            id=att.id,
-            attendance_code=att.attendance_code,
-            attendance_date=att.attendance_date,
-            batch_id=att.batch_id,
-            batch_name=batch_name,
-            student_id=att.student_id,
-            student_code=student_code,
-            student_name=student_name,
-            parent_whatsapp=parent_whatsapp,
-            status=att.status,
-            marked_by=att.marked_by,
-            marked_by_name=marked_by_name,
-            alert_sent=att.alert_sent,
-            alert_sent_at=att.alert_sent_at,
-            updated_at=att.updated_at,
+            id=row[0].id,
+            attendance_code=row[0].attendance_code,
+            attendance_date=row[0].attendance_date,
+            batch_id=row[0].batch_id,
+            batch_name=row[1],
+            batch_academic_year=row[6] if len(row) > 6 else None,
+            student_id=row[0].student_id,
+            student_code=row[2],
+            student_name=row[3],
+            parent_whatsapp=row[4],
+            status=row[0].status,
+            marked_by=row[0].marked_by,
+            marked_by_name=row[5],
+            alert_sent=row[0].alert_sent,
+            alert_sent_at=row[0].alert_sent_at,
+            updated_at=row[0].updated_at,
         )
-        for att, batch_name, student_code, student_name, parent_whatsapp, marked_by_name in rows
+        for row in rows
     ]
     return AttendanceListResponse(items=items, total=total, page=page, page_size=page_size)
 

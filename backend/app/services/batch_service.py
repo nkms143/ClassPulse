@@ -4,14 +4,18 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.utils import normalize_name, normalize_whitespace, now_ist
+from app.models.attendance import Attendance
 from app.models.batch import Batch
+from app.models.exam import Exam
+from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
+from app.models.rollover import StudentPromotion
 from app.models.student import Student
 from app.models.teacher_assignment import TeacherClassAssignment
 from app.models.user import User
@@ -76,6 +80,7 @@ async def list_batches(
                 batch_name=batch.batch_name,
                 schedule_description=batch.schedule_description,
                 academic_year=getattr(batch, "academic_year", None),
+                batch_academic_year=getattr(batch, "academic_year", None),
                 is_active=batch.is_active,
                 active_student_count=int(active_count),
                 created_at=batch.created_at,
@@ -91,6 +96,7 @@ async def list_batches(
             batch_name=batch.batch_name,
             schedule_description=batch.schedule_description,
             academic_year=getattr(batch, "academic_year", None),
+            batch_academic_year=getattr(batch, "academic_year", None),
             default_monthly_fee=batch.default_monthly_fee,
             is_active=batch.is_active,
             active_student_count=int(active_count),
@@ -116,25 +122,36 @@ async def create_batch(
 
     try:
         async with db.begin():
-            if payload.default_monthly_fee <= Decimal("0.00"):
-                inst_type = (
-                    await db.execute(
-                        select(Institute.institute_type).where(Institute.id == actor.institute_id)
-                    )
-                ).scalar_one_or_none()
-                if inst_type != "school":
-                    raise AppException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail="Monthly fee must be greater than 0 in tuition mode",
-                        error_code="VALIDATION_ERROR",
-                    )
+            inst_type = (
+                await db.execute(
+                    select(Institute.institute_type).where(Institute.id == actor.institute_id)
+                )
+            ).scalar_one_or_none()
+            if inst_type == "school" and payload.academic_year is None:
+                raise AppException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="academic_year is required in school mode.",
+                    error_code="VALIDATION_ERROR",
+                )
+            if payload.default_monthly_fee <= Decimal("0.00") and inst_type != "school":
+                raise AppException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Monthly fee must be greater than 0 in tuition mode",
+                    error_code="VALIDATION_ERROR",
+                )
 
+            year_cond = (
+                Batch.academic_year.is_(None)
+                if payload.academic_year is None
+                else Batch.academic_year == payload.academic_year
+            )
             existing = (
                 await db.execute(
                     select(Batch.id).where(
                         Batch.institute_id == actor.institute_id,
                         func.lower(func.regexp_replace(func.btrim(Batch.batch_name), r"\s+", " ", "g"))
                         == norm_name,
+                        year_cond,
                     )
                 )
             ).scalar_one_or_none()
@@ -151,6 +168,7 @@ async def create_batch(
                 batch_name=cleaned_name,
                 schedule_description=cleaned_sched,
                 default_monthly_fee=payload.default_monthly_fee,
+                academic_year=payload.academic_year,
                 is_active=True,
                 created_by=actor.id,
                 updated_by=actor.id,
@@ -220,10 +238,85 @@ async def update_batch(
 
             action = "UPDATE"
             changed_fields: list[str] = []
+            target_academic_year = batch.academic_year
+
+            if "academic_year" in payload.model_fields_set:
+                if payload.academic_year is None:
+                    inst_type = (
+                        await db.execute(
+                            select(Institute.institute_type).where(Institute.id == actor.institute_id)
+                        )
+                    ).scalar_one_or_none()
+                    if inst_type == "school":
+                        raise AppException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail="academic_year is required in school mode.",
+                            error_code="VALIDATION_ERROR",
+                        )
+                if payload.academic_year != batch.academic_year:
+                    has_history = any(
+                        [
+                            (
+                                await db.execute(
+                                    select(Student.id).where(Student.batch_id == batch_id).limit(1)
+                                )
+                            ).scalar_one_or_none()
+                            is not None,
+                            (
+                                await db.execute(
+                                    select(FeeReceipt.id)
+                                    .where(FeeReceipt.batch_id == batch_id)
+                                    .limit(1)
+                                )
+                            ).scalar_one_or_none()
+                            is not None,
+                            (
+                                await db.execute(
+                                    select(Attendance.id)
+                                    .where(Attendance.batch_id == batch_id)
+                                    .limit(1)
+                                )
+                            ).scalar_one_or_none()
+                            is not None,
+                            (
+                                await db.execute(
+                                    select(Exam.id).where(Exam.batch_id == batch_id).limit(1)
+                                )
+                            ).scalar_one_or_none()
+                            is not None,
+                            (
+                                await db.execute(
+                                    select(StudentPromotion.id)
+                                    .where(
+                                        or_(
+                                            StudentPromotion.from_batch_id == batch_id,
+                                            StudentPromotion.to_batch_id == batch_id,
+                                        )
+                                    )
+                                    .limit(1)
+                                )
+                            ).scalar_one_or_none()
+                            is not None,
+                        ]
+                    )
+                    if has_history:
+                        raise AppException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="Cannot change academic_year for a batch with historical records.",
+                            error_code="ACADEMIC_YEAR_LOCKED",
+                        )
+                    batch.academic_year = payload.academic_year
+                    target_academic_year = payload.academic_year
+                    changed_fields.append("academic_year")
 
             if payload.batch_name is not None:
                 cleaned_name = normalize_whitespace(payload.batch_name)
                 norm_name = normalize_name(cleaned_name)
+                year_cond = (
+                    Batch.academic_year.is_(None)
+                    if target_academic_year is None
+                    else Batch.academic_year == target_academic_year
+                )
                 conflict = (
                     await db.execute(
                         select(Batch.id).where(
@@ -233,6 +326,7 @@ async def update_batch(
                                 func.regexp_replace(func.btrim(Batch.batch_name), r"\s+", " ", "g")
                             )
                             == norm_name,
+                            year_cond,
                         )
                     )
                 ).scalar_one_or_none()

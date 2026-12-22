@@ -28,6 +28,7 @@ class StudentListItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
     date_of_birth: date | None = None
@@ -56,6 +57,7 @@ class StudentDetailResponse(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
     date_of_birth: date | None = None
@@ -124,6 +126,7 @@ class StudentCreateResponse(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
     date_of_birth: date | None = None
@@ -198,6 +201,7 @@ class StudentUpdateResponse(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     monthly_fee_amount: MoneyDecimal
     billing_cycle_day: int
     date_of_birth: date | None = None
@@ -217,6 +221,7 @@ class StudentBirthdayItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     date_of_birth: date
     birthday_date: date
     turns_age: int
@@ -241,6 +246,7 @@ class MessageRecipientItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     status: StudentStatusType
     last_sent_at: datetime | None = None
 

@@ -17,6 +17,7 @@ class PresentOrLateStudentItem(BaseModel):
     student_code: str
     full_name: str
     batch_name: str
+    batch_academic_year: str | None = None
     status: Literal["Present", "Late"]
 
 
@@ -29,6 +30,7 @@ class AbsentStudentItem(BaseModel):
     full_name: str
     parent_whatsapp: str
     batch_name: str
+    batch_academic_year: str | None = None
     alert_sent: bool
 
 
@@ -37,6 +39,7 @@ class UnmarkedBatchItem(BaseModel):
 
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     active_student_count: int
 
 
@@ -83,9 +86,12 @@ class OverdueStudentItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     fee_head_id: UUID | None = None
     head_name: str = "Tuition Fee"
+    fee_head_name: str = "Tuition Fee"
     is_monthly: bool = True
+    academic_year: str | None = None
     fee_month: str
     due_date: date
     days_overdue: int
@@ -104,5 +110,6 @@ class DashboardSummaryResponse(BaseModel):
     today_attendance: TodayAttendanceSummary
     current_month_fees: CurrentMonthFeesSummary
     overdue_students: list[OverdueStudentItem]
+    institute_upi_id: str | None = None
     overdue_amount: MoneyDecimal
     all_time_pending_amount: MoneyDecimal

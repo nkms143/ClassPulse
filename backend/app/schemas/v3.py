@@ -219,6 +219,7 @@ class TeacherClassItem(BaseModel):
     id: UUID
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     is_primary: bool
     is_active: bool
     created_at: datetime
@@ -251,6 +252,7 @@ class TeacherClassReplacedItem(BaseModel):
     id: UUID
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     is_primary: bool
 
 
@@ -320,6 +322,7 @@ class TeacherAssignedClassItem(BaseModel):
 
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     is_primary: bool
     active_student_count: int
     today_present_count: int
@@ -360,6 +363,7 @@ class TeacherStudentItem(BaseModel):
     parent_whatsapp: str
     batch_id: UUID
     batch_name: str
+    batch_academic_year: str | None = None
     status: StudentStatusType
     permitted_fee_balances: list[TeacherPermittedFeeBalance] | None = None
 
