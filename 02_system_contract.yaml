@@ -1682,7 +1682,7 @@ api_endpoints:
 
   - id: "API-008"
     maps_to_req: ["REQ-003", "REQ-004", "REQ-006"]
-    maps_to_edge: ["EDGE-016", "EDGE-023", "EDGE-029"]
+    maps_to_edge: ["EDGE-016", "EDGE-023", "EDGE-029", "EDGE-050"]
     method: "GET"
     path: "/api/v1/batches"
     auth_required: true
@@ -1763,7 +1763,7 @@ api_endpoints:
 
   - id: "API-010"
     maps_to_req: ["REQ-003", "REQ-015"]
-    maps_to_edge: ["EDGE-009"]
+    maps_to_edge: ["EDGE-009", "EDGE-048"]
     method: "PATCH"
     path: "/api/v1/batches/{batch_id}"
     auth_required: true
@@ -1813,7 +1813,7 @@ api_endpoints:
 
   - id: "API-011"
     maps_to_req: ["REQ-004", "REQ-005", "REQ-016"]
-    maps_to_edge: ["EDGE-016"]
+    maps_to_edge: ["EDGE-016", "EDGE-050"]
     method: "GET"
     path: "/api/v1/students"
     auth_required: true
@@ -1871,7 +1871,7 @@ api_endpoints:
 
   - id: "API-012"
     maps_to_req: ["REQ-004", "REQ-005"]
-    maps_to_edge: []
+    maps_to_edge: ["EDGE-050"]
     method: "GET"
     path: "/api/v1/students/{student_id}"
     auth_required: true
@@ -2239,7 +2239,7 @@ api_endpoints:
 
   - id: "API-019"
     maps_to_req: ["REQ-009", "REQ-012", "REQ-013", "REQ-016"]
-    maps_to_edge: ["EDGE-012", "EDGE-016", "EDGE-037", "EDGE-038"]
+    maps_to_edge: ["EDGE-012", "EDGE-016", "EDGE-037", "EDGE-038", "EDGE-050"]
     method: "GET"
     path: "/api/v1/fees/ledger"
     auth_required: true
@@ -2334,7 +2334,7 @@ api_endpoints:
 
   - id: "API-020"
     maps_to_req: ["REQ-009", "REQ-010", "REQ-016"]
-    maps_to_edge: []
+    maps_to_edge: ["EDGE-050"]
     method: "GET"
     path: "/api/v1/fees/receipts"
     auth_required: true
@@ -2420,7 +2420,7 @@ api_endpoints:
 
   - id: "API-021"
     maps_to_req: ["REQ-009", "REQ-011", "REQ-015"]
-    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-006", "EDGE-008", "EDGE-011", "EDGE-013", "EDGE-023", "EDGE-025", "EDGE-026", "EDGE-031", "EDGE-032", "EDGE-037", "EDGE-038", "EDGE-041"]
+    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-006", "EDGE-008", "EDGE-011", "EDGE-013", "EDGE-023", "EDGE-025", "EDGE-026", "EDGE-031", "EDGE-032", "EDGE-037", "EDGE-038", "EDGE-041", "EDGE-047"]
     method: "POST"
     path: "/api/v1/fees/receipts"
     auth_required: true
@@ -2654,7 +2654,7 @@ api_endpoints:
 
   - id: "API-028"
     maps_to_req: ["REQ-013", "REQ-016"]
-    maps_to_edge: ["EDGE-012", "EDGE-016", "EDGE-037"]
+    maps_to_edge: ["EDGE-012", "EDGE-016", "EDGE-037", "EDGE-049", "EDGE-050"]
     method: "GET"
     path: "/api/v1/dashboard/summary"
     auth_required: true
@@ -3204,7 +3204,7 @@ api_endpoints:
 
   - id: "API-039"
     maps_to_req: ["REQ-009", "REQ-013", "REQ-016"]
-    maps_to_edge: ["EDGE-012", "EDGE-017"]
+    maps_to_edge: ["EDGE-012", "EDGE-017", "EDGE-050"]
     method: "GET"
     path: "/api/v1/fees/prior-dues"
     auth_required: true
@@ -3381,7 +3381,7 @@ api_endpoints:
 
   - id: "API-044"
     maps_to_req: ["REQ-016", "REQ-022"]
-    maps_to_edge: ["EDGE-017"]
+    maps_to_edge: ["EDGE-017", "EDGE-050"]
     method: "GET"
     path: "/api/v1/exams"
     auth_required: true
@@ -4363,7 +4363,7 @@ api_endpoints:
 
   - id: "API-067"
     maps_to_req: ["REQ-013", "REQ-025"]
-    maps_to_edge: ["EDGE-017", "EDGE-023", "EDGE-025", "EDGE-029", "EDGE-030", "EDGE-031"]
+    maps_to_edge: ["EDGE-017", "EDGE-023", "EDGE-025", "EDGE-029", "EDGE-030", "EDGE-031", "EDGE-049", "EDGE-050"]
     method: "GET"
     path: "/api/v1/teacher/dashboard"
     auth_required: true
@@ -4394,7 +4394,7 @@ api_endpoints:
 
   - id: "API-068"
     maps_to_req: ["REQ-004", "REQ-005", "REQ-025"]
-    maps_to_edge: ["EDGE-017", "EDGE-023", "EDGE-025", "EDGE-030", "EDGE-031", "EDGE-034"]
+    maps_to_edge: ["EDGE-017", "EDGE-023", "EDGE-025", "EDGE-030", "EDGE-031", "EDGE-034", "EDGE-050"]
     method: "GET"
     path: "/api/v1/teacher/students"
     auth_required: true
@@ -4431,7 +4431,7 @@ api_endpoints:
 
   - id: "API-069"
     maps_to_req: ["REQ-009", "REQ-015", "REQ-028"]
-    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-008", "EDGE-017", "EDGE-023", "EDGE-025", "EDGE-026", "EDGE-032", "EDGE-037", "EDGE-038", "EDGE-041", "EDGE-042", "EDGE-043"]
+    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-008", "EDGE-017", "EDGE-023", "EDGE-025", "EDGE-026", "EDGE-032", "EDGE-037", "EDGE-038", "EDGE-041", "EDGE-042", "EDGE-043", "EDGE-047", "EDGE-051", "EDGE-052"]
     method: "POST"
     path: "/api/v1/fees/receipts/bulk"
     auth_required: true
@@ -4766,3 +4766,21 @@ requirements_traceability:
     EDGE-046:
       constraints: ["student_fee_overrides anti-backdating and already-billed session/month HTTP 409 guard"]
       endpoints: ["API-060"]
+    EDGE-047:
+      constraints: ["Distinct HTTP 422 error codes: NOT_ENROLLED_IN_FEE_HEAD (monthly non-Tuition no override/not enrolled) vs EXEMPT_FROM_FEE_HEAD (non-monthly explicit is_enrolled = false)"]
+      endpoints: ["API-021", "API-069"]
+    EDGE-048:
+      constraints: ["Historical cohort lock: HTTP 409 ACADEMIC_YEAR_LOCKED when changing batches.academic_year on referenced batch"]
+      endpoints: ["API-010"]
+    EDGE-049:
+      constraints: ["Zero-student active batch (active_student_count == 0) excluded from unmarked_batches queue and unmarked count"]
+      endpoints: ["API-028", "API-067"]
+    EDGE-050:
+      constraints: ["Legacy embedded-year deduplication in UI batch/class labels when batch_name already contains batch_academic_year"]
+      endpoints: ["API-008", "API-011", "API-012", "API-019", "API-020", "API-028", "API-039", "API-044", "API-067", "API-068"]
+    EDGE-051:
+      constraints: ["Bulk Payment Cash mode clears/nulls transaction_ref_no in submitted payload"]
+      endpoints: ["API-069"]
+    EDGE-052:
+      constraints: ["Two-phase idempotency check: partial or mismatched bulk replay rejected with HTTP 409 IDEMPOTENCY_CONFLICT before any receipt_no_seq allocation or insert"]
+      endpoints: ["API-069"]

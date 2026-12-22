@@ -1,23 +1,60 @@
 {
   "audit_status": "PASS",
-  "audit_date": "2026-12-20",
+  "audit_date": "2026-12-22",
   "release_version": "3.1.0",
   "contract_version": "3.1.0",
+  "commit_hash": "42fcf7d",
   "contract_ref": "02_system_contract.yaml",
   "requirements_ref": "01_requirements.json",
-  "tests_executed": 143,
-  "tests_passed": 143,
+  "tests_executed": 182,
+  "tests_passed": 182,
   "tests_failed": 0,
+  "frontend_lint_status": "PASS",
   "frontend_tsc_status": "PASS",
-  "parity_summary": {
-    "teacher_route_allowlist_and_scoping": "PASS (test_teacher_deny_by_default_route_allowlist inspects full FastAPI route table; test_teacher_batches_omits_fee_and_ledger_hides_other_collectors verifies GET /batches omits default_monthly_fee and GET /fees/ledger hides other collectors' receipts)",
-    "tenant_lockout_all_four_roles": "PASS (test_tenant_lockout_all_four_roles_trial_expired_and_suspended verifies TRIAL_EXPIRED and INSTITUTE_SUSPENDED return HTTP 403 across admin, operator, viewer, and teacher)",
-    "annual_head_rate_change_regression": "PASS (test_annual_head_paid_in_full_stays_zero_when_default_raised_and_all_voided_fallback confirms paid annual head stays 0.00 balance and excluded from reminders/dashboard pending totals after default_amount increase, plus all-voided fallback)",
-    "edge_046_override_backdating_and_billed_guard": "PASS (test_edge_046_override_anti_backdating_and_already_billed_session verifies HTTP 409 on backdated and already-billed POST /student-fee-overrides while allowing current-month opt-in without receipts)",
-    "migration_0010_and_contract_parity": "PASS (0010_v3_1_0_contract_hardening.py with down_revision='0009_allow_zero_fee_history', dynamic student_promotions fee CHECK >= 0, fee_heads default_amount CHECK, and rowcount-logged non-teacher flag cleanup + chk_users_teacher_flags; API-030 free of stray params; snake_case & status code parity verified across 02_system_contract.yaml 3.1.0, Pydantic schemas, and frontend/src/types/api.ts)",
-    "pytest_verification": "PASS (143/143 tests passed in 45.56s via .\\.venv\\Scripts\\python.exe -m pytest -q)",
-    "frontend_tsc_verification": "PASS (npx tsc -b inside frontend/ exited with 0 errors)"
+  "migrations_head": "0010_v3_1_0_contract_hardening.py",
+  "migrations_clean": true,
+  "edge_traceability": {
+    "yaml_parse_ok": true,
+    "total_edge_ids": 52,
+    "mapped_edge_ids": 52,
+    "unmapped_edge_ids": [],
+    "edge_047_to_052_verified": {
+      "EDGE-047": true,
+      "EDGE-048": true,
+      "EDGE-049": true,
+      "EDGE-050": true,
+      "EDGE-051": true,
+      "EDGE-052": true
+    }
   },
+  "parity_summary": {
+    "pytest_verification": "PASS (182/182 passed in 71.01s via backend/.venv/Scripts/python.exe -m pytest -q, including test_v3_1_0_part_a_fixes.py, test_v3_1_0_part_b_fixes.py, test_v3_1_0_contract_hardening.py, test_v3_0_0_teacher_fee_heads.py, and tests/security/)",
+    "frontend_lint_and_tsc": "PASS (npm run lint / tsc --noEmit exited 0; npx tsc -b exited 0; 0 TypeScript errors)",
+    "migrations_0001_to_0010": "PASS (versions stop at 0010_v3_1_0_contract_hardening.py; git status shows 0 edits to 0001-0010)",
+    "alias_and_year_separation": "PASS (head_name + fee_head_name match on API-019 and API-028; academic_year + batch_academic_year match on API-008 only; on API-019/API-028 academic_year is the June-May session or null for monthly heads, never the batch cohort year, while batch_academic_year carries the batch cohort year)",
+    "edge_traceability_047_to_052": "PASS (02_system_contract.yaml parses cleanly at version 3.1.0; all 52 EDGE-* IDs from 01_requirements.json, including EDGE-047 through EDGE-052, are explicitly mapped with 0 unmapped IDs; DOC-TRACE-001 cleared)",
+    "m1_dashboard_overdue_and_upi_rbac": "PASS (M-1: Dashboard overdue metadata + institute_upi_id RBAC guard on API-028; dashboard_service.py line 542 sets institute_upi_id strictly to None for viewer; teachers are excluded from API-028; DashboardPage.tsx uses summary.institute_upi_id and group.parent_whatsapp)",
+    "m2_zero_student_batches": "PASS (M-2: 0-student batches excluded from unmarked attendance queue/count on API-028 and API-067; dashboard_service.py line 190 excludes 0-student batches from unmarked_batches; teacher_service.py keeps assigned_classes intact; TeacherDashboardPage.tsx line 184 guards Unmarked Today badge with active_student_count > 0)",
+    "m3_fee_head_aware_whatsapp_reminder": "PASS (M-3: Fee-head-aware WhatsApp reminder on API-027; GET /api/v1/fees/reminder-link accepts fee_head_id query param, FeeReminderLinkResponse returns fee_head_name, and fee_service.py line 2539 formats non-monthly period_text as '<head_name> (Session: YYYY-YY)')",
+    "m4_op1_op2_academic_year_and_pdf": "PASS (M-4 / Op-1 / Op-2: Academic year validation, Historical Cohort Lock 409 ACADEMIC_YEAR_LOCKED, batch_academic_year, clean rollover naming, and PDF 'Academic Year:' header; batch.py validates consecutive YYYY-YY; batch_service.py enforces school-required / tuition-optional academic_year, allows legacy NULL-year unrelated edits, and checks students, fee_receipts, attendance, exams, and BOTH student_promotions.from_batch_id & to_batch_id; pdf_service.py omits 'Academic Year' row on both single and consolidated receipts when batch_academic_year is NULL/empty)",
+    "cr1_effective_fee_month": "PASS (fee_service.py line 779 uses payload.fee_month as effective_fee_month without altering monthly receipt_no numbering; line 794 same_payload compares fee_month)",
+    "cr2_teacher_unassigned_student_scoping": "PASS (API-069 in fee_service.py line 1381 returns HTTP 404 STUDENT_NOT_FOUND for unassigned teacher student; API-021 in fee_service.py line 1299 stays HTTP 403 FORBIDDEN)",
+    "cr3_bulk_idempotency_two_phase": "PASS (fee_service.py lines 1391-1450 run institute-wide prefix lookup with autoescape=True and all-digit suffix filter without student_id filter BEFORE any nextval() or insert; cross-student key reuse returns 409 IDEMPOTENCY_CONFLICT with 0 sequence consumption)",
+    "cr4_api070_consolidated_pdf_filename": "PASS (app/routers/fees.py line 257 and FeesPage.tsx line 337 use undated consolidated_receipt_<student_code>.pdf)",
+    "cr5_distinct_422_error_codes": "PASS (monthly non-enrolled returns 422 NOT_ENROLLED_IN_FEE_HEAD; non-monthly exempt returns 422 EXEMPT_FROM_FEE_HEAD in both single and bulk receipt creation)",
+    "cr6_override_lock_order": "PASS (fee_head_service.py acquires SELECT ... FROM students ... FOR UPDATE first in both override create at lines 465-470 and update at line 656 prior to StudentFeeOverride lock at line 674)",
+    "frontend_parity": "PASS (?? academic_year fallback restricted strictly to API-008 batch items across BatchesPage, AttendancePage, FeesPage, ReportsPage, SettingsPage, StudentsPage, MessagesPage, ArchivedPage, UsersPage, and RolloverWizardModal; legacy null-year edits leave dropdown empty and omit academic_year from PATCH unless changed; formatClassLabel implements EDGE-050 deduplication; BulkPaymentModal implements EDGE-051 Cash hiding/nulling transaction_ref_no and fingerprint-keyed idempotency_key reuse/rotation; errors.ts preserves INSTITUTE_SUSPENDED and TRIAL_EXPIRED ahead of 422/409/plain 403/400 mappings)"
+  },
+  "resolved_notes": [
+    "DOC-TRACE-001"
+  ],
+  "non_blocking_notes": [
+    {
+      "id": "TEST-LIMIT-001",
+      "severity": "info",
+      "note": "CR-6 lock-order tests in backend/tests/ are mock-based and verify statement ordering (students FOR UPDATE before student_fee_overrides); they do not prove deadlock freedom under live concurrent PostgreSQL load."
+    }
+  ],
   "resolved_defects": [
     "QA-001",
     "QA-002",
