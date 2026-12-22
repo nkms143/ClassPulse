@@ -1405,7 +1405,7 @@ async def create_bulk_fee_receipts(
             if not r.idempotency_key.startswith(prefix):
                 continue
             rem = r.idempotency_key[len(prefix) :]
-            if rem.isdigit():
+            if rem.isascii() and rem.isdigit():
                 stored_by_index[int(rem)] = r
 
         # Resolve all fee heads (needed for both replay verification and Phase 1b validation)

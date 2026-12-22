@@ -339,6 +339,8 @@ async def test_v31_teacher_isolation_fee_omission_and_bulk_pdf_403() -> None:
     def exec_fn(_stmt, sql: str):
         if "FROM users" in sql:
             return _FakeResult(value=teacher)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
         if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "FROM batches" in sql:
@@ -444,6 +446,8 @@ async def test_v31_override_backdating_and_billed_session_tampering_return_409()
     def exec_fn(_stmt, sql: str):
         if "FROM users" in sql:
             return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
         if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "FROM students" in sql:
@@ -558,6 +562,8 @@ async def test_v31_jwt_missing_token_version_401_and_teacher_downgrade_purge() -
             if str(target_user.id) in sql and "users.institute_id =" in sql:
                 return _FakeResult(value=target_user)
             return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
         if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "SELECT teacher_class_assignments.id" in sql:
@@ -663,6 +669,8 @@ async def test_v31_bulk_collection_abuse_bulk_pdf_ids_and_downgrade_409() -> Non
         nonlocal seq_no
         if "FROM users" in sql:
             return _FakeResult(value=current_actor)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
         if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "count(" in sql and "FROM fee_heads" in sql and "is_system_default IS false" in sql:
@@ -852,6 +860,8 @@ async def test_v31_vuln017_single_receipt_idempotency_month_balance_and_integrit
         nonlocal seq_counter
         if "FROM users" in sql:
             return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
         if "FROM institutes" in sql:
             return _FakeResult(value=inst)
         if "FROM students" in sql:
@@ -925,5 +935,1053 @@ async def test_v31_vuln017_single_receipt_idempotency_month_balance_and_integrit
             )
             assert r_race.status_code == 409
             assert r_race.json()["error_code"] == "IDEMPOTENCY_CONFLICT"
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# 5. CR-3 Bulk Idempotency: LIKE Wildcard Injection, Cross-Student Hijack,
+#    Cross-Tenant Isolation, Known "{parent}:{digits}" INFO & Unicode Digit DoS
+#    (NOTE: Executed against mocked FakeSession, NOT real PostgreSQL.)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_v31_cr3_bulk_like_wildcard_injection_autoescape() -> None:
+    """CR-3: LIKE metacharacters (%, _, \\) in bulk idempotency_key are escaped and never match unrelated receipts."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    batch = _make_batch(institute_id=inst.id, fee="0.00")
+    stu = _make_student(institute_id=inst.id, batch_id=batch.id, fee="0.00")
+    annual_head = _make_fee_head(
+        institute_id=inst.id,
+        name="Annual Lab Fee",
+        default_amount="1000.00",
+        is_monthly=False,
+    )
+    # Unrelated receipt whose key would match an unescaped LIKE 'bulk_1:%' pattern
+    unrelated_like_match = _make_receipt(
+        institute_id=inst.id,
+        student_id=stu.id,
+        batch_id=batch.id,
+        fee_head_id=annual_head.id,
+        created_by=admin.id,
+        amount_due="1000.00",
+        amount_paid="200.00",
+        idempotency_key="bulkX1:0",
+    )
+    unrelated_pct_match = _make_receipt(
+        institute_id=inst.id,
+        student_id=stu.id,
+        batch_id=batch.id,
+        fee_head_id=annual_head.id,
+        created_by=admin.id,
+        amount_due="1000.00",
+        amount_paid="200.00",
+        idempotency_key="anything:0",
+    )
+    seq_no = 900
+
+    def exec_fn(_stmt, sql: str):
+        nonlocal seq_no
+        if "FROM users" in sql:
+            return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM batches" in sql:
+            return _FakeResult(value=batch)
+        if "FROM students" in sql:
+            return _FakeResult(value=stu)
+        if "FROM fee_heads" in sql:
+            return _FakeResult(value=annual_head)
+        if "FROM student_fee_overrides" in sql:
+            return _FakeResult(rows=[])
+        if "FROM fee_receipts" in sql:
+            if "LIKE" in sql:
+                # Simulate DB returning potential over-matched rows; Python prefix guard must also reject them
+                return _FakeResult(rows=[unrelated_like_match, unrelated_pct_match])
+            return _FakeResult(rows=[])
+        if "nextval('receipt_no_seq')" in sql:
+            seq_no += 1
+            return _FakeResult(value=seq_no)
+        return _FakeResult(value=0, rows=[])
+
+    session = FakeSession(execute_fn=exec_fn)
+    _override_db(session)
+    adm_hdrs = _token_for(admin)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for hostile_key, expected_escaped in [
+                ("%", "LIKE '/%%:' || '%%' ESCAPE '/'"),
+                ("_", "LIKE '/_:' || '%%' ESCAPE '/'"),
+                ("\\", r"LIKE '\\:' || '%%' ESCAPE '/'"),
+                ("bulk_1", "LIKE 'bulk/_1:' || '%%' ESCAPE '/'"),
+            ]:
+                session.executed_sql.clear()
+                r = await client.post(
+                    "/api/v1/fees/receipts/bulk",
+                    json={
+                        "student_id": str(stu.id),
+                        "payment_mode": "UPI",
+                        "payment_date": today_str,
+                        "idempotency_key": hostile_key,
+                        "items": [{"fee_head_id": str(annual_head.id), "fee_month": "2026-12", "amount_paid": 100}],
+                    },
+                    headers=adm_hdrs,
+                )
+                assert r.status_code == 201, f"hostile_key={hostile_key!r} failed: {r.status_code} {r.text}"
+                like_queries = [s for s in session.executed_sql if "LIKE" in s and "idempotency_key" in s]
+                assert len(like_queries) == 1
+                assert expected_escaped in like_queries[0]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_v31_cr3_bulk_cross_student_hijack_409_zero_seq() -> None:
+    """CR-3: Reusing Student A's bulk parent idempotency_key for Student B returns 409 with 0 inserts and 0 seq consumed."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    batch = _make_batch(institute_id=inst.id, fee="0.00")
+    stu_a = _make_student(institute_id=inst.id, batch_id=batch.id, fee="0.00")
+    stu_b = _make_student(institute_id=inst.id, batch_id=batch.id, fee="0.00")
+    annual_head = _make_fee_head(
+        institute_id=inst.id,
+        name="Annual Sports Fee",
+        default_amount="1000.00",
+        is_monthly=False,
+    )
+    stu_a_receipt = _make_receipt(
+        institute_id=inst.id,
+        student_id=stu_a.id,
+        batch_id=batch.id,
+        fee_head_id=annual_head.id,
+        created_by=admin.id,
+        amount_due="1000.00",
+        amount_paid="300.00",
+        idempotency_key="shared-parent-key:0",
+    )
+    seq_calls = 0
+
+    def exec_fn(_stmt, sql: str):
+        nonlocal seq_calls
+        if "FROM users" in sql:
+            return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM batches" in sql:
+            return _FakeResult(value=batch)
+        if "FROM students" in sql:
+            return _FakeResult(value=stu_b)
+        if "FROM fee_heads" in sql:
+            return _FakeResult(value=annual_head)
+        if "FROM fee_receipts" in sql:
+            if "LIKE" in sql:
+                return _FakeResult(rows=[stu_a_receipt])
+            return _FakeResult(rows=[])
+        if "nextval('receipt_no_seq')" in sql:
+            seq_calls += 1
+            return _FakeResult(value=seq_calls)
+        return _FakeResult(value=0, rows=[])
+
+    session = FakeSession(execute_fn=exec_fn)
+    _override_db(session)
+    adm_hdrs = _token_for(admin)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu_b.id),
+                    "payment_mode": "UPI",
+                    "payment_date": today_str,
+                    "idempotency_key": "shared-parent-key",
+                    "items": [{"fee_head_id": str(annual_head.id), "fee_month": "2026-12", "amount_paid": 300}],
+                },
+                headers=adm_hdrs,
+            )
+            assert r.status_code == 409
+            assert r.json()["error_code"] == "IDEMPOTENCY_CONFLICT"
+            assert seq_calls == 0
+            assert not [o for o in session.added if isinstance(o, FeeReceipt)]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_v31_cr3_bulk_cross_tenant_same_idempotency_key_allowed() -> None:
+    """CR-3: Institute B using Institute A's exact bulk idempotency_key succeeds (201) with strict institute scoping."""
+    app.dependency_overrides.clear()
+    inst_a = _make_institute(institute_type="school")
+    inst_b = _make_institute(institute_type="school")
+    admin_b = _make_user("admin", institute_id=inst_b.id)
+    batch_b = _make_batch(institute_id=inst_b.id, fee="0.00")
+    stu_b = _make_student(institute_id=inst_b.id, batch_id=batch_b.id, fee="0.00")
+    head_b = _make_fee_head(
+        institute_id=inst_b.id,
+        name="Annual Library Fee",
+        default_amount="1000.00",
+        is_monthly=False,
+    )
+    inst_a_receipt = _make_receipt(
+        institute_id=inst_a.id,
+        student_id=uuid4(),
+        batch_id=uuid4(),
+        fee_head_id=uuid4(),
+        created_by=uuid4(),
+        amount_due="1000.00",
+        amount_paid="250.00",
+        idempotency_key="tenant-shared-key:0",
+    )
+    seq_no = 1000
+
+    def exec_fn(_stmt, sql: str):
+        nonlocal seq_no
+        if "FROM users" in sql:
+            return _FakeResult(value=admin_b)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst_b)
+        if "FROM batches" in sql:
+            return _FakeResult(value=batch_b)
+        if "FROM students" in sql:
+            return _FakeResult(value=stu_b)
+        if "FROM fee_heads" in sql:
+            return _FakeResult(value=head_b)
+        if "FROM student_fee_overrides" in sql:
+            return _FakeResult(rows=[])
+        if "FROM fee_receipts" in sql:
+            if "LIKE" in sql:
+                # Enforce SQL tenant filter as PostgreSQL would
+                if str(inst_b.id) in sql and str(inst_a.id) not in sql:
+                    return _FakeResult(rows=[])
+                return _FakeResult(rows=[inst_a_receipt])
+            return _FakeResult(rows=[])
+        if "nextval('receipt_no_seq')" in sql:
+            seq_no += 1
+            return _FakeResult(value=seq_no)
+        return _FakeResult(value=0, rows=[])
+
+    session = FakeSession(execute_fn=exec_fn)
+    _override_db(session)
+    hdrs_b = _token_for(admin_b)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu_b.id),
+                    "payment_mode": "UPI",
+                    "payment_date": today_str,
+                    "idempotency_key": "tenant-shared-key",
+                    "items": [{"fee_head_id": str(head_b.id), "fee_month": "2026-12", "amount_paid": 250}],
+                },
+                headers=hdrs_b,
+            )
+            assert r.status_code == 201
+            like_queries = [s for s in session.executed_sql if "LIKE" in s and "idempotency_key" in s]
+            assert len(like_queries) == 1
+            assert str(inst_b.id) in like_queries[0]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_v31_cr3_info_single_parent_colon_digits_conflict_and_unicode_digit_bug() -> None:
+    """INFO: '{parent}:{digits}' (index >= item count) triggers 409; VULN-018 fixed: Unicode digit '²' is ignored cleanly (201)."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    batch = _make_batch(institute_id=inst.id, fee="0.00")
+    stu = _make_student(institute_id=inst.id, batch_id=batch.id, fee="0.00")
+    annual_head = _make_fee_head(
+        institute_id=inst.id,
+        name="Annual Activity Fee",
+        default_amount="1000.00",
+        is_monthly=False,
+    )
+    single_receipt_high_idx = _make_receipt(
+        institute_id=inst.id,
+        student_id=stu.id,
+        batch_id=batch.id,
+        fee_head_id=annual_head.id,
+        created_by=admin.id,
+        amount_due="1000.00",
+        amount_paid="100.00",
+        idempotency_key="parent-info:5",
+    )
+    single_receipt_unicode_digit = _make_receipt(
+        institute_id=inst.id,
+        student_id=stu.id,
+        batch_id=batch.id,
+        fee_head_id=annual_head.id,
+        created_by=admin.id,
+        amount_due="1000.00",
+        amount_paid="100.00",
+        idempotency_key="parent-uni:\u00b2",
+    )
+    like_rows: list[FeeReceipt] = [single_receipt_high_idx]
+
+    def exec_fn(_stmt, sql: str):
+        if "FROM users" in sql:
+            return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM batches" in sql:
+            return _FakeResult(value=batch)
+        if "FROM students" in sql:
+            return _FakeResult(value=stu)
+        if "FROM fee_heads" in sql:
+            return _FakeResult(value=annual_head)
+        if "FROM fee_receipts" in sql and "LIKE" in sql:
+            return _FakeResult(rows=like_rows)
+        return _FakeResult(value=0, rows=[])
+
+    _override_db(FakeSession(execute_fn=exec_fn))
+    adm_hdrs = _token_for(admin)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Known accepted INFO behavior: single key '{parent}:5' conflicts with 1-item bulk '{parent}'
+            like_rows = [single_receipt_high_idx]
+            r_info = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "UPI",
+                    "payment_date": today_str,
+                    "idempotency_key": "parent-info",
+                    "items": [{"fee_head_id": str(annual_head.id), "fee_month": "2026-12", "amount_paid": 100}],
+                },
+                headers=adm_hdrs,
+            )
+            assert r_info.status_code == 409
+            assert r_info.json()["error_code"] == "IDEMPOTENCY_CONFLICT"
+
+            # 2. VULN-018 fixed: Unicode superscript digit '\u00b2' is ignored by rem.isascii() and rem.isdigit() -> 201 (no ValueError/500)
+            like_rows = [single_receipt_unicode_digit]
+            r_uni = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "UPI",
+                    "payment_date": today_str,
+                    "idempotency_key": "parent-uni",
+                    "items": [{"fee_head_id": str(annual_head.id), "fee_month": "2026-12", "amount_paid": 100}],
+                },
+                headers=adm_hdrs,
+            )
+            assert r_uni.status_code == 201
+            assert r_uni.json()["receipts"][0]["idempotency_key"] == "parent-uni:0"
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# 6. Vector 1: Sequence-Exhaustion DoS (0 nextval() on invalid bulk requests)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_v31_cr3_seq_exhaustion_dos_zero_seq_consumed() -> None:
+    """CR-3: 37 items, duplicate monthly head, trailing overpayment, unenrolled/exempt consume 0 receipt_no_seq."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    batch = _make_batch(institute_id=inst.id, fee="0.00")
+    stu = _make_student(institute_id=inst.id, batch_id=batch.id, fee="0.00")
+    monthly_enrolled = _make_fee_head(
+        institute_id=inst.id, name="Bus Fee", default_amount="500.00", is_monthly=True
+    )
+    monthly_unenrolled = _make_fee_head(
+        institute_id=inst.id, name="Music Fee", default_amount="400.00", is_monthly=True
+    )
+    annual_exempt = _make_fee_head(
+        institute_id=inst.id, name="Hostel Fee", default_amount="2000.00", is_monthly=False
+    )
+    ov_enrolled = StudentFeeOverride(
+        id=uuid4(),
+        institute_id=inst.id,
+        student_id=stu.id,
+        fee_head_id=monthly_enrolled.id,
+        is_enrolled=True,
+        amount=Decimal("500.00"),
+        effective_from=date(2026, 4, 1),
+        created_by=admin.id,
+        updated_by=admin.id,
+    )
+    ov_exempt = StudentFeeOverride(
+        id=uuid4(),
+        institute_id=inst.id,
+        student_id=stu.id,
+        fee_head_id=annual_exempt.id,
+        is_enrolled=False,
+        amount=Decimal("0.00"),
+        effective_from=date(2026, 4, 1),
+        created_by=admin.id,
+        updated_by=admin.id,
+    )
+    heads_by_id = {
+        str(monthly_enrolled.id): monthly_enrolled,
+        str(monthly_unenrolled.id): monthly_unenrolled,
+        str(annual_exempt.id): annual_exempt,
+    }
+    seq_calls = 0
+
+    def exec_fn(_stmt, sql: str):
+        nonlocal seq_calls
+        if "FROM users" in sql:
+            return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM batches" in sql:
+            return _FakeResult(value=batch)
+        if "FROM students" in sql:
+            return _FakeResult(value=stu)
+        if "FROM fee_heads" in sql:
+            for hid, hobj in heads_by_id.items():
+                if hid in sql:
+                    return _FakeResult(value=hobj)
+            return _FakeResult(value=None)
+        if "FROM student_fee_overrides" in sql:
+            if str(monthly_enrolled.id) in sql:
+                return _FakeResult(value=ov_enrolled, rows=[ov_enrolled])
+            if str(annual_exempt.id) in sql:
+                return _FakeResult(value=ov_exempt, rows=[ov_exempt])
+            return _FakeResult(value=None, rows=[])
+        if "FROM fee_receipts" in sql:
+            return _FakeResult(rows=[])
+        if "nextval('receipt_no_seq')" in sql:
+            seq_calls += 1
+            return _FakeResult(value=seq_calls)
+        return _FakeResult(value=0, rows=[])
+
+    session = FakeSession(execute_fn=exec_fn)
+    _override_db(session)
+    adm_hdrs = _token_for(admin)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. 37 items -> 422
+            r37 = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "seq-dos-37",
+                    "items": [
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-12", "amount_paid": 10}
+                        for _ in range(37)
+                    ],
+                },
+                headers=adm_hdrs,
+            )
+            assert r37.status_code == 422
+
+            # 2. Duplicate monthly head -> 409 DUPLICATE_BULK_FEE_ITEM
+            rdup = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "seq-dos-dup",
+                    "items": [
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-12", "amount_paid": 100},
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-12", "amount_paid": 100},
+                    ],
+                },
+                headers=adm_hdrs,
+            )
+            assert rdup.status_code == 409
+            assert rdup.json()["error_code"] == "DUPLICATE_BULK_FEE_ITEM"
+
+            # 3. Trailing overpayment (valid item 0, overpaying item 1) -> 400
+            rover = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "seq-dos-over",
+                    "items": [
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-11", "amount_paid": 200},
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-12", "amount_paid": 900},
+                    ],
+                },
+                headers=adm_hdrs,
+            )
+            assert rover.status_code == 400
+            assert rover.json()["error_code"] == "OVERPAYMENT_EXCEEDS_BALANCE"
+
+            # 4. Trailing unenrolled monthly head -> 422 NOT_ENROLLED_IN_FEE_HEAD
+            runenr = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "seq-dos-unenr",
+                    "items": [
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-12", "amount_paid": 100},
+                        {"fee_head_id": str(monthly_unenrolled.id), "fee_month": "2026-12", "amount_paid": 100},
+                    ],
+                },
+                headers=adm_hdrs,
+            )
+            assert runenr.status_code == 422
+            assert runenr.json()["error_code"] == "NOT_ENROLLED_IN_FEE_HEAD"
+
+            # 5. Trailing exempt non-monthly head -> 422 EXEMPT_FROM_FEE_HEAD
+            rexempt = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(stu.id),
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "seq-dos-exempt",
+                    "items": [
+                        {"fee_head_id": str(monthly_enrolled.id), "fee_month": "2026-12", "amount_paid": 100},
+                        {"fee_head_id": str(annual_exempt.id), "fee_month": "2026-12", "amount_paid": 100},
+                    ],
+                },
+                headers=adm_hdrs,
+            )
+            assert rexempt.status_code == 422
+            assert rexempt.json()["error_code"] == "EXEMPT_FROM_FEE_HEAD"
+
+            assert seq_calls == 0
+            assert not [o for o in session.added if isinstance(o, FeeReceipt)]
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# 7. Vector 2: M-1 / M-3 RBAC, UPI Leakage, Cross-Tenant IDOR & URL Encoding
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_v31_m1_m3_rbac_upi_leakage_reminder_idor_and_url_encoding() -> None:
+    """Viewer gets null UPI on API-028; teacher 403 on API-028 & no fee/UPI on API-067; API-027 IDOR 404 & safe encoding."""
+    from urllib.parse import parse_qs, urlparse
+
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    inst.upi_id = "school.fees@upi"
+    admin = _make_user("admin", institute_id=inst.id)
+    viewer = _make_user("viewer", institute_id=inst.id)
+    teacher_no_fee = _make_user("teacher", institute_id=inst.id, can_collect_fees=False)
+    teacher_fee = _make_user("teacher", institute_id=inst.id, can_collect_fees=True)
+    batch = _make_batch(institute_id=inst.id, fee="1500.00")
+    stu = _make_student(institute_id=inst.id, batch_id=batch.id, fee="1500.00")
+    stu.parent_name = "Parent & Co #1 + 100%\nLine2 ✓"
+    special_head = _make_fee_head(
+        institute_id=inst.id,
+        name="Lab & Kit #2 %+ Fees\n✓",
+        default_amount="1000.00",
+        is_monthly=False,
+    )
+    foreign_student_id = uuid4()
+    foreign_head_id = uuid4()
+    current_actor = viewer
+
+    def exec_fn(_stmt, sql: str):
+        if "FROM users" in sql:
+            return _FakeResult(value=current_actor)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM students" in sql:
+            if str(foreign_student_id) in sql:
+                return _FakeResult(value=None)
+            if "count(" in sql:
+                return _FakeResult(value=0)
+            if "SELECT students.id" in sql:
+                return _FakeResult(value=stu, rows=[])
+            return _FakeResult(value=stu, rows=[stu])
+        if "FROM batches" in sql:
+            return _FakeResult(rows=[])
+        if "FROM fee_heads" in sql:
+            if str(foreign_head_id) in sql:
+                return _FakeResult(value=None)
+            return _FakeResult(value=special_head, rows=[special_head])
+        if "FROM teacher_class_assignments" in sql:
+            return _FakeResult(rows=[])
+        if "FROM student_fee_overrides" in sql:
+            return _FakeResult(
+                rows=[
+                    StudentFeeOverride(
+                        id=uuid4(),
+                        institute_id=inst.id,
+                        student_id=stu.id,
+                        fee_head_id=special_head.id,
+                        is_enrolled=True,
+                        amount=Decimal("1000.00"),
+                        effective_from=date(2026, 6, 1),
+                        created_by=admin.id,
+                        updated_by=admin.id,
+                    )
+                ]
+            )
+        if "FROM fee_receipts" in sql:
+            return _FakeResult(rows=[])
+        if "count(" in sql:
+            return _FakeResult(value=0)
+        return _FakeResult(value=0, rows=[])
+
+    _override_db(FakeSession(execute_fn=exec_fn))
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Viewer on API-028 -> institute_upi_id is strictly None
+            current_actor = viewer
+            r_viewer = await client.get("/api/v1/dashboard/summary?fee_month=2026-12", headers=_token_for(viewer))
+            assert r_viewer.status_code == 200
+            assert r_viewer.json()["institute_upi_id"] is None
+
+            # 2. Teacher (both flags) on API-028 -> 403; on API-067 -> no UPI/default_monthly_fee/fee totals
+            for t in (teacher_no_fee, teacher_fee):
+                current_actor = t
+                t_hdrs = _token_for(t)
+                assert (await client.get("/api/v1/dashboard/summary?fee_month=2026-12", headers=t_hdrs)).status_code == 403
+                r_td = await client.get("/api/v1/teacher/dashboard", headers=t_hdrs)
+                assert r_td.status_code == 200
+                td_body = r_td.json()
+                assert "institute_upi_id" not in td_body
+                assert "default_monthly_fee" not in str(td_body)
+                assert "total_collected" not in td_body
+                assert "total_pending" not in td_body
+
+            # 3. API-027 unauthorized roles (viewer, teacher) -> 403
+            current_actor = viewer
+            assert (
+                await client.get(
+                    f"/api/v1/fees/reminder-link?student_id={stu.id}&fee_month=2026-12",
+                    headers=_token_for(viewer),
+                )
+            ).status_code == 403
+            current_actor = teacher_fee
+            assert (
+                await client.get(
+                    f"/api/v1/fees/reminder-link?student_id={stu.id}&fee_month=2026-12",
+                    headers=_token_for(teacher_fee),
+                )
+            ).status_code == 403
+
+            # 4. API-027 cross-tenant student_id or fee_head_id -> 404
+            current_actor = admin
+            adm_hdrs = _token_for(admin)
+            assert (
+                await client.get(
+                    f"/api/v1/fees/reminder-link?student_id={foreign_student_id}&fee_month=2026-12",
+                    headers=adm_hdrs,
+                )
+            ).status_code == 404
+            assert (
+                await client.get(
+                    f"/api/v1/fees/reminder-link?student_id={stu.id}&fee_month=2026-12&fee_head_id={foreign_head_id}",
+                    headers=adm_hdrs,
+                )
+            ).status_code == 404
+
+            # 5. API-027 URL encoding of &, #, %, +, \n, Unicode
+            r_rem = await client.get(
+                f"/api/v1/fees/reminder-link?student_id={stu.id}&fee_month=2026-12&fee_head_id={special_head.id}",
+                headers=adm_hdrs,
+            )
+            assert r_rem.status_code == 200
+            wa_url = r_rem.json()["whatsapp_url"]
+            assert wa_url.startswith("https://wa.me/919876543210?text=")
+            assert "\n" not in wa_url
+            assert "#" not in wa_url
+            parsed = urlparse(wa_url)
+            assert parsed.fragment == ""
+            qs = parse_qs(parsed.query)
+            assert set(qs.keys()) == {"text"}
+            assert "Lab & Kit #2 %+ Fees\n✓" in qs["text"][0]
+            assert "Parent & Co #1 + 100%\nLine2 ✓" in qs["text"][0]
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# 8. Vector 3: CR-2 Teacher 404 vs 403, CR-4 Bulk PDF, & Receipt Immutability
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_v31_cr2_cr4_and_receipt_immutability_all_roles() -> None:
+    """CR-2: bulk unassigned->404/0 seq, single->403; CR-4: bulk-pdf RBAC & filename; PUT/PATCH/DELETE->403 all roles."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    operator = _make_user("operator", institute_id=inst.id)
+    viewer = _make_user("viewer", institute_id=inst.id)
+    teacher_no_fee = _make_user("teacher", institute_id=inst.id, can_collect_fees=False)
+    teacher_fee = _make_user("teacher", institute_id=inst.id, can_collect_fees=True)
+    unassigned_batch = _make_batch(institute_id=inst.id, fee="1000.00")
+    unassigned_stu = _make_student(institute_id=inst.id, batch_id=unassigned_batch.id, fee="1000.00")
+    tuition_head = _make_fee_head(
+        institute_id=inst.id, name="Tuition Fee", default_amount="1000.00", is_monthly=True, is_system_default=True
+    )
+    admin_rcpt = _make_receipt(
+        institute_id=inst.id,
+        student_id=unassigned_stu.id,
+        batch_id=unassigned_batch.id,
+        fee_head_id=tuition_head.id,
+        created_by=admin.id,
+        amount_due="1000.00",
+        amount_paid="500.00",
+    )
+    current_actor = teacher_fee
+    seq_calls = 0
+
+    def exec_fn(_stmt, sql: str):
+        nonlocal seq_calls
+        if "FROM users" in sql:
+            return _FakeResult(value=current_actor)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM students" in sql:
+            return _FakeResult(value=unassigned_stu)
+        if "FROM batches" in sql:
+            return _FakeResult(value=unassigned_batch)
+        if "FROM teacher_class_assignments" in sql:
+            return _FakeResult(value=None, rows=[])
+        if "FROM fee_heads" in sql:
+            return _FakeResult(value=tuition_head, rows=[tuition_head])
+        if "FROM fee_receipts" in sql:
+            return _FakeResult(rows=[admin_rcpt])
+        if "nextval('receipt_no_seq')" in sql:
+            seq_calls += 1
+            return _FakeResult(value=seq_calls)
+        return _FakeResult(value=0, rows=[])
+
+    session = FakeSession(execute_fn=exec_fn)
+    _override_db(session)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. CR-2: Teacher unassigned student on bulk -> 404 with 0 seq; single -> 403
+            current_actor = teacher_fee
+            t_hdrs = _token_for(teacher_fee)
+            r_bulk = await client.post(
+                "/api/v1/fees/receipts/bulk",
+                json={
+                    "student_id": str(unassigned_stu.id),
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "cr2-unassigned-bulk",
+                    "items": [{"fee_head_id": str(tuition_head.id), "fee_month": "2026-12", "amount_paid": 200}],
+                },
+                headers=t_hdrs,
+            )
+            assert r_bulk.status_code == 404
+            assert r_bulk.json()["error_code"] == "STUDENT_NOT_FOUND"
+            assert seq_calls == 0
+
+            r_single = await client.post(
+                "/api/v1/fees/receipts",
+                json={
+                    "student_id": str(unassigned_stu.id),
+                    "fee_head_id": str(tuition_head.id),
+                    "fee_month": "2026-12",
+                    "amount_paid": 200,
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                },
+                headers=t_hdrs,
+            )
+            assert r_single.status_code == 403
+            assert r_single.json()["error_code"] == "FORBIDDEN"
+
+            # 2. CR-4: bulk-pdf RBAC & Content-Disposition filename
+            current_actor = teacher_no_fee
+            assert (
+                await client.post(
+                    "/api/v1/fees/receipts/bulk-pdf",
+                    json={"receipt_ids": [str(admin_rcpt.id)]},
+                    headers=_token_for(teacher_no_fee),
+                )
+            ).status_code == 403
+
+            current_actor = teacher_fee
+            assert (
+                await client.post(
+                    "/api/v1/fees/receipts/bulk-pdf",
+                    json={"receipt_ids": [str(admin_rcpt.id)]},
+                    headers=_token_for(teacher_fee),
+                )
+            ).status_code == 403
+
+            current_actor = admin
+            r_pdf = await client.post(
+                "/api/v1/fees/receipts/bulk-pdf",
+                json={"receipt_ids": [str(admin_rcpt.id)]},
+                headers=_token_for(admin),
+            )
+            assert r_pdf.status_code == 200
+            cd = r_pdf.headers.get("content-disposition", "")
+            assert cd == f'attachment; filename="consolidated_receipt_{unassigned_stu.student_code}.pdf"'
+            assert "\r" not in cd and "\n" not in cd
+
+            # 3. Receipt immutability: PUT / PATCH / DELETE -> 403 RECEIPT_IMMUTABLE for every role
+            for actor_obj in (admin, operator, viewer, teacher_fee):
+                current_actor = actor_obj
+                hdrs = _token_for(actor_obj)
+                for method in ("put", "patch", "delete"):
+                    resp = await getattr(client, method)(
+                        f"/api/v1/fees/receipts/{admin_rcpt.id}",
+                        headers=hdrs,
+                    )
+                    assert resp.status_code == 403
+                    assert resp.json()["error_code"] == "RECEIPT_IMMUTABLE"
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# 9. Vector 4: M-4 Historical Cohort Lock & Malformed/SQLi academic_year
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_v31_m4_academic_year_lock_all_6_tables_and_input_abuse() -> None:
+    """Any reference in students/receipts/attendance/exams/promotions(from|to) locks academic_year (409)."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    batch = _make_batch(institute_id=inst.id, fee="0.00")
+    batch.academic_year = "2026-27"
+    other_inst_batch_id = uuid4()
+    locked_table = "students"
+
+    def exec_fn(_stmt, sql: str):
+        if "FROM users" in sql:
+            return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "FROM batches" in sql:
+            if str(other_inst_batch_id) in sql:
+                return _FakeResult(value=None)
+            return _FakeResult(value=batch)
+        if f"FROM {locked_table}" in sql:
+            return _FakeResult(value=uuid4())
+        return _FakeResult(value=None)
+
+    _override_db(FakeSession(execute_fn=exec_fn))
+    adm_hdrs = _token_for(admin)
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. All historical references block academic_year change with 409 ACADEMIC_YEAR_LOCKED
+            for tbl in ("students", "fee_receipts", "attendance", "exams", "student_promotions"):
+                locked_table = tbl
+                r = await client.patch(
+                    f"/api/v1/batches/{batch.id}",
+                    json={"academic_year": "2027-28"},
+                    headers=adm_hdrs,
+                )
+                assert r.status_code == 409, f"table={tbl} returned {r.status_code}"
+                assert r.json()["error_code"] == "ACADEMIC_YEAR_LOCKED"
+
+            # 2. Malformed / non-consecutive / SQLi-like academic_year values -> 422
+            for bad_year in ("2026-28", "2026-25", "2026-27' OR '1'='1", "", None):
+                r_bad = await client.patch(
+                    f"/api/v1/batches/{batch.id}",
+                    json={"academic_year": bad_year},
+                    headers=adm_hdrs,
+                )
+                assert r_bad.status_code == 422, f"bad_year={bad_year!r} returned {r_bad.status_code}"
+
+            # 3. Cross-tenant PATCH /batches/{other_inst_batch_id} -> 404
+            r_cross = await client.patch(
+                f"/api/v1/batches/{other_inst_batch_id}",
+                json={"batch_name": "Hijacked"},
+                headers=adm_hdrs,
+            )
+            assert r_cross.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# 10. Vector 5: Mass Assignment, May/June Replay 409 & CR-5 Distinct 422s
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_v31_mass_assignment_may_june_replay_and_cr5_422() -> None:
+    """Client-supplied institute_id/created_by/voided_by ignored; May/June replay 409; single/bulk CR-5 422."""
+    app.dependency_overrides.clear()
+    inst = _make_institute(institute_type="school")
+    admin = _make_user("admin", institute_id=inst.id)
+    spoof_inst_id = uuid4()
+    spoof_user_id = uuid4()
+    batch = _make_batch(institute_id=inst.id, fee="0.00")
+    stu = _make_student(institute_id=inst.id, batch_id=batch.id, fee="0.00")
+    monthly_head = _make_fee_head(
+        institute_id=inst.id, name="Transport Fee", default_amount="500.00", is_monthly=True
+    )
+    annual_head = _make_fee_head(
+        institute_id=inst.id, name="Annual Dev Fee", default_amount="1000.00", is_monthly=False
+    )
+    ov_exempt_annual = StudentFeeOverride(
+        id=uuid4(),
+        institute_id=inst.id,
+        student_id=stu.id,
+        fee_head_id=annual_head.id,
+        is_enrolled=False,
+        amount=Decimal("0.00"),
+        effective_from=date(2026, 4, 1),
+        created_by=admin.id,
+        updated_by=admin.id,
+    )
+    stored_may_rcpt = _make_receipt(
+        institute_id=inst.id,
+        student_id=stu.id,
+        batch_id=batch.id,
+        fee_head_id=annual_head.id,
+        created_by=admin.id,
+        fee_month="2027-05",
+        amount_due="1000.00",
+        amount_paid="500.00",
+        idempotency_key="may-june-boundary-key",
+    )
+    heads_by_id = {str(monthly_head.id): monthly_head, str(annual_head.id): annual_head}
+    seq_no = 500
+
+    def exec_fn(_stmt, sql: str):
+        nonlocal seq_no
+        if "FROM users" in sql:
+            return _FakeResult(value=admin)
+        if "SELECT institutes.institute_type" in sql:
+            return _FakeResult(value=inst.institute_type)
+        if "FROM institutes" in sql:
+            return _FakeResult(value=inst)
+        if "SELECT batches.id" in sql:
+            return _FakeResult(value=None)
+        if "FROM batches" in sql:
+            if "count(" in sql:
+                return _FakeResult(value=0)
+            return _FakeResult(value=batch)
+        if "FROM students" in sql:
+            return _FakeResult(value=stu)
+        if "FROM fee_heads" in sql:
+            for hid, hobj in heads_by_id.items():
+                if hid in sql:
+                    return _FakeResult(value=hobj)
+            return _FakeResult(value=None)
+        if "FROM student_fee_overrides" in sql:
+            if str(annual_head.id) in sql:
+                return _FakeResult(value=ov_exempt_annual, rows=[ov_exempt_annual])
+            return _FakeResult(value=None, rows=[])
+        if "FROM fee_receipts" in sql:
+            if "idempotency_key = 'may-june-boundary-key'" in sql:
+                return _FakeResult(value=stored_may_rcpt)
+            return _FakeResult(rows=[])
+        if "nextval('receipt_no_seq')" in sql:
+            seq_no += 1
+            return _FakeResult(value=seq_no)
+        return _FakeResult(value=None, rows=[])
+
+    session = FakeSession(execute_fn=exec_fn)
+    _override_db(session)
+    adm_hdrs = _token_for(admin)
+    today_str = today_ist().isoformat()
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Mass assignment ignored on batch creation (API-009) and override creation (API-060)
+            r_batch = await client.post(
+                "/api/v1/batches",
+                json={
+                    "batch_name": "Grade 9 MA Test",
+                    "default_monthly_fee": 0,
+                    "academic_year": "2026-27",
+                    "institute_id": str(spoof_inst_id),
+                    "created_by": str(spoof_user_id),
+                },
+                headers=adm_hdrs,
+            )
+            assert r_batch.status_code == 201
+            added_batches = [o for o in session.added if isinstance(o, Batch)]
+            assert added_batches[-1].institute_id == inst.id
+            assert added_batches[-1].created_by == admin.id
+
+            # 2. May/June boundary replay under same idempotency_key -> 409 IDEMPOTENCY_CONFLICT
+            r_mj = await client.post(
+                "/api/v1/fees/receipts",
+                json={
+                    "student_id": str(stu.id),
+                    "fee_head_id": str(annual_head.id),
+                    "fee_month": "2027-06",
+                    "amount_paid": 500,
+                    "payment_mode": "UPI",
+                    "payment_date": today_str,
+                    "idempotency_key": "may-june-boundary-key",
+                },
+                headers=adm_hdrs,
+            )
+            assert r_mj.status_code == 409
+            assert r_mj.json()["error_code"] == "IDEMPOTENCY_CONFLICT"
+
+            # 3. CR-5: single receipt unenrolled monthly -> 422 NOT_ENROLLED_IN_FEE_HEAD
+            r_s_unenr = await client.post(
+                "/api/v1/fees/receipts",
+                json={
+                    "student_id": str(stu.id),
+                    "fee_head_id": str(monthly_head.id),
+                    "fee_month": "2026-12",
+                    "amount_paid": 100,
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                },
+                headers=adm_hdrs,
+            )
+            assert r_s_unenr.status_code == 422
+            assert r_s_unenr.json()["error_code"] == "NOT_ENROLLED_IN_FEE_HEAD"
+
+            # 4. CR-5: single receipt exempt non-monthly -> 422 EXEMPT_FROM_FEE_HEAD
+            r_s_exempt = await client.post(
+                "/api/v1/fees/receipts",
+                json={
+                    "student_id": str(stu.id),
+                    "fee_head_id": str(annual_head.id),
+                    "fee_month": "2026-12",
+                    "amount_paid": 100,
+                    "payment_mode": "Cash",
+                    "payment_date": today_str,
+                    "idempotency_key": "exempt-single-01",
+                },
+                headers=adm_hdrs,
+            )
+            assert r_s_exempt.status_code == 422
+            assert r_s_exempt.json()["error_code"] == "EXEMPT_FROM_FEE_HEAD"
     finally:
         app.dependency_overrides.clear()
