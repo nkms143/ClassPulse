@@ -71,7 +71,7 @@ export function App() {
               <Route
                 path="attendance"
                 element={
-                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer', 'teacher']}>
                     <AttendancePage />
                   </ProtectedRoute>
                 }

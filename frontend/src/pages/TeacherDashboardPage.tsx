@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   BookOpen,
+  CalendarCheck2,
   Download,
   IndianRupee,
   Receipt,
@@ -220,12 +221,27 @@ export function TeacherDashboardPage() {
                       </div>
                     </div>
 
-                    <Link
-                      to={`/teacher/students?batch_id=${cls.batch_id}`}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline"
-                    >
-                      View students <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <Link
+                        to={`/teacher/students?batch_id=${cls.batch_id}`}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline min-h-[36px]"
+                      >
+                        View students <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                      {cls.active_student_count > 0 && (
+                        <Link
+                          to={`/attendance?batch_id=${cls.batch_id}`}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 min-h-[36px] text-xs font-semibold transition-colors ${
+                            cls.today_marked_count > 0
+                              ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              : 'bg-brand-600 text-white hover:bg-brand-700'
+                          }`}
+                        >
+                          <CalendarCheck2 className="h-3.5 w-3.5" />
+                          {cls.today_marked_count > 0 ? 'View Attendance' : 'Mark Attendance'}
+                        </Link>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

@@ -70,7 +70,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Attendance',
     shortLabel: 'Attend',
     icon: CalendarCheck2,
-    roles: ['admin', 'operator', 'viewer'],
+    roles: ['admin', 'operator', 'viewer', 'teacher'],
   },
   {
     to: '/students',

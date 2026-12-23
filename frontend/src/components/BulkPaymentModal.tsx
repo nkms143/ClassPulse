@@ -16,15 +16,23 @@ import {
   studentFeeOverridesApi,
   studentsApi,
 } from '../api/endpoints';
+import { useAuth } from '../context/AuthContext';
 import type {
   BulkFeeReceiptResponse,
   FeeHead,
   PaymentMode,
 } from '../types/api';
 import { formatClassLabel } from '../utils/academicYear';
+import {
+  buildMonthlyAndAdvanceRows,
+  getAcademicYearInfo,
+  nextFeeMonth,
+  round2,
+  type ChecklistRow,
+} from '../utils/bulkPaymentRows';
 import { formatFeeMonth } from '../utils/dateFormat';
 import { getApiErrorMessage } from '../utils/errors';
-import { formatINR, todayIST, YMD_REGEX } from '../utils/format';
+import { formatINR, currentMonthIST, todayIST, YMD_REGEX } from '../utils/format';
 import { Modal } from './Modal';
 import { useToast } from './Toast';
 
@@ -35,38 +43,6 @@ function makeIdempotencyKey(): string {
   return `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`.slice(0, 100);
 }
 
-function round2(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
-}
-
-/**
- * Derive Indian academic session (Jun–May) string & remaining months after refMonth.
- * month >= 6 -> through (YYYY+1)-05; month <= 5 -> through YYYY-05.
- */
-function getAcademicYearInfo(refMonth: string): {
-  academicYear: string;
-  remainingMonths: string[];
-} {
-  const [yStr, mStr] = refMonth.split('-');
-  const y = Number(yStr);
-  const m = Number(mStr);
-  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) {
-    return { academicYear: '', remainingMonths: [] };
-  }
-  const startYear = m >= 6 ? y : y - 1;
-  const endYear = startYear + 1;
-  const academicYear = `${startYear}-${String(endYear).slice(-2)}`;
-
-  const allMonths: string[] = [];
-  for (let i = 0; i < 12; i++) {
-    const mm = ((5 + i) % 12) + 1;
-    const yy = mm >= 6 ? startYear : endYear;
-    allMonths.push(`${yy}-${String(mm).padStart(2, '0')}`);
-  }
-  const remainingMonths = allMonths.filter((ym) => ym > refMonth);
-  return { academicYear, remainingMonths };
-}
-
 export interface BulkPaymentTarget {
   student_id: string;
   student_code: string;
@@ -75,26 +51,11 @@ export interface BulkPaymentTarget {
   batch_name: string;
   batch_academic_year?: string | null;
   fee_month: string;
-  amount_due: number;
-  balance_remaining: number;
+  amount_due?: number;
+  balance_remaining?: number;
   fee_head_id?: string;
+  is_grouped_target?: boolean;
   prefill_items?: Array<{ fee_head_id: string; fee_month: string }>;
-}
-
-interface ChecklistRow {
-  key: string;
-  fee_head_id: string;
-  head_name: string;
-  fee_month: string;
-  section: 'pending' | 'advance' | 'onetime';
-  isOverdue?: boolean;
-  checked: boolean;
-  amount: string;
-  maxAmount?: number;
-  rateHint?: number;
-  expectedAmount?: number;
-  paidSoFar?: number;
-  statusTag?: 'Exempt' | 'Fully Paid';
 }
 
 const EMPTY_FEE_HEADS: FeeHead[] = [];
@@ -114,6 +75,8 @@ export function BulkPaymentModal({
   onClose: () => void;
   onSuccess: (res: BulkFeeReceiptResponse) => void;
 }) {
+  const { hasRole } = useAuth();
+  const canQueryPriorDues = hasRole('admin', 'operator', 'viewer');
   const { showToast } = useToast();
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
@@ -144,39 +107,56 @@ export function BulkPaymentModal({
     setConfirmedResult(null);
 
     try {
-      const { academicYear: ay, remainingMonths } = getAcademicYearInfo(t.fee_month);
+      // Anchor Pending (<=) vs Advance (>) strictly on the real current IST month (Asia/Kolkata).
+      const cutoffMonth = currentMonthIST();
+      const { academicYear: ay } = getAcademicYearInfo(cutoffMonth);
       setAcademicYear(ay);
 
-      const [studentRes, nonBillingRes, priorDuesRes, overridesRes, receiptsRes] =
+      const activeFeeHeads = feeHeads.filter((h) => h.is_active);
+      const tuitionHead = activeFeeHeads.find((h) => h.is_system_default);
+      const monthlyHeads = activeFeeHeads.filter((h) => h.is_monthly);
+      // API-039 `before_month` is EXCLUSIVE; pass next month so `cutoffMonth` itself is evaluated.
+      const priorDuesCutoff = nextFeeMonth(cutoffMonth);
+
+      const [studentRes, nonBillingRes, overridesRes, receiptsRes, ...priorDuesPerHead] =
         await Promise.all([
           studentsApi.get(t.student_id).catch(() => null),
           ay
             ? settingsApi.getNonBillingMonths({ academic_year: ay }).catch(() => ({ items: [] }))
             : Promise.resolve({ items: [] }),
-          feesApi
-            .getPriorDues({ before_month: t.fee_month, batch_id: t.batch_id })
-            .catch(() => ({ items: [] })),
+          // Fetch ALL overrides (including is_enrolled=false) so unenroll rows & rate changes resolve per month.
           isAdmin
             ? studentFeeOverridesApi
-                .list({ student_id: t.student_id, is_enrolled: true })
+                .list({ student_id: t.student_id })
                 .catch(() => ({ items: [] }))
             : Promise.resolve({ items: [] }),
           feesApi
             .listReceipts({ student_id: t.student_id, page: 1, page_size: 100 })
             .catch(() => ({ items: [] })),
+          // Call API-039 strictly for is_monthly === true heads when the user role is allowed by API-039
+          // (`admin`, `operator`, `viewer`); teachers (even with can_collect_fees=true) are excluded.
+          ...(canQueryPriorDues
+            ? monthlyHeads.map((mh) =>
+                feesApi
+                  .getPriorDues({
+                    before_month: priorDuesCutoff,
+                    batch_id: t.batch_id,
+                    fee_head_id: mh.id,
+                  })
+                  .catch(() => ({ items: [] })),
+              )
+            : []),
         ]);
 
-      const activeFeeHeads = feeHeads.filter((h) => h.is_active);
-      const tuitionHead = activeFeeHeads.find((h) => h.is_system_default);
-
-      // Build map of already-paid amounts (excluding Voided) per `${fee_head_id}:${fee_month}`
-      const paidMap = new Map<string, number>();
-      for (const r of receiptsRes.items) {
-        if (r.status === 'Voided') continue;
-        const headId = r.fee_head_id ?? tuitionHead?.id ?? '';
-        const k = `${headId}:${r.fee_month}`;
-        const prev = paidMap.get(k) ?? 0;
-        paidMap.set(k, round2(prev + Number(r.amount_paid || 0) + Number(r.discount_amount || 0)));
+      // Build map from each monthly head's id to this student's own overdue_months from API-039.
+      const priorOverdueMonthsByHead: Record<string, string[]> = {};
+      if (canQueryPriorDues) {
+        for (let idx = 0; idx < monthlyHeads.length; idx++) {
+          const mh = monthlyHeads[idx];
+          const res = priorDuesPerHead[idx];
+          const match = res?.items.find((p) => p.student_id === t.student_id);
+          priorOverdueMonthsByHead[mh.id] = match?.overdue_months ?? [];
+        }
       }
 
       // Non-billing months relevant to this institute or student's batch
@@ -196,126 +176,31 @@ export function BulkPaymentModal({
       }
       setTuitionRate(monthlyTuitionRate);
 
-      // Zero-tuition guard in school mode
-      const includeTuition =
-        Boolean(tuitionHead) &&
-        !(isSchoolMode && monthlyTuitionRate === 0) &&
-        monthlyTuitionRate > 0;
-
-      // Active monthly heads for this student
-      const enrolledMonthlyHeads: Array<{ head_id: string; head_name: string; rate: number }> = [];
-      if (includeTuition && tuitionHead) {
-        enrolledMonthlyHeads.push({
-          head_id: tuitionHead.id,
-          head_name: tuitionHead.head_name,
-          rate: monthlyTuitionRate,
-        });
-      }
-
-      const seenMonthlyIds = new Set(enrolledMonthlyHeads.map((h) => h.head_id));
-      for (const ov of overridesRes.items) {
-        if (!ov.is_enrolled) continue;
-        if (seenMonthlyIds.has(ov.fee_head_id)) continue;
-        const fh = activeFeeHeads.find((h) => h.id === ov.fee_head_id && h.is_monthly);
-        if (!fh) continue;
-        const amt = Number(ov.amount || 0);
-        if (amt > 0) {
-          enrolledMonthlyHeads.push({
-            head_id: fh.id,
-            head_name: fh.head_name,
-            rate: amt,
-          });
-          seenMonthlyIds.add(fh.id);
-        }
-      }
-
-      // Fallback: if ledger row was opened for a non-system monthly head and teacher has no overrides access
-      if (t.fee_head_id && !seenMonthlyIds.has(t.fee_head_id)) {
-        const targetHead = activeFeeHeads.find((h) => h.id === t.fee_head_id && h.is_monthly);
-        if (targetHead && t.amount_due > 0) {
-          enrolledMonthlyHeads.push({
-            head_id: targetHead.id,
-            head_name: targetHead.head_name,
-            rate: Number(t.amount_due),
-          });
-          seenMonthlyIds.add(targetHead.id);
-        }
-      }
-
       // Enrollment month guard so we don't invent prior dues before student joined
       const enrollmentMonth = studentRes?.enrollment_date
         ? studentRes.enrollment_date.slice(0, 7)
         : null;
 
-      // Section 1: Pending / Overdue monthly items (checked by default)
-      const priorMatch = priorDuesRes.items.find((p) => p.student_id === t.student_id);
-      const pendingMonthSet = new Set<string>();
-      for (const pm of priorMatch?.overdue_months ?? []) {
-        if (!nonBillingSet.has(pm) && (!enrollmentMonth || pm >= enrollmentMonth)) {
-          pendingMonthSet.add(pm);
-        }
-      }
-      if (!nonBillingSet.has(t.fee_month)) {
-        pendingMonthSet.add(t.fee_month);
-      }
-      const pendingMonths = Array.from(pendingMonthSet).sort();
+      const { rows: monthlyAndAdvanceRows, nonBillingSkippedCount: skippedCount } =
+        buildMonthlyAndAdvanceRows({
+          targetStudentId: t.student_id,
+          currentMonth: cutoffMonth,
+          targetFeeMonth: t.fee_month,
+          targetFeeHeadId: t.fee_head_id,
+          targetAmountDue: t.amount_due,
+          targetBalanceRemaining: t.balance_remaining,
+          isGroupedTarget: Boolean(t.is_grouped_target || (t.prefill_items && t.prefill_items.length > 0)),
+          isSchoolMode,
+          monthlyTuitionRate,
+          enrollmentMonth,
+          activeFeeHeads,
+          overrides: overridesRes.items,
+          priorOverdueMonthsByHead,
+          nonBillingMonths: nonBillingSet,
+          receipts: receiptsRes.items,
+        });
 
-      const nextRows: ChecklistRow[] = [];
-
-      for (const month of pendingMonths) {
-        for (const mh of enrolledMonthlyHeads) {
-          let balance: number;
-          if (
-            month === t.fee_month &&
-            (t.fee_head_id ? mh.head_id === t.fee_head_id : mh.head_id === tuitionHead?.id)
-          ) {
-            balance = round2(Math.max(0, t.balance_remaining));
-          } else {
-            const paid = paidMap.get(`${mh.head_id}:${month}`) ?? 0;
-            balance = round2(Math.max(0, mh.rate - paid));
-          }
-          if (balance > 0) {
-            nextRows.push({
-              key: `pending:${mh.head_id}:${month}`,
-              fee_head_id: mh.head_id,
-              head_name: mh.head_name,
-              fee_month: month,
-              section: 'pending',
-              isOverdue: month < t.fee_month,
-              checked: true,
-              amount: balance.toFixed(2),
-              maxAmount: balance,
-              rateHint: mh.rate,
-            });
-          }
-        }
-      }
-
-      // Section 2: Advance / remaining months of academic year (unchecked by default)
-      let skippedCount = 0;
-      for (const month of remainingMonths) {
-        if (nonBillingSet.has(month)) {
-          skippedCount += 1;
-          continue;
-        }
-        for (const mh of enrolledMonthlyHeads) {
-          const paid = paidMap.get(`${mh.head_id}:${month}`) ?? 0;
-          const balance = round2(Math.max(0, mh.rate - paid));
-          if (balance > 0) {
-            nextRows.push({
-              key: `advance:${mh.head_id}:${month}`,
-              fee_head_id: mh.head_id,
-              head_name: mh.head_name,
-              fee_month: month,
-              section: 'advance',
-              checked: false,
-              amount: balance.toFixed(2),
-              maxAmount: balance,
-              rateHint: mh.rate,
-            });
-          }
-        }
-      }
+      const nextRows: ChecklistRow[] = [...monthlyAndAdvanceRows];
       setNonBillingSkippedCount(skippedCount);
 
       // Section 3: One-Time / Term / Annual Heads (is_monthly === false, unchecked by default)
@@ -392,7 +277,7 @@ export function BulkPaymentModal({
     } finally {
       setLoading(false);
     }
-  }, [feeHeads, isAdmin, isSchoolMode]);
+  }, [feeHeads, isAdmin, isSchoolMode, canQueryPriorDues]);
 
   useEffect(() => {
     idempotencyRef.current = null;

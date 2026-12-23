@@ -47,7 +47,7 @@ export function AttendancePage() {
   const { user, hasRole } = useAuth();
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const canMutate = hasRole('admin', 'operator');
+  const canMutate = hasRole('admin', 'operator', 'teacher');
 
   const initialTab = searchParams.get('tab') === 'logs' ? 'logs' : 'mark';
   const [activeTab, setActiveTab] = useState<'mark' | 'logs'>(initialTab);
@@ -120,11 +120,11 @@ export function AttendancePage() {
     selectedBatch?.start_date && attendanceDate < selectedBatch.start_date,
   );
   const isOperatorRestrictedDate =
-    user?.role === 'operator' && attendanceDate < yesterdayStr;
+    (user?.role === 'operator' || user?.role === 'teacher') && attendanceDate < yesterdayStr;
 
   const effectiveMinDate = useMemo(() => {
     const batchStart = selectedBatch?.start_date ?? undefined;
-    if (user?.role === 'operator') {
+    if (user?.role === 'operator' || user?.role === 'teacher') {
       if (batchStart && batchStart > yesterdayStr) return batchStart;
       return yesterdayStr;
     }
@@ -132,7 +132,8 @@ export function AttendancePage() {
   }, [selectedBatch, user?.role, yesterdayStr]);
 
   const loadBatchStudents = useCallback(async () => {
-    if (!selectedBatchId) {
+    // Teachers do not have access to GET /api/v1/students (403); skip mid-month joiner lookup.
+    if (!selectedBatchId || user?.role === 'teacher') {
       setBatchActiveStudents([]);
       return;
     }
@@ -158,7 +159,7 @@ export function AttendancePage() {
     } catch {
       setBatchActiveStudents([]);
     }
-  }, [selectedBatchId]);
+  }, [selectedBatchId, user?.role]);
 
   useEffect(() => {
     if (activeTab === 'mark') {

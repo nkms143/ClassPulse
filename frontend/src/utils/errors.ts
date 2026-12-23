@@ -27,6 +27,8 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
     'Academic year cannot be changed once students, attendance, receipts, exams, or rollover records exist. Archive this class/batch and create a new one for the next year.',
   IDEMPOTENCY_CONFLICT:
     'This payment request conflicts with a previously recorded receipt for the same submission key. Please refresh the fee ledger before retrying.',
+  BACKDATED_OVERRIDE_FORBIDDEN:
+    'Backdated student fee overrides before the current IST month are forbidden.',
 };
 
 export function isTenantLockoutErrorCode(code?: string): boolean {

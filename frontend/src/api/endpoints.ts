@@ -299,7 +299,7 @@ export const feesApi = {
     fetchBlob(`/api/v1/fees/receipts/${receiptId}/pdf`, `${receiptNo}.pdf`),
   getReminderLink: (params: { student_id: string; fee_month: string; fee_head_id?: string }) =>
     apiRequest<FeeReminderLinkResponse>('/api/v1/fees/reminder-link', { query: params }),
-  getPriorDues: (params: { before_month: string; batch_id?: string }) =>
+  getPriorDues: (params: { before_month: string; batch_id?: string; fee_head_id?: string }) =>
     apiRequest<PriorDuesResponse>('/api/v1/fees/prior-dues', { query: params }),
 };
 

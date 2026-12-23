@@ -232,12 +232,18 @@ export function FeesPage() {
     }
   }, [activeTab, loadLedger, loadReceipts]);
 
-  // Single-call API-039 lookup of prior unpaid/partial months per student
+  // Single-call API-039 lookup of prior unpaid/partial months per student for the selected monthly head
   useEffect(() => {
-    if (activeTab !== 'ledger' || ledgerLoading || ledgerItems.length === 0 || !ledgerMonth) {
-      if (ledgerItems.length === 0) {
-        setPriorDuesByStudent({});
-      }
+    const selectedFeeHead = feeHeads.find((h) => h.id === ledgerFeeHeadId) ?? null;
+
+    if (
+      activeTab !== 'ledger' ||
+      ledgerLoading ||
+      ledgerItems.length === 0 ||
+      !ledgerMonth ||
+      (selectedFeeHead !== null && !selectedFeeHead.is_monthly)
+    ) {
+      setPriorDuesByStudent({});
       return;
     }
 
@@ -248,6 +254,10 @@ export function FeesPage() {
         const res = await feesApi.getPriorDues({
           before_month: ledgerMonth,
           batch_id: ledgerBatchId || undefined,
+          fee_head_id:
+            selectedFeeHead && !selectedFeeHead.is_system_default
+              ? selectedFeeHead.id
+              : undefined,
         });
         if (cancelled) return;
 
@@ -274,7 +284,7 @@ export function FeesPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeTab, ledgerLoading, ledgerItems, ledgerMonth, ledgerBatchId]);
+  }, [activeTab, ledgerLoading, ledgerItems, ledgerMonth, ledgerBatchId, ledgerFeeHeadId, feeHeads]);
 
   // Smoothly scroll to and highlight student after clicking "Pay Older Dues"
   useEffect(() => {

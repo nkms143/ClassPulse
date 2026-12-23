@@ -975,10 +975,8 @@ export function DashboardPage() {
                                           batch_id: group.batch_id,
                                           batch_name: group.batch_name,
                                           batch_academic_year: group.batch_academic_year,
-                                          fee_month: firstItem.fee_month,
-                                          amount_due: group.total_due,
-                                          balance_remaining: group.total_balance,
-                                          fee_head_id: firstItem.fee_head_id ?? undefined,
+                                          fee_month: currentMonthIST(),
+                                          is_grouped_target: true,
                                           prefill_items: group.items
                                             .filter((i) => Boolean(i.fee_head_id))
                                             .map((i) => ({
@@ -1097,10 +1095,8 @@ export function DashboardPage() {
                                     batch_id: group.batch_id,
                                     batch_name: group.batch_name,
                                     batch_academic_year: group.batch_academic_year,
-                                    fee_month: firstItem.fee_month,
-                                    amount_due: group.total_due,
-                                    balance_remaining: group.total_balance,
-                                    fee_head_id: firstItem.fee_head_id ?? undefined,
+                                    fee_month: currentMonthIST(),
+                                    is_grouped_target: true,
                                     prefill_items: group.items
                                       .filter((i) => Boolean(i.fee_head_id))
                                       .map((i) => ({

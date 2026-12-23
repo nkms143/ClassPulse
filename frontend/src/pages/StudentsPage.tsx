@@ -29,8 +29,10 @@ import type {
   StudentStatus,
 } from '../types/api';
 import { formatClassLabel } from '../utils/academicYear';
-import { formatDisplayDate } from '../utils/dateFormat';
+import { formatDisplayDate, formatFeeMonth } from '../utils/dateFormat';
+import { getApiErrorMessage } from '../utils/errors';
 import {
+  currentMonthIST,
   formatDateTimeIST,
   formatINR,
   formatWhatsAppDisplay,
@@ -191,9 +193,8 @@ export function StudentsPage() {
   const handleBatchChange = (nextBatchId: string) => {
     setBatchId(nextBatchId);
     const chosen = batches.find((b) => b.id === nextBatchId);
-    if (chosen && chosen.default_monthly_fee != null && (!feeOverridden || !editingStudent)) {
+    if (chosen && chosen.default_monthly_fee != null && !feeOverridden) {
       setMonthlyFee(String(chosen.default_monthly_fee));
-      setFeeOverridden(false);
     }
   };
 
@@ -278,7 +279,11 @@ export function StudentsPage() {
           status,
         });
         if (isSchoolMode && isAdmin) {
-          const effectiveFrom = `${enrollmentDate.slice(0, 7)}-01`;
+          const enrollmentMonth = enrollmentDate.slice(0, 7);
+          const currentISTMonth = currentMonthIST();
+          const effectiveMonth =
+            enrollmentMonth > currentISTMonth ? enrollmentMonth : currentISTMonth;
+          const effectiveFrom = `${effectiveMonth}-01`;
           const checkedEntries = monthlyOptInHeads.filter(
             (h) => optInSelections[h.id]?.checked,
           );
@@ -294,9 +299,13 @@ export function StudentsPage() {
                 amount: finalAmt,
                 effective_from: effectiveFrom,
               })
-              .catch(() => {
+              .catch((overrideErr) => {
+                const reason = getApiErrorMessage(overrideErr, {
+                  path: '/api/v1/student-fee-overrides',
+                  fallback: `failed to enroll in ${h.head_name}.`,
+                });
                 showToast(
-                  `Student created, but failed to enroll in ${h.head_name}.`,
+                  `Student created, but ${h.head_name} override failed: ${reason}`,
                   'error',
                 );
               });
@@ -712,7 +721,7 @@ export function StudentsPage() {
 
             <div>
               <label htmlFor="st-batch" className="block text-sm font-medium text-slate-700 mb-1">
-                Active Batch <span className="text-rose-600">*</span>
+                Active {terms.batch} <span className="text-rose-600">*</span>
               </label>
               <select
                 id="st-batch"
@@ -722,7 +731,7 @@ export function StudentsPage() {
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
               >
                 <option value="" disabled>
-                  Select Batch
+                  Select {terms.batch}
                 </option>
                 {activeBatches.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -771,6 +780,11 @@ export function StudentsPage() {
               <p className="text-xs text-slate-500 mt-1">
                 Auto-filled from batch default; edit to set a custom fee for this student
               </p>
+              {isSchoolMode && monthlyFee.trim() !== '' && Number(monthlyFee) === 0 && (
+                <p className="text-xs text-amber-700 mt-1">
+                  Tuition is ₹0.00 — past/current months will not bill Tuition until updated.
+                </p>
+              )}
             </div>
 
             <div>
@@ -837,14 +851,26 @@ export function StudentsPage() {
             </div>
           </div>
 
-          {!editingStudent && isSchoolMode && isAdmin && monthlyOptInHeads.length > 0 && (
+          {!editingStudent && isSchoolMode && isAdmin && monthlyOptInHeads.length > 0 && (() => {
+            const enrollmentMonth = enrollmentDate.slice(0, 7);
+            const currentISTMonth = currentMonthIST();
+            const isPastEnrollment =
+              YMD_REGEX.test(enrollmentDate) && enrollmentMonth < currentISTMonth;
+            const effectiveMonth =
+              isPastEnrollment ? currentISTMonth : enrollmentMonth;
+            const effectiveMonthShort = formatFeeMonth(effectiveMonth).replace(
+              /^([A-Za-z]{3})[a-z]*\s-\s(\d{4})$/,
+              '$1 $2',
+            );
+            return (
             <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
               <div>
                 <p className="text-sm font-semibold text-slate-900">
                   Optional Fee Heads
                 </p>
                 <p className="text-xs text-slate-500">
-                  Select any optional monthly or annual/term fee heads to enroll from {enrollmentDate.slice(0, 7)}-01.
+                  Select any optional monthly or annual/term fee heads to enroll from{' '}
+                  {formatDisplayDate(`${effectiveMonth}-01`)}.
                 </p>
               </div>
               <div className="space-y-2">
@@ -858,22 +884,31 @@ export function StudentsPage() {
                       key={h.id}
                       className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
                     >
-                      <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={sel.checked}
-                          onChange={(e) =>
-                            setOptInSelections((prev) => ({
-                              ...prev,
-                              [h.id]: { ...sel, checked: e.target.checked },
-                            }))
-                          }
-                          className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                        />
-                        <span className="font-medium">
-                          {h.head_name} ({h.is_monthly ? 'Monthly' : 'One-Time / Term / Annual'})
-                        </span>
-                      </label>
+                      <div className="space-y-0.5">
+                        <label className="inline-flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={sel.checked}
+                            onChange={(e) =>
+                              setOptInSelections((prev) => ({
+                                ...prev,
+                                [h.id]: { ...sel, checked: e.target.checked },
+                              }))
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                          />
+                          <span className="font-medium">
+                            {h.head_name} ({h.is_monthly ? 'Monthly' : 'One-Time / Term / Annual'})
+                          </span>
+                        </label>
+                        {isPastEnrollment && (
+                          <p className="text-xs text-amber-700 pl-6">
+                            {h.is_monthly
+                              ? `${h.head_name} starts ${effectiveMonthShort}: back-dating is not allowed.`
+                              : `${h.head_name} override recorded from ${effectiveMonthShort} (covers full session; back-dating is not allowed).`}
+                          </p>
+                        )}
+                      </div>
                       {sel.checked && (
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs text-slate-500">
@@ -900,7 +935,8 @@ export function StudentsPage() {
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <button
