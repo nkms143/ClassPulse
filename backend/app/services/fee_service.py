@@ -2696,10 +2696,16 @@ async def get_prior_dues(
     student_ids = [row[0].id for row in student_rows]
     receipts_by_stu_month: dict[tuple[UUID, str], list[FeeReceipt]] = defaultdict(list)
     history_by_student: dict[UUID, list[StudentFeeHistory]] = defaultdict(list)
+    overrides_by_student: dict[UUID, list[StudentFeeOverride]] = defaultdict(list)
     non_billing_set: set[tuple[UUID | None, str]] = set()
+    default_head: _FeeHeadLike | None = None
+    is_monthly_non_tuition = False
     if student_ids:
         default_head, is_synthetic = await _resolve_fee_head(
             db, institute_id=institute_id, fee_head_id=fee_head_id
+        )
+        is_monthly_non_tuition = bool(
+            default_head.is_monthly and not default_head.is_system_default
         )
         prior_conds = [
             FeeReceipt.institute_id == institute_id,
@@ -2719,18 +2725,38 @@ async def get_prior_dues(
         for rcpt in receipt_rows:
             receipts_by_stu_month[(rcpt.student_id, rcpt.fee_month)].append(rcpt)
 
-        hist_rows = (
-            await db.execute(
-                select(StudentFeeHistory)
-                .where(
-                    StudentFeeHistory.institute_id == institute_id,
-                    StudentFeeHistory.student_id.in_(student_ids),
+        if is_monthly_non_tuition:
+            ov_rows = (
+                await db.execute(
+                    select(StudentFeeOverride)
+                    .where(
+                        StudentFeeOverride.institute_id == institute_id,
+                        StudentFeeOverride.student_id.in_(student_ids),
+                        StudentFeeOverride.fee_head_id == default_head.id,
+                        StudentFeeOverride.effective_from <= prev_month_end,
+                    )
+                    .order_by(
+                        StudentFeeOverride.effective_from.asc(),
+                        StudentFeeOverride.created_at.asc(),
+                    )
                 )
-                .order_by(StudentFeeHistory.effective_from.asc())
-            )
-        ).scalars().all()
-        for hr in hist_rows:
-            history_by_student[hr.student_id].append(hr)
+            ).scalars().all()
+            for ov in ov_rows:
+                if isinstance(ov, StudentFeeOverride):
+                    overrides_by_student[ov.student_id].append(ov)
+        else:
+            hist_rows = (
+                await db.execute(
+                    select(StudentFeeHistory)
+                    .where(
+                        StudentFeeHistory.institute_id == institute_id,
+                        StudentFeeHistory.student_id.in_(student_ids),
+                    )
+                    .order_by(StudentFeeHistory.effective_from.asc())
+                )
+            ).scalars().all()
+            for hr in hist_rows:
+                history_by_student[hr.student_id].append(hr)
 
         nb_rows = (
             await db.execute(
@@ -2752,22 +2778,38 @@ async def get_prior_dues(
         overdue_months: list[str] = []
         stu_prior_due = Decimal("0.00")
         stu_hist = history_by_student.get(stu.id, [])
+        stu_ovs = overrides_by_student.get(stu.id, [])
         for m_str in iter_months_inclusive(stu.enrollment_date, max_prior_month):
             rcpts = receipts_by_stu_month.get((stu.id, m_str), [])
             if not rcpts and is_non_billing_month(
                 non_billing_set, batch_id=stu.batch_id, fee_month=m_str
             ):
                 continue
-            resolved_due = resolve_month_amount_due(
-                stu_hist, fee_month=m_str, fallback_amount=stu.monthly_fee_amount
-            )
-            if not rcpts and resolved_due is None:
-                continue
-            amt_due = _q(
-                rcpts[0].amount_due
-                if rcpts
-                else (resolved_due if resolved_due is not None else stu.monthly_fee_amount)
-            )
+            if is_monthly_non_tuition:
+                m_first = month_first_day(m_str)
+                latest_ov: StudentFeeOverride | None = None
+                for ov in stu_ovs:
+                    if ov.effective_from <= m_first:
+                        latest_ov = ov
+                    else:
+                        break
+                if latest_ov is None or not latest_ov.is_enrolled:
+                    if not rcpts:
+                        continue
+                    amt_due = _q(rcpts[0].amount_due)
+                else:
+                    amt_due = _q(rcpts[0].amount_due if rcpts else latest_ov.amount)
+            else:
+                resolved_due = resolve_month_amount_due(
+                    stu_hist, fee_month=m_str, fallback_amount=stu.monthly_fee_amount
+                )
+                if not rcpts and resolved_due is None:
+                    continue
+                amt_due = _q(
+                    rcpts[0].amount_due
+                    if rcpts
+                    else (resolved_due if resolved_due is not None else stu.monthly_fee_amount)
+                )
             if amt_due == Decimal("0.00"):
                 continue
             paid = _q(sum((r.amount_paid for r in rcpts), Decimal("0.00")))
