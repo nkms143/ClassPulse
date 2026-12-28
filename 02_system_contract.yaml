@@ -1,10 +1,11 @@
-contract_version: "3.1.0"
+contract_version: "3.2.0"
 project_name: "ClassPulse — Tuition Fee & Attendance Manager"
-charter_version: "3.1"
+charter_version: "3.2"
 requirements_ref: "01_requirements.json"
 gate_2_status: "APPROVED"
 gate_2_v3_status: "APPROVED"
 gate_2_v3_1_status: "APPROVED"
+gate_2_v3_2_status: "APPROVED"
 project_owner: "E.Amarnath"
 
 version_history:
@@ -14,6 +15,7 @@ version_history:
   v2.3.0: "Latency & Observability Optimization, Onboarding Polish, and Tenant Query Performance Hardening"
   v3.0.0: "School Mode (fee_heads, student_fee_overrides), Teacher RBAC (teacher_class_assignments, teacher_fee_head_permissions), EOD Handover Summary"
   v3.1.0: "Zero-Tuition School Mode, Opt-In June–May Annual Balances, Atomic Bulk Fee Collection (API-069), and Consolidated 1-Page Bulk Receipt PDF (API-070)"
+  v3.2.0: "MSG91 Automated WhatsApp Pilot (notification_logs, student WhatsApp consent & NUMBER_CHANGED reset, API-071..API-079, standalone Tests & Marks pure move)"
 
 timezone_and_formatting_rules:
   institute_timezone: "Asia/Kolkata"
@@ -122,6 +124,50 @@ rollout_and_migration_guardrails:
     - "Tenant trial-expiry & suspension HTTP 403 lockout test across all four tenant roles (admin, operator, viewer, teacher)."
     - "Live tuition institute non-regression check: verify unchanged totals and receipts on the live tuition institute after running migrations 0008 through 0010."
     - "EDGE-046 anti-backdating test: assert POST /api/v1/student-fee-overrides rejects backdated effective_from (< 1st day of current IST month) and already-billed sessions/months with HTTP 409, while current-month opt-in without prior non-voided receipts succeeds."
+  v3_2_whatsapp_pilot_migration:
+    migration_id: "0011_v3_2_0_whatsapp_notifications.py"
+    down_revision: "0010_v3_1_0_contract_hardening"
+    deferred_next_migration: "batch_fee_heads moves to 0012 (reserved range API-090..API-099)"
+    rules:
+      - "NO changes to exams or exam_scores tables in this pilot (EXAM_NOT_COMPLETE is derived from existing data)."
+      - "Create notification_logs table (text-only, ZERO token/link columns)."
+      - "Add 7 whatsapp_opt_* columns and 5 CHECK constraints to students (all existing students default whatsapp_opt_in = FALSE; nothing auto-opted in)."
+      - "Add nullable fee_receipts.payment_group_key VARCHAR(100) NULL (no backfill; partial index on (institute_id, payment_group_key) WHERE NOT NULL; populated only inside create_bulk_fee_receipts)."
+      - "Dynamic audit_logs CHECK expansion: query pg_constraint on audit_logs, union with existing values to add entity_type 'notification' and actions 'NOTIFICATION_SEND', 'NOTIFICATION_OPTOUT', 'WHATSAPP_CONSENT_UPDATE'."
+      - "Downgrade guard: downgrade() MUST raise RuntimeError if notification_logs has any rows, fee_receipts.payment_group_key IS NOT NULL on any row, audit_logs has any new entity/action value, or ANY of the 7 students.whatsapp_opt_* columns holds non-default data (explicitly including whatsapp_opt_out_reason IN ('MANUAL_OPTOUT', 'PROVIDER_OPTOUT', 'NUMBER_CHANGED'))."
+  v3_2_pilot_integration_and_templates:
+    msg91_outbound:
+      endpoint: "POST https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/"
+      mode: "1 recipient per /bulk/ HTTP call"
+      payload_rules: "body_1..body_N (type: 'text'), no header_1, language: { code: 'en', policy: 'deterministic' }, messaging_product: 'whatsapp'"
+      acceptance_check: "Require HTTP 200 AND hasError is False AND status == 'success'; response request_id field marked UNVERIFIED until Phase 3 live capture."
+      ops_template_check_endpoint: "GET /api/v5/whatsapp/v2/get-template/{integrated_number}/ (ops-only; runtime code never calls it)."
+    msg91_webhook:
+      direction_filter: "direction == 0 is ignored (returns 200 {'status':'ignored'}); exact inbound direction field/value marked UNVERIFIED until Phase 3 live capture."
+      provider_optout_trigger: "Flips student to PROVIDER_OPTOUT only on an explicit provider opt-out webhook event or Utility opt-out error code (exact Utility opt-out code/reason string marked UNVERIFIED until Phase 3 live capture). Until confirmed, no other failure code (131026, 131048, 131049, 131021, etc.) may flip a student to PROVIDER_OPTOUT."
+    templates:
+      language_config: "MSG91_TEMPLATE_LANG (default 'en'), template names via MSG91_TEMPLATE_* env vars"
+      sanitisation: "Strip \\r, \\n, \\t; collapse repeated spaces; trim; dates formatted DD-MM-YYYY; 1,024-character rendered body cap."
+      absent_inform: "Dear {{1}}, your child {{2}} ({{3}}) was marked absent on {{4}}. If you have already informed the office, please ignore this message.\\n{{5}}\\n- Via ClassPulse"
+      marks_secured: "Dear {{1}}, the result of {{2}} held on {{3}} is now available. Result for {{4}}: {{5}}.\\n{{6}}\\n- Via ClassPulse"
+      fee_receipt: "Dear {{1}}, we have received a fee payment of Rs. {{2}} for {{3}} on {{4}}. Covered: {{5}}. Receipt No: {{6}}. Thank you for your payment.\\n{{7}}\\n- Via ClassPulse"
+      fee_receipt_note: "TEXT ONLY, paid amount only, max 5 covered items '+N more', max 3 receipt nos '+N more', no discount, no PDF/link."
+    execution_and_phases:
+      three_step_flow: "TX 1 fresh AsyncSession (<20ms) -> outbound MSG91 HTTP outside DB lock -> TX 2 fresh AsyncSession (<20ms)"
+      batch_execution: "50 sendable students per call (student_code ASC, student_id ASC), NO 422 when > 50, concurrency 5, 8s per-call cap, circuit breaker 5 consecutive failures."
+      delivery_phases: "4 phases total (NO Phase 5); Phase 2 sliced into 2a (consent + NUMBER_CHANGED + fee_receipt), 2b (absent_inform), 2c (marks_secured)."
+      frontend_phase_4: "Standalone Tests & Marks page (pure move from MessagesPage.tsx into own route & sidebar entry; unchanged roles admin/operator/viewer, teacher 403; Exams tab content unchanged; marks_secured controls admin-only gated by feature flag with Send disabled unless is_completed == true; link/note left on MessagesPage.tsx). Edit Student form warns before saving a phone change on an opted-in student."
+      deferred_feature_c_excluded: "Do NOT add can_enter_marks, closed_at, or closed_by in v3.2.0 pilot."
+    env_vars:
+      - "WHATSAPP_AUTOMATION_ENABLED (default 'false')"
+      - "WHATSAPP_PILOT_INSTITUTE_IDS"
+      - "WHATSAPP_OPERATOR_RECEIPT_WINDOW_DAYS (default 7; 0 means today_ist() only)"
+      - "MSG91_AUTH_KEY, MSG91_INTEGRATED_NUMBER, MSG91_WEBHOOK_SECRET, MSG91_COMPANY_ID (optional, UNVERIFIED)"
+      - "MSG91_TEMPLATE_ABSENT_INFORM, MSG91_TEMPLATE_MARKS_SECURED, MSG91_TEMPLATE_FEE_RECEIPT, MSG91_TEMPLATE_LANG"
+      - "Excluded: NO PUBLIC_API_BASE_URL, NO RECEIPT_LINK_TTL_DAYS; direct Cloud Run routing via VITE_API_BASE_URL."
+    approved_owner_decisions:
+      - "Decision A (confirmed by owner): A failed MSG91 send (rejection or timeout after the row is recorded in TX 1) returns HTTP 201 with status: 'failed' and a sanitised error_code (not 502/504); an identical replay returns HTTP 200."
+      - "Decision B (confirmed by owner): Re-enabling consent after PROVIDER_OPTOUT is admin-only (HTTP 403 for operator) and requires confirm_override_provider_optout: true (HTTP 409 PROVIDER_OPTOUT_OVERRIDE_REQUIRED otherwise)."
 
 database_sequences:
   - name: "student_code_seq"
@@ -420,6 +466,29 @@ database_tables:
         nullable: false
         default: "'Active'"
         check: "status IN ('Active', 'Inactive')"
+      whatsapp_opt_in:
+        type: "BOOLEAN"
+        nullable: false
+        default: "FALSE"
+      whatsapp_opt_in_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      whatsapp_opt_in_by:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      whatsapp_opt_in_source:
+        type: "VARCHAR(30)"
+        nullable: true
+      whatsapp_opt_in_note:
+        type: "VARCHAR(200)"
+        nullable: true
+      whatsapp_opt_out_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      whatsapp_opt_out_reason:
+        type: "VARCHAR(30)"
+        nullable: true
       created_by:
         type: "UUID"
         nullable: false
@@ -436,6 +505,17 @@ database_tables:
         type: "TIMESTAMPTZ"
         nullable: false
         default: "NOW()"
+    table_checks:
+      - name: "chk_students_whatsapp_opt_in_source"
+        expression: "whatsapp_opt_in_source IS NULL OR whatsapp_opt_in_source IN ('admission_form', 'paper_form', 'whatsapp_reply', 'verbal_office')"
+      - name: "chk_students_whatsapp_opt_out_reason"
+        expression: "whatsapp_opt_out_reason IS NULL OR whatsapp_opt_out_reason IN ('MANUAL_OPTOUT', 'PROVIDER_OPTOUT', 'NUMBER_CHANGED')"
+      - name: "chk_students_whatsapp_verbal_note"
+        expression: "NOT (whatsapp_opt_in = TRUE AND whatsapp_opt_in_source = 'verbal_office' AND LENGTH(BTRIM(COALESCE(whatsapp_opt_in_note, ''))) = 0)"
+      - name: "chk_students_whatsapp_opt_out_pair"
+        expression: "(whatsapp_opt_out_at IS NULL) = (whatsapp_opt_out_reason IS NULL)"
+      - name: "chk_students_whatsapp_opt_in_state"
+        expression: "whatsapp_opt_in = FALSE OR (whatsapp_opt_in_at IS NOT NULL AND whatsapp_opt_in_source IS NOT NULL AND whatsapp_opt_out_at IS NULL AND whatsapp_opt_out_reason IS NULL)"
     indexes:
       - name: "uq_students_student_code"
         unique: true
@@ -561,6 +641,10 @@ database_tables:
         type: "VARCHAR(128)"
         nullable: true
         note: "Required for non-monthly fee heads (is_monthly = FALSE); optional for monthly heads."
+      payment_group_key:
+        type: "VARCHAR(100)"
+        nullable: true
+        note: "No backfill; populated only inside create_bulk_fee_receipts to group consolidated bulk receipts."
       fee_month:
         type: "VARCHAR(7)"
         nullable: false
@@ -656,6 +740,10 @@ database_tables:
       - name: "idx_fee_receipts_created_by_created_at"
         unique: false
         columns: ["institute_id", "created_by", "created_at"]
+      - name: "idx_fee_receipts_inst_payment_group"
+        unique: false
+        columns: ["institute_id", "payment_group_key"]
+        where: "payment_group_key IS NOT NULL"
 
   audit_logs:
     description: "Institute-scoped immutable append-only audit trail across all core mutations, viewable by institute admin only."
@@ -681,14 +769,14 @@ database_tables:
       entity_type:
         type: "VARCHAR(50)"
         nullable: false
-        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run', 'fee_head', 'student_fee_override', 'teacher_class_assignment', 'teacher_fee_head_permission')"
+        check: "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', 'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run', 'fee_head', 'student_fee_override', 'teacher_class_assignment', 'teacher_fee_head_permission', 'notification')"
       entity_id:
         type: "UUID"
         nullable: false
       action:
         type: "VARCHAR(40)"
         nullable: false
-        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', 'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED', 'PASSWORD_RESET', 'TEACHER_FLAGS_UPDATED', 'CLASS_ASSIGNED', 'CLASS_UNASSIGNED', 'FEE_HEAD_PERMISSION_UPDATED', 'OVERRIDE_UPSERTED', 'INSTITUTE_TYPE_UPDATED', 'ROLLOVER_EXECUTED')"
+        check: "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', 'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', 'TRIAL_EXTENDED', 'PASSWORD_RESET', 'TEACHER_FLAGS_UPDATED', 'CLASS_ASSIGNED', 'CLASS_UNASSIGNED', 'FEE_HEAD_PERMISSION_UPDATED', 'OVERRIDE_UPSERTED', 'INSTITUTE_TYPE_UPDATED', 'ROLLOVER_EXECUTED', 'NOTIFICATION_SEND', 'NOTIFICATION_OPTOUT', 'WHATSAPP_CONSENT_UPDATE')"
       reason:
         type: "VARCHAR(500)"
         nullable: true
@@ -1372,6 +1460,158 @@ database_tables:
         unique: false
         columns: ["institute_id", "fee_head_id"]
 
+  notification_logs:
+    description: "Text-only MSG91 WhatsApp pilot notification dispatch and webhook delivery status log (ZERO token/link columns, ZERO raw phone numbers)."
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-053", "EDGE-054", "EDGE-055", "EDGE-056", "EDGE-057", "EDGE-058", "EDGE-059", "EDGE-060", "EDGE-063", "EDGE-064", "EDGE-066"]
+    columns:
+      id:
+        type: "UUID"
+        constraints: "PRIMARY KEY DEFAULT gen_random_uuid()"
+        nullable: false
+      institute_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES institutes(id) ON DELETE RESTRICT"
+      student_id:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES students(id) ON DELETE RESTRICT"
+      attendance_id:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES attendance(id) ON DELETE RESTRICT"
+      exam_id:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES exams(id) ON DELETE RESTRICT"
+      receipt_id:
+        type: "UUID"
+        nullable: true
+        foreign_key: "REFERENCES fee_receipts(id) ON DELETE RESTRICT"
+      payment_group_key:
+        type: "VARCHAR(100)"
+        nullable: true
+      receipt_ids_json:
+        type: "JSONB"
+        nullable: true
+      channel:
+        type: "VARCHAR(20)"
+        nullable: false
+        default: "'whatsapp'"
+        check: "channel IN ('whatsapp')"
+      provider:
+        type: "VARCHAR(20)"
+        nullable: false
+        default: "'msg91'"
+        check: "provider IN ('msg91')"
+      template_type:
+        type: "VARCHAR(40)"
+        nullable: false
+        check: "template_type IN ('absent_inform', 'marks_secured', 'fee_receipt')"
+      template_name:
+        type: "VARCHAR(100)"
+        nullable: false
+      context_key:
+        type: "VARCHAR(128)"
+        nullable: false
+        note: "abs:{attendance_id}, exam:{exam_id}:v{n}, rcpt:{receipt_id}, or bulk:{group_key}"
+      version:
+        type: "INTEGER"
+        nullable: false
+        default: "1"
+        check: "version >= 1"
+      source_score_updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      source_result_text:
+        type: "VARCHAR(40)"
+        nullable: true
+        note: "Formatted as '<marks>/<max_marks>' or 'Absent' (max 40 chars)."
+      idempotency_key:
+        type: "VARCHAR(128)"
+        nullable: false
+      provider_message_id:
+        type: "VARCHAR(160)"
+        nullable: true
+      recipient_last4:
+        type: "CHAR(4)"
+        nullable: false
+        check: "recipient_last4 ~ '^[0-9]{4}$'"
+      status:
+        type: "VARCHAR(20)"
+        nullable: false
+        check: "status IN ('queued', 'sent', 'delivered', 'read', 'failed')"
+      error_code:
+        type: "VARCHAR(64)"
+        nullable: true
+      error_message:
+        type: "VARCHAR(500)"
+        nullable: true
+      attempt_no:
+        type: "INTEGER"
+        nullable: false
+        default: "1"
+        check: "attempt_no >= 1"
+      queued_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      sent_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      delivered_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      read_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      failed_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      last_provider_event_at:
+        type: "TIMESTAMPTZ"
+        nullable: true
+      created_by:
+        type: "UUID"
+        nullable: false
+        foreign_key: "REFERENCES users(id) ON DELETE RESTRICT"
+      created_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+      updated_at:
+        type: "TIMESTAMPTZ"
+        nullable: false
+        default: "NOW()"
+    indexes:
+      - name: "uq_notification_logs_inst_idem"
+        unique: true
+        columns: ["institute_id", "idempotency_key"]
+      - name: "uq_notification_logs_active_dedupe"
+        unique: true
+        columns: ["institute_id", "student_id", "template_type", "context_key"]
+        where: "status IN ('queued', 'sent', 'delivered', 'read')"
+      - name: "uq_notification_logs_provider_msg_id"
+        unique: true
+        columns: ["provider", "provider_message_id"]
+        where: "provider_message_id IS NOT NULL"
+      - name: "idx_notification_logs_inst_student_created"
+        unique: false
+        columns: ["institute_id", "student_id", "created_at DESC"]
+      - name: "idx_notification_logs_exam"
+        unique: false
+        columns: ["exam_id"]
+        where: "exam_id IS NOT NULL"
+      - name: "idx_notification_logs_attendance"
+        unique: false
+        columns: ["attendance_id"]
+        where: "attendance_id IS NOT NULL"
+      - name: "idx_notification_logs_payment_group"
+        unique: false
+        columns: ["payment_group_key"]
+        where: "payment_group_key IS NOT NULL"
+
 standard_error_schema:
   type: "object"
   properties:
@@ -1813,7 +2053,7 @@ api_endpoints:
 
   - id: "API-011"
     maps_to_req: ["REQ-004", "REQ-005", "REQ-016"]
-    maps_to_edge: ["EDGE-016", "EDGE-050"]
+    maps_to_edge: ["EDGE-016", "EDGE-050", "EDGE-062"]
     method: "GET"
     path: "/api/v1/students"
     auth_required: true
@@ -1859,6 +2099,13 @@ api_endpoints:
             date_of_birth: "string (YYYY-MM-DD) | null"
             enrollment_date: "string (YYYY-MM-DD)"
             status: "string ('Active' | 'Inactive')"
+            whatsapp_opt_in: "boolean"
+            whatsapp_opt_in_at: "string (ISO-8601 datetime) | null"
+            whatsapp_opt_in_by: "string (uuid) | null"
+            whatsapp_opt_in_source: "string ('admission_form' | 'paper_form' | 'whatsapp_reply' | 'verbal_office') | null"
+            whatsapp_opt_in_note: "string | null"
+            whatsapp_opt_out_at: "string (ISO-8601 datetime) | null"
+            whatsapp_opt_out_reason: "string ('MANUAL_OPTOUT' | 'PROVIDER_OPTOUT' | 'NUMBER_CHANGED') | null"
             created_at: "string (ISO-8601 datetime)"
             updated_at: "string (ISO-8601 datetime)"
         total: "integer"
@@ -1871,7 +2118,7 @@ api_endpoints:
 
   - id: "API-012"
     maps_to_req: ["REQ-004", "REQ-005"]
-    maps_to_edge: ["EDGE-050"]
+    maps_to_edge: ["EDGE-050", "EDGE-062"]
     method: "GET"
     path: "/api/v1/students/{student_id}"
     auth_required: true
@@ -1893,6 +2140,13 @@ api_endpoints:
         date_of_birth: "string (YYYY-MM-DD) | null"
         enrollment_date: "string (YYYY-MM-DD)"
         status: "string ('Active' | 'Inactive')"
+        whatsapp_opt_in: "boolean"
+        whatsapp_opt_in_at: "string (ISO-8601 datetime) | null"
+        whatsapp_opt_in_by: "string (uuid) | null"
+        whatsapp_opt_in_source: "string ('admission_form' | 'paper_form' | 'whatsapp_reply' | 'verbal_office') | null"
+        whatsapp_opt_in_note: "string | null"
+        whatsapp_opt_out_at: "string (ISO-8601 datetime) | null"
+        whatsapp_opt_out_reason: "string ('MANUAL_OPTOUT' | 'PROVIDER_OPTOUT' | 'NUMBER_CHANGED') | null"
         created_by: "string (uuid)"
         updated_by: "string (uuid)"
         created_at: "string (ISO-8601 datetime)"
@@ -1903,11 +2157,12 @@ api_endpoints:
 
   - id: "API-013"
     maps_to_req: ["REQ-004", "REQ-015"]
-    maps_to_edge: ["EDGE-001", "EDGE-008", "EDGE-015"]
+    maps_to_edge: ["EDGE-001", "EDGE-008", "EDGE-015", "EDGE-062"]
     method: "POST"
     path: "/api/v1/students"
     auth_required: true
     allowed_roles: ["admin", "operator"]
+    description: "Create a student and optionally record WhatsApp opt-in consent. Passing read-only consent audit fields (whatsapp_opt_in_at, whatsapp_opt_in_by, whatsapp_opt_out_at, whatsapp_opt_out_reason) in the request body is rejected with HTTP 422."
     request_schema:
       full_name:
         type: "string"
@@ -1954,6 +2209,19 @@ api_endpoints:
         required: false
         default: "Active"
         enum: ["Active", "Inactive"]
+      whatsapp_opt_in:
+        type: "boolean"
+        required: false
+        default: false
+      whatsapp_opt_in_source:
+        type: "string"
+        required: false
+        enum: ["admission_form", "paper_form", "whatsapp_reply", "verbal_office"]
+      whatsapp_opt_in_note:
+        type: "string"
+        required: false
+        max_length: 200
+        description: "Required non-empty trimmed when whatsapp_opt_in == true and whatsapp_opt_in_source == 'verbal_office'."
     success_response:
       status_code: 201
       schema:
@@ -1970,6 +2238,13 @@ api_endpoints:
         date_of_birth: "string (YYYY-MM-DD) | null"
         enrollment_date: "string (YYYY-MM-DD)"
         status: "string ('Active' | 'Inactive')"
+        whatsapp_opt_in: "boolean"
+        whatsapp_opt_in_at: "string (ISO-8601 datetime) | null"
+        whatsapp_opt_in_by: "string (uuid) | null"
+        whatsapp_opt_in_source: "string | null"
+        whatsapp_opt_in_note: "string | null"
+        whatsapp_opt_out_at: "string (ISO-8601 datetime) | null"
+        whatsapp_opt_out_reason: "string | null"
         created_by: "string (uuid)"
         updated_by: "string (uuid)"
         created_at: "string (ISO-8601 datetime)"
@@ -1980,15 +2255,16 @@ api_endpoints:
       403: "Forbidden for viewer."
       404: "Batch not found."
       409: "Duplicate student with same normalized full_name and parent_whatsapp."
-      422: "Validation error (invalid 10-digit phone number, billing_cycle_day outside 1-31, fee < 0, or fee == 0 in tuition mode)."
+      422: "Validation error (invalid 10-digit phone number, billing_cycle_day outside 1-31, fee < 0, fee == 0 in tuition mode, missing whatsapp_opt_in_source when whatsapp_opt_in=true, blank verbal_office note, or read-only whatsapp_opt_* timestamp/reason fields)."
 
   - id: "API-014"
     maps_to_req: ["REQ-004", "REQ-005", "REQ-015"]
-    maps_to_edge: ["EDGE-001", "EDGE-008", "EDGE-015", "EDGE-034"]
+    maps_to_edge: ["EDGE-001", "EDGE-008", "EDGE-015", "EDGE-034", "EDGE-062"]
     method: "PATCH"
     path: "/api/v1/students/{student_id}"
     auth_required: true
     allowed_roles: ["admin", "operator"]
+    description: "Update student profile and WhatsApp consent. Passing read-only consent audit fields (whatsapp_opt_in_at, whatsapp_opt_in_by, whatsapp_opt_out_at, whatsapp_opt_out_reason) in the request body is rejected with HTTP 422. No-op PATCH guard: unrelated edits do NOT overwrite consent timestamps or reasons. Both admin and operator may edit opt-in/out, except re-enabling after PROVIDER_OPTOUT is admin-only (HTTP 403 for operator; HTTP 409 PROVIDER_OPTOUT_OVERRIDE_REQUIRED for admin without confirm_override_provider_optout: true). NUMBER_CHANGED reset rule: when student.whatsapp_opt_in == TRUE and normalized 10-digit incoming parent_whatsapp != normalized current parent_whatsapp, ALWAYS reset whatsapp_opt_in = FALSE, whatsapp_opt_out_at = NOW(), whatsapp_opt_out_reason = 'NUMBER_CHANGED' (even if request echoes whatsapp_opt_in: true); formatting-only changes do NOT reset; already opted-out rows keep their existing reason; re-opt follows MANUAL_OPTOUT rules; writes audit_logs (entity_type='student', action='WHATSAPP_CONSENT_UPDATE', reason='parent_whatsapp_changed', previous consent snapshot in metadata_json, ZERO phone numbers)."
     request_schema:
       full_name:
         type: "string"
@@ -2032,6 +2308,21 @@ api_endpoints:
         type: "string"
         required: false
         enum: ["Active", "Inactive"]
+      whatsapp_opt_in:
+        type: "boolean"
+        required: false
+      whatsapp_opt_in_source:
+        type: "string"
+        required: false
+        enum: ["admission_form", "paper_form", "whatsapp_reply", "verbal_office"]
+      whatsapp_opt_in_note:
+        type: "string"
+        required: false
+        max_length: 200
+      confirm_override_provider_optout:
+        type: "boolean"
+        required: false
+        default: false
     success_response:
       status_code: 200
       schema:
@@ -2048,15 +2339,22 @@ api_endpoints:
         date_of_birth: "string (YYYY-MM-DD) | null"
         enrollment_date: "string (YYYY-MM-DD)"
         status: "string ('Active' | 'Inactive')"
+        whatsapp_opt_in: "boolean"
+        whatsapp_opt_in_at: "string (ISO-8601 datetime) | null"
+        whatsapp_opt_in_by: "string (uuid) | null"
+        whatsapp_opt_in_source: "string | null"
+        whatsapp_opt_in_note: "string | null"
+        whatsapp_opt_out_at: "string (ISO-8601 datetime) | null"
+        whatsapp_opt_out_reason: "string | null"
         updated_by: "string (uuid)"
         updated_at: "string (ISO-8601 datetime)"
     error_responses:
       400: "Target batch is inactive."
       401: "Unauthorized."
-      403: "Forbidden for viewer."
+      403: "Forbidden for viewer, OR operator attempting to re-enable consent after PROVIDER_OPTOUT."
       404: "Student or target batch not found."
-      409: "Duplicate student with same normalized full_name and parent_whatsapp."
-      422: "Validation error."
+      409: "Duplicate student with same normalized full_name and parent_whatsapp, OR re-enabling after PROVIDER_OPTOUT without confirm_override_provider_optout: true (error_code: 'PROVIDER_OPTOUT_OVERRIDE_REQUIRED')."
+      422: "Validation error (including missing whatsapp_opt_in_source when whatsapp_opt_in=true, blank verbal_office note, or read-only whatsapp_opt_* timestamp/reason fields)."
 
   - id: "API-015"
     maps_to_req: ["REQ-006"]
@@ -2222,7 +2520,7 @@ api_endpoints:
     path: "/api/v1/attendance/{attendance_id}/absent-alert"
     auth_required: true
     allowed_roles: ["admin", "operator", "teacher"]
-    description: "Mark absent alert sent and return WhatsApp deep link; teacher is scoped to assigned active classes for today and yesterday only."
+    description: "Mark absent alert sent and return manual wa.me WhatsApp deep link; teacher remains allowed on assigned active classes for today and yesterday only."
     request_schema: {}
     success_response:
       status_code: 200
@@ -2314,6 +2612,7 @@ api_endpoints:
             receipts:
               - id: "string (uuid)"
                 receipt_no: "string"
+                payment_group_key: "string | null"
                 amount_paid: "number (decimal, 2 places)"
                 discount_amount: "number (decimal, 2 places)"
                 discount_reason: "string | null"
@@ -2387,6 +2686,7 @@ api_endpoints:
         items:
           - id: "string (uuid)"
             receipt_no: "string"
+            payment_group_key: "string | null"
             student_id: "string (uuid)"
             student_code: "string"
             student_name: "string"
@@ -2515,11 +2815,12 @@ api_endpoints:
 
   - id: "API-022"
     maps_to_req: ["REQ-010", "REQ-015"]
-    maps_to_edge: ["EDGE-006", "EDGE-007", "EDGE-014", "EDGE-027"]
+    maps_to_edge: ["EDGE-006", "EDGE-007", "EDGE-014", "EDGE-027", "EDGE-054"]
     method: "POST"
     path: "/api/v1/fees/receipts/{receipt_id}/void"
     auth_required: true
     allowed_roles: ["admin"]
+    description: "Atomically void a confirmed receipt; voiding never triggers an automated WhatsApp notification."
     concurrency_control: "Atomic transaction acquiring SELECT FOR UPDATE on fee_receipts row."
     request_schema:
       void_reason:
@@ -2602,7 +2903,7 @@ api_endpoints:
     path: "/api/v1/fees/receipts/{receipt_id}/pdf"
     auth_required: true
     allowed_roles: ["admin", "operator", "viewer", "teacher"]
-    description: "Generate and stream PDF fee receipt on demand in memory (Cloud Run ephemeral disk safe). Teacher is allowed ONLY when can_collect_fees == true AND receipt.created_by == current_user.id (HTTP 403 otherwise)."
+    description: "Generate and stream PDF fee receipt on demand in memory (Cloud Run ephemeral disk safe, strictly JWT-only with zero public/token links). Teacher is allowed ONLY when can_collect_fees == true AND receipt.created_by == current_user.id (HTTP 403 otherwise)."
     query_params: {}
     success_response:
       status_code: 200
@@ -2816,14 +3117,14 @@ api_endpoints:
       entity_type:
         type: "string"
         required: false
-        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score", "non_billing_month", "rollover_run", "fee_head", "student_fee_override", "teacher_class_assignment", "teacher_fee_head_permission"]
+        enum: ["user", "institute_settings", "institute", "batch", "student", "attendance", "fee_receipt", "exam", "exam_score", "non_billing_month", "rollover_run", "fee_head", "student_fee_override", "teacher_class_assignment", "teacher_fee_head_permission", "notification"]
       actor_user_id:
         type: "string (uuid)"
         required: false
       action:
         type: "string"
         required: false
-        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID", "INSTITUTE_PROVISIONED", "INSTITUTE_SELF_REGISTERED", "INSTITUTE_ACTIVATED", "INSTITUTE_SUSPENDED", "TRIAL_EXTENDED", "PASSWORD_RESET", "TEACHER_FLAGS_UPDATED", "CLASS_ASSIGNED", "CLASS_UNASSIGNED", "FEE_HEAD_PERMISSION_UPDATED", "OVERRIDE_UPSERTED", "INSTITUTE_TYPE_UPDATED", "ROLLOVER_EXECUTED"]
+        enum: ["CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "BULK_UPSERT", "ALERT_SENT", "VOID", "INSTITUTE_PROVISIONED", "INSTITUTE_SELF_REGISTERED", "INSTITUTE_ACTIVATED", "INSTITUTE_SUSPENDED", "TRIAL_EXTENDED", "PASSWORD_RESET", "TEACHER_FLAGS_UPDATED", "CLASS_ASSIGNED", "CLASS_UNASSIGNED", "FEE_HEAD_PERMISSION_UPDATED", "OVERRIDE_UPSERTED", "INSTITUTE_TYPE_UPDATED", "ROLLOVER_EXECUTED", "NOTIFICATION_SEND", "NOTIFICATION_OPTOUT", "WHATSAPP_CONSENT_UPDATE"]
       date_from:
         type: "string (YYYY-MM-DD)"
         required: false
@@ -3386,7 +3687,7 @@ api_endpoints:
     path: "/api/v1/exams"
     auth_required: true
     allowed_roles: ["admin", "operator", "viewer"]
-    description: "List institute-scoped exams with optional batch_id and date range filters."
+    description: "List institute-scoped exams with optional batch_id and date range filters. Preserves existing roles (admin, operator, viewer read-only, teacher 403) for the standalone Tests & Marks page."
     query_params:
       batch_id:
         type: "string (uuid)"
@@ -3485,7 +3786,7 @@ api_endpoints:
     path: "/api/v1/exams/{exam_id}/scores"
     auth_required: true
     allowed_roles: ["admin", "operator", "viewer"]
-    description: "Fetch exam metadata and all student score entries for an institute-scoped exam."
+    description: "Fetch exam metadata and all student score entries for an institute-scoped exam. Preserves existing roles (admin, operator, viewer read-only, teacher 403) for the standalone Tests & Marks page."
     query_params: {}
     success_response:
       status_code: 200
@@ -3574,7 +3875,7 @@ api_endpoints:
     path: "/api/v1/exams/{exam_id}/scores/{student_id}/alert-sent"
     auth_required: true
     allowed_roles: ["admin", "operator"]
-    description: "Mark exam score parent alert as sent (alert_sent=true, alert_sent_at=NOW()), write audit_logs entry (ALERT_SENT), and return formatted WhatsApp URL."
+    description: "Unchanged manual exam score parent alert: mark alert_sent=true, alert_sent_at=NOW(), write audit_logs entry (ALERT_SENT), and return formatted wa.me WhatsApp URL."
     request_schema: {}
     success_response:
       status_code: 200
@@ -4431,7 +4732,7 @@ api_endpoints:
 
   - id: "API-069"
     maps_to_req: ["REQ-009", "REQ-015", "REQ-028"]
-    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-008", "EDGE-017", "EDGE-023", "EDGE-025", "EDGE-026", "EDGE-032", "EDGE-037", "EDGE-038", "EDGE-041", "EDGE-042", "EDGE-043", "EDGE-047", "EDGE-051", "EDGE-052"]
+    maps_to_edge: ["EDGE-003", "EDGE-004", "EDGE-008", "EDGE-017", "EDGE-023", "EDGE-025", "EDGE-026", "EDGE-032", "EDGE-037", "EDGE-038", "EDGE-041", "EDGE-042", "EDGE-043", "EDGE-047", "EDGE-051", "EDGE-052", "EDGE-054"]
     method: "POST"
     path: "/api/v1/fees/receipts/bulk"
     auth_required: true
@@ -4496,6 +4797,7 @@ api_endpoints:
       status_code: "201 (first execution) | 200 (identical idempotent replay)"
       schema:
         student_id: "string (uuid)"
+        payment_group_key: "string"
         total_paid: "number (decimal, 2 places)"
         receipt_count: "integer"
         receipts:
@@ -4537,6 +4839,419 @@ api_endpoints:
       404: "One or more receipt_ids not found or belong to another institute."
       422: "Validation error (empty or >36 receipt_ids)."
 
+  - id: "API-071"
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-053", "EDGE-055", "EDGE-056", "EDGE-060", "EDGE-061", "EDGE-062", "EDGE-064"]
+    method: "POST"
+    path: "/api/v1/notifications/whatsapp/absent"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Send automated MSG91 WhatsApp absent_inform template for a single Absent attendance record on today_ist() only. Uses 3-step execution (TX 1 fresh AsyncSession <20ms -> MSG91 HTTP outside DB lock -> TX 2 fresh AsyncSession <20ms). Updates attendance.alert_sent and alert_sent_at ONLY after MSG91 accepts the send. Writes audit_logs (NOTIFICATION_SEND). An outbound MSG91 rejection or timeout after TX 1 recorded the row returns HTTP 201 with status: 'failed' and sanitized error_code (not 502/504); identical replay returns HTTP 200."
+    request_schema:
+      attendance_id:
+        type: "string (uuid)"
+        required: true
+      idempotency_key:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 128
+        pattern: "^.*\\S.*$"
+      confirm_resend_manual:
+        type: "boolean"
+        required: false
+        default: false
+    success_response:
+      status_code: "201 (accepted) | 200 (idempotent replay)"
+      schema:
+        notification_id: "string (uuid)"
+        attendance_id: "string (uuid)"
+        student_id: "string (uuid)"
+        status: "string ('sent' | 'failed')"
+        provider_message_id: "string | null"
+        recipient_last4: "string (4 digits)"
+        error_code: "string | null"
+    error_responses:
+      400: "Attendance status is not 'Absent' or student is inactive."
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, teacher, or super_admin; OR WHATSAPP_AUTOMATION_ENABLED is false / institute not in pilot allowlist (error_code: 'WHATSAPP_AUTOMATION_DISABLED')."
+      404: "Attendance record not found."
+      409: "Active/sent notification already exists for abs:{attendance_id}, OR MANUAL_ALERT_ALREADY_SENT (when alert_sent == true via manual wa.me and confirm_resend_manual == false)."
+      422: "ABSENT_ALERT_DATE_FORBIDDEN (attendance_date != today_ist()), WHATSAPP_OPT_IN_REQUIRED (student is not opted in), or validation error."
+
+  - id: "API-072"
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-053", "EDGE-055", "EDGE-056", "EDGE-059", "EDGE-060", "EDGE-061", "EDGE-062", "EDGE-064", "EDGE-066"]
+    method: "POST"
+    path: "/api/v1/notifications/whatsapp/absent/batch"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Send automated MSG91 WhatsApp absent_inform notifications for today_ist() only in a batch. Slices next 50 sendable students (student_code ASC, student_id ASC) without returning HTTP 422 when > 50 exist; executes with concurrency 5, 8s per-call timeout, and circuit breaker halting at 5 consecutive failures."
+    request_schema:
+      batch_id:
+        type: "string (uuid)"
+        required: true
+      idempotency_key:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 80
+        pattern: "^.*\\S.*$"
+        description: "Parent batch key (max 80 chars). Derived per-student key format is '{parent_key}:{student_id}' (max 117 <= 128 in notification_logs.idempotency_key VARCHAR(128))."
+      student_ids:
+        type: "array"
+        required: false
+        items:
+          type: "string (uuid)"
+      confirm_resend_manual:
+        type: "boolean"
+        required: false
+        default: false
+    success_response:
+      status_code: 200
+      schema:
+        total_eligible: "integer"
+        sent_count: "integer"
+        skipped_count: "integer"
+        failed_count: "integer"
+        remaining_count: "integer"
+        circuit_breaker_tripped: "boolean"
+        results:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            status: "string ('sent' | 'skipped' | 'failed')"
+            reason: "string | null"
+            notification_id: "string (uuid) | null"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, teacher, or super_admin; OR feature flag / pilot allowlist disabled (error_code: 'WHATSAPP_AUTOMATION_DISABLED')."
+      404: "Batch not found."
+      422: "ABSENT_ALERT_DATE_FORBIDDEN or validation error."
+
+  - id: "API-073"
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-053", "EDGE-055", "EDGE-057", "EDGE-058", "EDGE-060", "EDGE-061", "EDGE-062", "EDGE-064"]
+    method: "POST"
+    path: "/api/v1/notifications/whatsapp/marks"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Send automated MSG91 WhatsApp marks_secured template for a single student in a Completed exam. Exam-level completion check runs FIRST (HTTP 422 EXAM_NOT_COMPLETE if any active student on the marks-grid roster with no enrollment_date filter who is NOT marked Absent in attendance on exam_date lacks both a score and is_absent = true; Present/Late = pending; no attendance register = zero attendance-absent). Resend allowed ONLY when exam_scores.updated_at > latest.source_score_updated_at AND current_result_text != latest.source_result_text (context_key = exam:{exam_id}:v{n} under Student lock). Updates exam_scores.alert_sent via SQLAlchemy Core UPDATE without bumping exam_scores.updated_at. An outbound MSG91 rejection or timeout after TX 1 recorded the row returns HTTP 201 with status: 'failed' and sanitized error_code (not 502/504); identical replay returns HTTP 200."
+    request_schema:
+      exam_id:
+        type: "string (uuid)"
+        required: true
+      student_id:
+        type: "string (uuid)"
+        required: true
+      idempotency_key:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 128
+        pattern: "^.*\\S.*$"
+      include_attendance_absent:
+        type: "boolean"
+        required: false
+        default: false
+      confirm_resend_manual:
+        type: "boolean"
+        required: false
+        default: false
+    success_response:
+      status_code: "201 (accepted) | 200 (idempotent replay)"
+      schema:
+        notification_id: "string (uuid)"
+        exam_id: "string (uuid)"
+        student_id: "string (uuid)"
+        version: "integer"
+        status: "string ('sent' | 'failed')"
+        provider_message_id: "string | null"
+        recipient_last4: "string (4 digits)"
+        error_code: "string | null"
+    error_responses:
+      400: "Student is inactive or not eligible (e.g., attendance-absent with is_absent = true when include_attendance_absent == false)."
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, teacher, or super_admin; OR feature flag / pilot allowlist disabled (error_code: 'WHATSAPP_AUTOMATION_DISABLED')."
+      404: "Exam, student, or exam_score not found."
+      409: "Duplicate/unchanged marks_secured send (score not newer or result text unchanged), OR MANUAL_ALERT_ALREADY_SENT without confirm_resend_manual: true."
+      422: "EXAM_NOT_COMPLETE, WHATSAPP_OPT_IN_REQUIRED (student is not opted in), or validation error."
+
+  - id: "API-074"
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-053", "EDGE-055", "EDGE-057", "EDGE-058", "EDGE-059", "EDGE-060", "EDGE-061", "EDGE-062", "EDGE-064", "EDGE-066"]
+    method: "POST"
+    path: "/api/v1/notifications/whatsapp/marks/batch"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Send automated MSG91 WhatsApp marks_secured notifications for a Completed exam. Exam-level 422 EXAM_NOT_COMPLETE check runs FIRST (including subsets and retry_failed_only). Default skips only when attendance is Absent AND exam_score.is_absent = true (makeup-test students with real marks send normally). Slices next 50 sendable students (student_code ASC, student_id ASC) without returning HTTP 422 when > 50 exist; concurrency 5, 8s cap, circuit breaker 5."
+    request_schema:
+      exam_id:
+        type: "string (uuid)"
+        required: true
+      idempotency_key:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 80
+        pattern: "^.*\\S.*$"
+        description: "Parent batch key (max 80 chars). Derived per-student key format is '{parent_key}:{student_id}' (max 117 <= 128 in notification_logs.idempotency_key VARCHAR(128)). Calls with retry_failed_only: true must use a fresh client idempotency_key."
+      student_ids:
+        type: "array"
+        required: false
+        items:
+          type: "string (uuid)"
+      include_attendance_absent:
+        type: "boolean"
+        required: false
+        default: false
+      confirm_resend_manual:
+        type: "boolean"
+        required: false
+        default: false
+      retry_failed_only:
+        type: "boolean"
+        required: false
+        default: false
+    success_response:
+      status_code: 200
+      schema:
+        total_eligible: "integer"
+        sent_count: "integer"
+        skipped_count: "integer"
+        failed_count: "integer"
+        remaining_count: "integer"
+        circuit_breaker_tripped: "boolean"
+        results:
+          - student_id: "string (uuid)"
+            student_code: "string"
+            status: "string ('sent' | 'skipped' | 'failed')"
+            reason: "string | null"
+            notification_id: "string (uuid) | null"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, teacher, or super_admin; OR feature flag / pilot allowlist disabled (error_code: 'WHATSAPP_AUTOMATION_DISABLED')."
+      404: "Exam not found."
+      422: "EXAM_NOT_COMPLETE or validation error."
+
+  - id: "API-075"
+    maps_to_req: ["REQ-011", "REQ-012", "REQ-030"]
+    maps_to_edge: ["EDGE-053", "EDGE-054", "EDGE-060", "EDGE-061", "EDGE-062", "EDGE-064", "EDGE-065"]
+    method: "POST"
+    path: "/api/v1/notifications/whatsapp/fee-receipt"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    description: "Send 1 text-only 7-variable Option B MSG91 fee_receipt WhatsApp notification (paid amount only, no discount, no PDF/link; max 5 covered items '+N more', max 3 receipt nos '+N more'). Excludes Voided receipts before sending (400 ALL_RECEIPTS_VOIDED if all voided). Legacy payment_group_key IS NULL sends 1 message per receipt_id. Operator blocked with 403 OPERATOR_RECEIPT_WINDOW_EXCEEDED if created_at (MIN(created_at) for bulk) is older than WHATSAPP_OPERATOR_RECEIPT_WINDOW_DAYS (default 7; 0 means today_ist() only; admin unlimited). An outbound MSG91 rejection or timeout after TX 1 recorded the row returns HTTP 201 with status: 'failed' and sanitized error_code (not 502/504); identical replay returns HTTP 200."
+    request_schema:
+      receipt_id:
+        type: "string (uuid)"
+        required: false
+        description: "XOR with payment_group_key (422 if both or neither provided)."
+      payment_group_key:
+        type: "string"
+        required: false
+        min_length: 1
+        max_length: 100
+        description: "XOR with receipt_id (422 if both or neither provided)."
+      idempotency_key:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 128
+        pattern: "^.*\\S.*$"
+    success_response:
+      status_code: "201 (accepted) | 200 (idempotent replay)"
+      schema:
+        notification_id: "string (uuid)"
+        receipt_id: "string (uuid) | null"
+        payment_group_key: "string | null"
+        excluded_voided_count: "integer"
+        status: "string ('sent' | 'failed')"
+        provider_message_id: "string | null"
+        recipient_last4: "string (4 digits)"
+        error_code: "string | null"
+    error_responses:
+      400: "All matching receipts are Voided (error_code: 'ALL_RECEIPTS_VOIDED'), or student is inactive."
+      401: "Unauthorized."
+      403: "Forbidden for viewer, teacher, super_admin, feature flag / pilot allowlist disabled (error_code: 'WHATSAPP_AUTOMATION_DISABLED'), OR OPERATOR_RECEIPT_WINDOW_EXCEEDED."
+      404: "Receipt or payment_group_key not found."
+      409: "Active/sent notification already exists for rcpt:{receipt_id} or bulk:{group_key}, OR receipt_id belongs to a bulk payment with payment_group_key IS NOT NULL (error_code: 'USE_PAYMENT_GROUP_KEY') directing caller to pass payment_group_key so consolidated dedupe (bulk:{group_key}) cannot be bypassed via rcpt:{receipt_id}."
+      422: "WHATSAPP_OPT_IN_REQUIRED (student is not opted in), or validation error (both or neither of receipt_id / payment_group_key supplied)."
+
+  - id: "API-076"
+    maps_to_req: ["REQ-012", "REQ-030"]
+    maps_to_edge: ["EDGE-017", "EDGE-061", "EDGE-064"]
+    method: "GET"
+    path: "/api/v1/notifications/whatsapp"
+    auth_required: true
+    allowed_roles: ["admin", "operator"]
+    description: "List paginated MSG91 WhatsApp notification_logs for the authenticated institute. Operator is restricted strictly to template_type = 'fee_receipt' (HTTP 403 if querying another template_type; unfiltered returns fee_receipt only). Teacher, viewer, and super_admin receive HTTP 403."
+    query_params:
+      student_id:
+        type: "string (uuid)"
+        required: false
+      template_type:
+        type: "string"
+        required: false
+        enum: ["absent_inform", "marks_secured", "fee_receipt"]
+      exam_id:
+        type: "string (uuid)"
+        required: false
+      attendance_id:
+        type: "string (uuid)"
+        required: false
+      receipt_id:
+        type: "string (uuid)"
+        required: false
+      payment_group_key:
+        type: "string"
+        required: false
+        max_length: 100
+      status:
+        type: "string"
+        required: false
+        enum: ["queued", "sent", "delivered", "read", "failed"]
+      page:
+        type: "integer"
+        required: false
+        default: 1
+        min: 1
+      page_size:
+        type: "integer"
+        required: false
+        default: 20
+        min: 1
+        max: 100
+    success_response:
+      status_code: 200
+      schema:
+        items:
+          - id: "string (uuid)"
+            student_id: "string (uuid)"
+            attendance_id: "string (uuid) | null"
+            exam_id: "string (uuid) | null"
+            receipt_id: "string (uuid) | null"
+            payment_group_key: "string | null"
+            template_type: "string ('absent_inform' | 'marks_secured' | 'fee_receipt')"
+            template_name: "string"
+            context_key: "string"
+            version: "integer"
+            recipient_last4: "string (4 digits)"
+            status: "string ('queued' | 'sent' | 'delivered' | 'read' | 'failed')"
+            error_code: "string | null"
+            error_message: "string | null"
+            queued_at: "string (ISO-8601 datetime)"
+            sent_at: "string (ISO-8601 datetime) | null"
+            delivered_at: "string (ISO-8601 datetime) | null"
+            read_at: "string (ISO-8601 datetime) | null"
+            failed_at: "string (ISO-8601 datetime) | null"
+            created_at: "string (ISO-8601 datetime)"
+        total: "integer"
+        page: "integer"
+        page_size: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for teacher, viewer, super_admin, or operator querying non-fee_receipt template_type."
+      422: "Invalid query parameters."
+
+  - id: "API-077"
+    maps_to_req: ["REQ-004", "REQ-015", "REQ-030"]
+    maps_to_edge: ["EDGE-017", "EDGE-061", "EDGE-062"]
+    method: "POST"
+    path: "/api/v1/students/whatsapp-consent/bulk"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Bulk opt-in WhatsApp consent for active students in a batch. Skips PROVIDER_OPTOUT only (allows MANUAL_OPTOUT and NUMBER_CHANGED). Writes immutable audit_logs (entity_type='student', action='WHATSAPP_CONSENT_UPDATE', ZERO phone numbers)."
+    request_schema:
+      batch_id:
+        type: "string (uuid)"
+        required: true
+      student_ids:
+        type: "array"
+        required: false
+        max_items: 100
+        items:
+          type: "string (uuid)"
+      consent_source:
+        type: "string"
+        required: true
+        enum: ["admission_form", "paper_form", "whatsapp_reply", "verbal_office"]
+      consent_note:
+        type: "string"
+        required: true
+        min_length: 1
+        max_length: 200
+        pattern: "^.*\\S.*$"
+      confirmed:
+        type: "boolean"
+        required: true
+        description: "Must be true (422 otherwise)."
+    success_response:
+      status_code: 200
+      schema:
+        batch_id: "string (uuid)"
+        updated_count: "integer"
+        skipped_provider_optout_count: "integer"
+        already_opted_in_count: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, teacher, or super_admin."
+      404: "Batch not found."
+      422: "Validation error (confirmed != true, >100 student_ids, student_ids omitted when batch has >100 active students, or blank/overlong consent_note)."
+
+  - id: "API-078"
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-017", "EDGE-058", "EDGE-061"]
+    method: "GET"
+    path: "/api/v1/notifications/whatsapp/exams/{exam_id}/summary"
+    auth_required: true
+    allowed_roles: ["admin"]
+    description: "Return exam completion status and WhatsApp marks_secured send summary. When pending_score_count == 0 (including 0 active students or all attendance-absent), sets is_completed = true with 0 sendable rather than 422."
+    query_params: {}
+    success_response:
+      status_code: 200
+      schema:
+        exam_id: "string (uuid)"
+        is_completed: "boolean"
+        pending_score_count: "integer"
+        total_students: "integer"
+        sent_count: "integer (COUNT DISTINCT student_id with accepted send)"
+        failed_count: "integer"
+        skipped_count: "integer"
+        last_sent_at: "string (ISO-8601 datetime) | null"
+        by_status:
+          queued: "integer"
+          sent: "integer"
+          delivered: "integer"
+          read: "integer"
+          failed: "integer"
+    error_responses:
+      401: "Unauthorized."
+      403: "Forbidden for operator, viewer, teacher, or super_admin."
+      404: "Exam not found."
+
+  - id: "API-079"
+    maps_to_req: ["REQ-030"]
+    maps_to_edge: ["EDGE-061", "EDGE-063", "EDGE-064"]
+    method: "POST"
+    path: "/api/v1/webhooks/msg91/whatsapp"
+    auth_required: false
+    allowed_roles: []
+    security_note: "Public webhook authenticated via X-MSG91-Webhook-Secret using hmac.compare_digest (fail-closed 503 if MSG91_WEBHOOK_SECRET is unset, 401 on mismatch). Exempted ONLY from JWT 403 assertion in teacher route-allowlist test."
+    description: "MSG91 WhatsApp delivery & opt-out webhook. Looks up notification_logs strictly by (provider='msg91', provider_message_id). Returns 200 {'status':'ignored'} for unknown IDs or direction == 0 (direction == 0 rule marked UNVERIFIED until Phase 3 live capture) without tripping auto-pause. Dual-field parser (requestId/request_id, eventName/status, uuid/message_uuid, customerNumber/customer_number, ts/requestedAt fallback NOW()). Defensive failure reason ('undefined'/'null'/'-' -> UNKNOWN_PROVIDER_FAILURE; handles 131021, 131026, 131048, 131049; strips phone numbers). Monotonic rank queued < sent < delivered < read; failed from queued/sent only. Provider opt-out trigger: flips student to PROVIDER_OPTOUT ONLY on an explicit provider opt-out webhook event or Utility opt-out error code (exact Utility opt-out code/reason string marked UNVERIFIED until Phase 3 live capture); until confirmed, no other failure code (131026, 131048, 131049, 131021, etc.) may flip a student to PROVIDER_OPTOUT. Late opt-out mismatch guard (zero raw phone in notification_logs): do NOT flip student to PROVIDER_OPTOUT if notification_log.recipient_last4 != student.parent_whatsapp[-4:] (or webhook customerNumber[-4:], when present, mismatches student.parent_whatsapp[-4:]). When a confirmed provider opt-out event matches the student's current number (last-4 check passes), upgrade MANUAL_OPTOUT / NUMBER_CHANGED to PROVIDER_OPTOUT, write audit_logs (entity_type='student', action='NOTIFICATION_OPTOUT', zero phone numbers), and remain idempotent on replay (1 audit row)."
+    request_schema:
+      description: "MSG91 Webhook (New) JSON payload supporting camelCase and snake_case field variants."
+    success_response:
+      status_code: 200
+      schema:
+        status: "string ('ok' | 'ignored')"
+    error_responses:
+      401: "Invalid or missing X-MSG91-Webhook-Secret."
+      503: "MSG91_WEBHOOK_SECRET is not configured on the server (fail-closed)."
+
+reserved_api_ranges:
+  API-080_to_API-089: "Reserved for Feature C (Tests & Marks redesign / teacher marks entry & test close/reopen)."
+  API-090_to_API-099: "Reserved for batch_fee_heads (migration 0012) and guarded back-dating."
+
 requirements_traceability:
   requirements:
     REQ-001:
@@ -4550,7 +5265,7 @@ requirements_traceability:
       endpoints: ["API-006", "API-007", "API-008", "API-009", "API-010", "API-051", "API-052", "API-053", "API-054"]
     REQ-004:
       tables: ["students", "batches", "message_logs", "student_fee_history", "rollover_runs", "student_promotions", "audit_logs"]
-      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043", "API-049", "API-050", "API-053", "API-054"]
+      endpoints: ["API-008", "API-011", "API-012", "API-013", "API-014", "API-042", "API-043", "API-049", "API-050", "API-053", "API-054", "API-077"]
     REQ-005:
       tables: ["students", "audit_logs"]
       endpoints: ["API-011", "API-012", "API-014", "API-042"]
@@ -4571,10 +5286,10 @@ requirements_traceability:
       endpoints: ["API-020", "API-022", "API-023", "API-024", "API-025"]
     REQ-011:
       tables: ["fee_receipts", "institutes", "students", "batches"]
-      endpoints: ["API-021", "API-026", "API-070"]
+      endpoints: ["API-021", "API-026", "API-070", "API-075"]
     REQ-012:
       tables: ["fee_receipts", "institutes", "students", "message_logs"]
-      endpoints: ["API-019", "API-027", "API-043", "API-049"]
+      endpoints: ["API-019", "API-027", "API-043", "API-049", "API-075", "API-076"]
     REQ-013:
       tables: ["students", "batches", "attendance", "fee_receipts", "institutes"]
       endpoints: ["API-019", "API-028"]
@@ -4582,8 +5297,8 @@ requirements_traceability:
       tables: ["fee_receipts", "attendance", "students", "batches"]
       endpoints: ["API-029", "API-030"]
     REQ-015:
-      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "exams", "exam_scores", "student_fee_history", "non_billing_months", "rollover_runs", "student_promotions", "audit_logs"]
-      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038", "API-041", "API-045", "API-047", "API-048", "API-052", "API-054", "API-069"]
+      tables: ["users", "institutes", "batches", "students", "attendance", "fee_receipts", "exams", "exam_scores", "student_fee_history", "non_billing_months", "rollover_runs", "student_promotions", "notification_logs", "audit_logs"]
+      endpoints: ["API-004", "API-005", "API-007", "API-009", "API-010", "API-013", "API-014", "API-016", "API-018", "API-021", "API-022", "API-031", "API-034", "API-036", "API-037", "API-038", "API-041", "API-045", "API-047", "API-048", "API-052", "API-054", "API-069", "API-071", "API-072", "API-073", "API-074", "API-075", "API-077", "API-079"]
     REQ-016:
       tables: []
       endpoints: ["API-011", "API-017", "API-019", "API-020", "API-028", "API-039", "API-044"]
@@ -4627,6 +5342,9 @@ requirements_traceability:
     REQ-029:
       tables: ["fee_receipts", "fee_heads", "institutes", "students", "batches"]
       endpoints: ["API-070"]
+    REQ-030:
+      tables: ["notification_logs", "students", "attendance", "exams", "exam_scores", "fee_receipts", "audit_logs"]
+      endpoints: ["API-071", "API-072", "API-073", "API-074", "API-075", "API-076", "API-077", "API-078", "API-079"]
   edge_cases:
     EDGE-001:
       constraints: ["students.uq_students_institute_name_whatsapp", "students.parent_whatsapp CHECK"]
@@ -4784,3 +5502,45 @@ requirements_traceability:
     EDGE-052:
       constraints: ["Two-phase idempotency check: partial or mismatched bulk replay rejected with HTTP 409 IDEMPOTENCY_CONFLICT before any receipt_no_seq allocation or insert"]
       endpoints: ["API-069"]
+    EDGE-053:
+      constraints: ["3-step execution (TX 1 <20ms -> HTTP outside DB lock -> TX 2 <20ms) + uq_notification_logs_active_dedupe"]
+      endpoints: ["API-071", "API-072", "API-073", "API-074", "API-075"]
+    EDGE-054:
+      constraints: ["fee_receipts.payment_group_key consolidated send, legacy NULL 1-per-receipt, void exclusion, no auto-send on void"]
+      endpoints: ["API-022", "API-069", "API-075"]
+    EDGE-055:
+      constraints: ["Post-acceptance alert_sent update & confirm_resend_manual 409 guard"]
+      endpoints: ["API-071", "API-072", "API-073", "API-074"]
+    EDGE-056:
+      constraints: ["today_ist() date enforcement (422 ABSENT_ALERT_DATE_FORBIDDEN)"]
+      endpoints: ["API-071", "API-072"]
+    EDGE-057:
+      constraints: ["Versioned marks_secured resend requires newer updated_at AND changed result_text"]
+      endpoints: ["API-073", "API-074"]
+    EDGE-058:
+      constraints: ["Exam-level 422 EXAM_NOT_COMPLETE check, makeup-test inclusion, retry_failed_only"]
+      endpoints: ["API-073", "API-074", "API-078"]
+    EDGE-059:
+      constraints: ["50-sendable slice (no 422 > 50), remaining_count, 5-failure circuit breaker"]
+      endpoints: ["API-072", "API-074"]
+    EDGE-060:
+      constraints: ["Variable sanitisation, DD-MM-YYYY, single-newline layout, 1,024-char cap, Covered truncation"]
+      endpoints: ["API-071", "API-072", "API-073", "API-074", "API-075"]
+    EDGE-061:
+      constraints: ["Automated WhatsApp RBAC matrix & teacher deny-by-default allowlist (API-079 webhook exempted from JWT 403 only)"]
+      endpoints: ["API-071", "API-072", "API-073", "API-074", "API-075", "API-076", "API-077", "API-078", "API-079"]
+    EDGE-062:
+      constraints: ["5 students WhatsApp CHECK constraints, PROVIDER_OPTOUT protection, NUMBER_CHANGED reset"]
+      endpoints: ["API-011", "API-012", "API-013", "API-014", "API-071", "API-072", "API-073", "API-074", "API-075", "API-077"]
+    EDGE-063:
+      constraints: ["Webhook fail-closed 503/401, dual-field parser, monotonic status rank, late opt-out recipient_last4 mismatch guard"]
+      endpoints: ["API-079"]
+    EDGE-064:
+      constraints: ["Zero PII/secrets in logs & WHATSAPP_AUTOMATION_ENABLED kill switch"]
+      endpoints: ["API-071", "API-072", "API-073", "API-074", "API-075", "API-076", "API-079"]
+    EDGE-065:
+      constraints: ["Operator N-day created_at window guard (403 OPERATOR_RECEIPT_WINDOW_EXCEEDED)"]
+      endpoints: ["API-075"]
+    EDGE-066:
+      constraints: ["Multi-click batch idempotency across 50-student slices & retry_failed_only"]
+      endpoints: ["API-072", "API-074"]
