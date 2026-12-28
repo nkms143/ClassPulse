@@ -3,9 +3,10 @@
 import re
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.utils import MIN_OPERATIONAL_DATE, normalize_indian_phone, today_ist
 from app.schemas.common import (
@@ -16,6 +17,26 @@ from app.schemas.common import (
 )
 
 STRICT_DATE_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
+
+WhatsAppOptInSourceType = Literal["admission_form", "paper_form", "whatsapp_reply", "verbal_office"]
+WhatsAppOptOutReasonType = Literal["MANUAL_OPTOUT", "PROVIDER_OPTOUT", "NUMBER_CHANGED"]
+
+READ_ONLY_WHATSAPP_CONSENT_FIELDS = (
+    "whatsapp_opt_in_at",
+    "whatsapp_opt_in_by",
+    "whatsapp_opt_out_at",
+    "whatsapp_opt_out_reason",
+)
+
+
+def _reject_readonly_consent_fields(data: object) -> object:
+    if isinstance(data, dict):
+        present = [k for k in READ_ONLY_WHATSAPP_CONSENT_FIELDS if k in data]
+        if present:
+            raise ValueError(
+                f"Read-only field(s) cannot be submitted: {', '.join(present)}"
+            )
+    return data
 
 
 class StudentListItem(BaseModel):
@@ -34,6 +55,13 @@ class StudentListItem(BaseModel):
     date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
+    whatsapp_opt_in: bool = False
+    whatsapp_opt_in_at: datetime | None = None
+    whatsapp_opt_in_by: UUID | None = None
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None = None
+    whatsapp_opt_in_note: str | None = None
+    whatsapp_opt_out_at: datetime | None = None
+    whatsapp_opt_out_reason: WhatsAppOptOutReasonType | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -63,6 +91,13 @@ class StudentDetailResponse(BaseModel):
     date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
+    whatsapp_opt_in: bool = False
+    whatsapp_opt_in_at: datetime | None = None
+    whatsapp_opt_in_by: UUID | None = None
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None = None
+    whatsapp_opt_in_note: str | None = None
+    whatsapp_opt_out_at: datetime | None = None
+    whatsapp_opt_out_reason: WhatsAppOptOutReasonType | None = None
     created_by: UUID
     updated_by: UUID
     created_at: datetime
@@ -81,6 +116,22 @@ class StudentCreateRequest(BaseModel):
     date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType = "Active"
+    whatsapp_opt_in: bool = False
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None = None
+    whatsapp_opt_in_note: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_readonly_fields(cls, data: object) -> object:
+        return _reject_readonly_consent_fields(data)
+
+    @field_validator("whatsapp_opt_in_note", mode="before")
+    @classmethod
+    def _strip_opt_in_note(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped if stripped else None
+        return v
 
     @field_validator("full_name", "parent_name", mode="before")
     @classmethod
@@ -132,6 +183,13 @@ class StudentCreateResponse(BaseModel):
     date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
+    whatsapp_opt_in: bool = False
+    whatsapp_opt_in_at: datetime | None = None
+    whatsapp_opt_in_by: UUID | None = None
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None = None
+    whatsapp_opt_in_note: str | None = None
+    whatsapp_opt_out_at: datetime | None = None
+    whatsapp_opt_out_reason: WhatsAppOptOutReasonType | None = None
     created_by: UUID
     updated_by: UUID
     created_at: datetime
@@ -154,6 +212,23 @@ class StudentUpdateRequest(BaseModel):
     date_of_birth: date | None = None
     enrollment_date: date | None = None
     status: StudentStatusType | None = None
+    whatsapp_opt_in: bool | None = None
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None = None
+    whatsapp_opt_in_note: str | None = Field(default=None, max_length=200)
+    confirm_override_provider_optout: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_readonly_fields(cls, data: object) -> object:
+        return _reject_readonly_consent_fields(data)
+
+    @field_validator("whatsapp_opt_in_note", mode="before")
+    @classmethod
+    def _strip_opt_in_note(cls, v: object) -> object:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return stripped if stripped else None
+        return v
 
     @field_validator("full_name", "parent_name", mode="before")
     @classmethod
@@ -207,6 +282,13 @@ class StudentUpdateResponse(BaseModel):
     date_of_birth: date | None = None
     enrollment_date: date
     status: StudentStatusType
+    whatsapp_opt_in: bool = False
+    whatsapp_opt_in_at: datetime | None = None
+    whatsapp_opt_in_by: UUID | None = None
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None = None
+    whatsapp_opt_in_note: str | None = None
+    whatsapp_opt_out_at: datetime | None = None
+    whatsapp_opt_out_reason: WhatsAppOptOutReasonType | None = None
     updated_by: UUID
     updated_at: datetime
 
@@ -280,3 +362,33 @@ class MessageLogSentResponse(BaseModel):
     context_key: str
     sent_by: UUID
     sent_at: datetime
+
+
+class BulkWhatsAppConsentRequest(BaseModel):
+    """POST /api/v1/students/whatsapp-consent/bulk payload (API-077)."""
+
+    batch_id: UUID
+    student_ids: list[UUID] | None = Field(default=None, max_length=100)
+    consent_source: WhatsAppOptInSourceType
+    consent_note: str = Field(min_length=1, max_length=200, pattern=NON_WHITESPACE_REGEX)
+    confirmed: bool
+
+    @field_validator("consent_note", mode="before")
+    @classmethod
+    def _strip_consent_note(cls, v: object) -> object:
+        return strip_if_str(v)
+
+    @model_validator(mode="after")
+    def validate_confirmed(self) -> "BulkWhatsAppConsentRequest":
+        if self.confirmed is not True:
+            raise ValueError("confirmed must be true to apply bulk WhatsApp consent")
+        return self
+
+
+class BulkWhatsAppConsentResponse(BaseModel):
+    """POST /api/v1/students/whatsapp-consent/bulk response (API-077)."""
+
+    batch_id: UUID
+    updated_count: int
+    skipped_provider_optout_count: int
+    already_opted_in_count: int

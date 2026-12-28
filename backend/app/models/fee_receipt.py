@@ -53,6 +53,7 @@ class FeeReceipt(Base):
     )
     fee_month: Mapped[str] = mapped_column(String(7), nullable=False)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payment_group_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
     amount_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     amount_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     discount_amount: Mapped[Decimal] = mapped_column(
@@ -146,5 +147,11 @@ class FeeReceipt(Base):
             "institute_id",
             "created_by",
             "created_at",
+        ),
+        Index(
+            "idx_fee_receipts_inst_payment_group",
+            "institute_id",
+            "payment_group_key",
+            postgresql_where=text("payment_group_key IS NOT NULL"),
         ),
     )

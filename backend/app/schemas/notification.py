@@ -1,0 +1,86 @@
+"""MSG91 WhatsApp notification schemas (API-075, API-076, API-079)."""
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.common import NON_WHITESPACE_REGEX
+
+NotificationTemplateType = Literal["absent_inform", "marks_secured", "fee_receipt"]
+NotificationStatusType = Literal["queued", "sent", "delivered", "read", "failed"]
+
+
+class WhatsAppFeeReceiptSendRequest(BaseModel):
+    """POST /api/v1/notifications/whatsapp/fee-receipt payload (API-075)."""
+
+    receipt_id: UUID | None = None
+    payment_group_key: str | None = Field(default=None, min_length=1, max_length=100)
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=NON_WHITESPACE_REGEX)
+
+    @model_validator(mode="after")
+    def validate_xor_target(self) -> "WhatsAppFeeReceiptSendRequest":
+        has_receipt = self.receipt_id is not None
+        has_group = self.payment_group_key is not None and len(self.payment_group_key.strip()) > 0
+        if has_receipt == has_group:
+            raise ValueError(
+                "Provide exactly one of receipt_id or payment_group_key (not both and not neither)."
+            )
+        if self.payment_group_key is not None:
+            self.payment_group_key = self.payment_group_key.strip()
+        self.idempotency_key = self.idempotency_key.strip()
+        return self
+
+
+class WhatsAppFeeReceiptSendResponse(BaseModel):
+    """POST /api/v1/notifications/whatsapp/fee-receipt response (API-075)."""
+
+    notification_id: UUID
+    receipt_id: UUID | None = None
+    payment_group_key: str | None = None
+    excluded_voided_count: int
+    status: Literal["sent", "failed"]
+    provider_message_id: str | None = None
+    recipient_last4: str
+    error_code: str | None = None
+
+
+class NotificationLogListItem(BaseModel):
+    """Row in GET /api/v1/notifications/whatsapp (API-076)."""
+
+    id: UUID
+    student_id: UUID
+    attendance_id: UUID | None = None
+    exam_id: UUID | None = None
+    receipt_id: UUID | None = None
+    payment_group_key: str | None = None
+    template_type: NotificationTemplateType
+    template_name: str
+    context_key: str
+    version: int
+    recipient_last4: str
+    status: NotificationStatusType
+    error_code: str | None = None
+    error_message: str | None = None
+    queued_at: datetime
+    sent_at: datetime | None = None
+    delivered_at: datetime | None = None
+    read_at: datetime | None = None
+    failed_at: datetime | None = None
+    created_at: datetime
+
+
+class NotificationLogListResponse(BaseModel):
+    """GET /api/v1/notifications/whatsapp paginated response (API-076)."""
+
+    items: list[NotificationLogListItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class Msg91WebhookResponse(BaseModel):
+    """POST /api/v1/webhooks/msg91/whatsapp response (API-079)."""
+
+    status: Literal["ok", "ignored"]

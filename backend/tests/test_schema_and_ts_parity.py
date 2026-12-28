@@ -19,6 +19,7 @@ from app.models import (
     FeeReceipt,
     Institute,
     NonBillingMonth,
+    NotificationLog,
     RegistrationOtp,
     RolloverRun,
     Student,
@@ -58,6 +59,7 @@ MODEL_MAP = {
     "student_fee_overrides": StudentFeeOverride,
     "teacher_class_assignments": TeacherClassAssignment,
     "teacher_fee_head_permissions": TeacherFeeHeadPermission,
+    "notification_logs": NotificationLog,
 }
 
 

@@ -5,6 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -53,6 +54,23 @@ class Student(Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="Active", server_default=text("'Active'")
     )
+    whatsapp_opt_in: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
+    whatsapp_opt_in_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    whatsapp_opt_in_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    whatsapp_opt_in_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    whatsapp_opt_in_note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    whatsapp_opt_out_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    whatsapp_opt_out_reason: Mapped[str | None] = mapped_column(String(30), nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="RESTRICT"),
@@ -82,6 +100,31 @@ class Student(Base):
         CheckConstraint("monthly_fee_amount >= 0", name="ck_students_monthly_fee_amount"),
         CheckConstraint("billing_cycle_day BETWEEN 1 AND 31", name="ck_students_billing_cycle_day"),
         CheckConstraint("status IN ('Active', 'Inactive')", name="ck_students_status"),
+        CheckConstraint(
+            "whatsapp_opt_in_source IS NULL OR whatsapp_opt_in_source IN "
+            "('admission_form', 'paper_form', 'whatsapp_reply', 'verbal_office')",
+            name="chk_students_whatsapp_opt_in_source",
+        ),
+        CheckConstraint(
+            "whatsapp_opt_out_reason IS NULL OR whatsapp_opt_out_reason IN "
+            "('MANUAL_OPTOUT', 'PROVIDER_OPTOUT', 'NUMBER_CHANGED')",
+            name="chk_students_whatsapp_opt_out_reason",
+        ),
+        CheckConstraint(
+            "NOT (whatsapp_opt_in = TRUE AND whatsapp_opt_in_source = 'verbal_office' "
+            "AND LENGTH(BTRIM(COALESCE(whatsapp_opt_in_note, ''))) = 0)",
+            name="chk_students_whatsapp_verbal_note",
+        ),
+        CheckConstraint(
+            "(whatsapp_opt_out_at IS NULL) = (whatsapp_opt_out_reason IS NULL)",
+            name="chk_students_whatsapp_opt_out_pair",
+        ),
+        CheckConstraint(
+            "whatsapp_opt_in = FALSE OR (whatsapp_opt_in_at IS NOT NULL "
+            "AND whatsapp_opt_in_source IS NOT NULL AND whatsapp_opt_out_at IS NULL "
+            "AND whatsapp_opt_out_reason IS NULL)",
+            name="chk_students_whatsapp_opt_in_state",
+        ),
         Index("uq_students_student_code", "student_code", unique=True),
         Index(
             "uq_students_institute_name_whatsapp",

@@ -7,10 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import require_roles
+from app.core.exceptions import AppException
 from app.models.user import User
 from app.schemas.common import StudentStatusType
 from app.schemas.rollover import StudentFeeHistoryResponse
 from app.schemas.student import (
+    BulkWhatsAppConsentRequest,
+    BulkWhatsAppConsentResponse,
     StudentBirthdaysResponse,
     StudentCreateRequest,
     StudentCreateResponse,
@@ -21,6 +24,7 @@ from app.schemas.student import (
 )
 from app.services.rollover_service import get_student_fee_history
 from app.services.student_service import (
+    bulk_update_whatsapp_consent,
     create_student,
     get_student_detail,
     list_student_birthdays,
@@ -42,6 +46,8 @@ async def get_students(
     current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> StudentListResponse:
     """Search and filter student profiles (REQ-004, REQ-005, REQ-017, API-011)."""
+    if current_user.institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
     return await list_students(
         db,
         institute_id=current_user.institute_id,
@@ -60,6 +66,8 @@ async def get_student_birthdays(
     current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> StudentBirthdaysResponse:
     """List active students with birthdays in [today_ist, today_ist + days_ahead] (REQ-004, REQ-005, API-042)."""
+    if current_user.institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
     return await list_student_birthdays(
         db,
         institute_id=current_user.institute_id,
@@ -74,6 +82,8 @@ async def get_student(
     current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> StudentDetailResponse:
     """Retrieve a single student profile (REQ-004, REQ-005, REQ-017, API-012)."""
+    if current_user.institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
     return await get_student_detail(db, student_id, institute_id=current_user.institute_id)
 
 
@@ -88,6 +98,8 @@ async def get_fee_history_for_student(
     current_user: User = Depends(require_roles("admin", "operator", "viewer")),
 ) -> StudentFeeHistoryResponse:
     """Return chronological effective-dated student_fee_history rows (REQ-004, REQ-009, API-050)."""
+    if current_user.institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
     return await get_student_fee_history(db, student_id, institute_id=current_user.institute_id)
 
 
@@ -99,6 +111,20 @@ async def post_student(
 ) -> StudentCreateResponse:
     """Enroll a new student with normalized WhatsApp and duplicate check (REQ-004, REQ-015, API-013)."""
     return await create_student(db, payload, current_user)
+
+
+@router.post(
+    "/whatsapp-consent/bulk",
+    response_model=BulkWhatsAppConsentResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def post_bulk_whatsapp_consent(
+    payload: BulkWhatsAppConsentRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+) -> BulkWhatsAppConsentResponse:
+    """Bulk opt-in WhatsApp consent for active students in a batch (REQ-004, REQ-015, REQ-030, API-077)."""
+    return await bulk_update_whatsapp_consent(db, payload=payload, actor=current_user)
 
 
 @router.patch("/{student_id}", response_model=StudentUpdateResponse, status_code=status.HTTP_200_OK)

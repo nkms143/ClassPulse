@@ -10,6 +10,7 @@ from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
 from app.models.message_log import MessageLog
 from app.models.non_billing_month import NonBillingMonth
+from app.models.notification_log import NotificationLog
 from app.models.registration_otp import RegistrationOtp
 from app.models.rollover import RolloverRun, StudentPromotion
 from app.models.student import Student
@@ -38,4 +39,5 @@ __all__ = [
     "TeacherClassAssignment",
     "TeacherFeeHeadPermission",
     "MessageLog",
+    "NotificationLog",
 ]

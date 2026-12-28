@@ -225,6 +225,15 @@ async def test_teacher_deny_by_default_route_allowlist() -> None:
                 for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
                     if (method, route.path) in teacher_allowed:
                         continue
+                    # EDGE-061: API-079 webhook is authenticated via X-MSG91-Webhook-Secret, not JWT.
+                    if (method, route.path) == ("POST", "/api/v1/webhooks/msg91/whatsapp"):
+                        resp = await client.request(
+                            method, route.path, headers=_auth_headers(teacher), json={}
+                        )
+                        assert resp.status_code in (401, 503), (
+                            f"Webhook {method} {route.path} returned {resp.status_code} without secret"
+                        )
+                        continue
                     url = route.path
                     for param in route.param_convertors:
                         url = url.replace(f"{{{param}}}", str(uuid4()))

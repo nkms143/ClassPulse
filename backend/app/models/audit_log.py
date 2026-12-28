@@ -64,14 +64,16 @@ class AuditLog(Base):
         CheckConstraint(
             "entity_type IN ('user', 'institute_settings', 'institute', 'batch', 'student', "
             "'attendance', 'fee_receipt', 'exam', 'exam_score', 'non_billing_month', 'rollover_run', "
-            "'fee_head', 'student_fee_override', 'teacher_class_assignment', 'teacher_fee_head_permission')",
+            "'fee_head', 'student_fee_override', 'teacher_class_assignment', 'teacher_fee_head_permission', "
+            "'notification')",
             name="ck_audit_logs_entity_type",
         ),
         CheckConstraint(
             "action IN ('CREATE', 'UPDATE', 'DEACTIVATE', 'REACTIVATE', 'BULK_UPSERT', 'ALERT_SENT', 'VOID', "
             "'INSTITUTE_PROVISIONED', 'INSTITUTE_SELF_REGISTERED', 'INSTITUTE_ACTIVATED', 'INSTITUTE_SUSPENDED', "
             "'TRIAL_EXTENDED', 'PASSWORD_RESET', 'TEACHER_FLAGS_UPDATED', 'CLASS_ASSIGNED', 'CLASS_UNASSIGNED', "
-            "'FEE_HEAD_PERMISSION_UPDATED', 'OVERRIDE_UPSERTED', 'INSTITUTE_TYPE_UPDATED', 'ROLLOVER_EXECUTED')",
+            "'FEE_HEAD_PERMISSION_UPDATED', 'OVERRIDE_UPSERTED', 'INSTITUTE_TYPE_UPDATED', 'ROLLOVER_EXECUTED', "
+            "'NOTIFICATION_SEND', 'NOTIFICATION_OPTOUT', 'WHATSAPP_CONSENT_UPDATE')",
             name="ck_audit_logs_action",
         ),
         Index("idx_audit_logs_entity", "entity_type", "entity_id"),

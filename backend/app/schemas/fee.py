@@ -32,6 +32,7 @@ class FeeLedgerReceiptItem(BaseModel):
     payment_date: date
     status: ReceiptStatusType
     void_reason: str | None
+    payment_group_key: str | None = None
     created_at: datetime
 
 
@@ -86,6 +87,7 @@ class FeeReceiptListItem(BaseModel):
     fee_head_id: UUID | None = None
     head_name: str = "Tuition Fee"
     fee_month: str
+    payment_group_key: str | None = None
     amount_due: MoneyDecimal
     amount_paid: MoneyDecimal
     discount_amount: MoneyDecimal = Decimal("0.00")
@@ -261,6 +263,7 @@ class BulkFeeReceiptResponse(BaseModel):
     """POST /api/v1/fees/receipts/bulk response."""
 
     student_id: UUID
+    payment_group_key: str | None = None
     total_paid: MoneyDecimal
     receipt_count: int
     receipts: list[FeeReceiptCreateResponse]

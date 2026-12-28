@@ -125,9 +125,9 @@ rollout_and_migration_guardrails:
     - "Live tuition institute non-regression check: verify unchanged totals and receipts on the live tuition institute after running migrations 0008 through 0010."
     - "EDGE-046 anti-backdating test: assert POST /api/v1/student-fee-overrides rejects backdated effective_from (< 1st day of current IST month) and already-billed sessions/months with HTTP 409, while current-month opt-in without prior non-voided receipts succeeds."
   v3_2_whatsapp_pilot_migration:
-    migration_id: "0011_v3_2_0_whatsapp_notifications.py"
+    migration_id: "0011_v3_2_0_whatsapp"
     down_revision: "0010_v3_1_0_contract_hardening"
-    deferred_next_migration: "batch_fee_heads moves to 0012 (reserved range API-090..API-099)"
+    deferred_next_migration: "batch_fee_heads moves to 0012 (must set down_revision = '0011_v3_2_0_whatsapp'; alembic_version is VARCHAR(32); reserved range API-090..API-099)"
     rules:
       - "NO changes to exams or exam_scores tables in this pilot (EXAM_NOT_COMPLETE is derived from existing data)."
       - "Create notification_logs table (text-only, ZERO token/link columns)."
@@ -153,7 +153,7 @@ rollout_and_migration_guardrails:
       fee_receipt: "Dear {{1}}, we have received a fee payment of Rs. {{2}} for {{3}} on {{4}}. Covered: {{5}}. Receipt No: {{6}}. Thank you for your payment.\\n{{7}}\\n- Via ClassPulse"
       fee_receipt_note: "TEXT ONLY, paid amount only, max 5 covered items '+N more', max 3 receipt nos '+N more', no discount, no PDF/link."
     execution_and_phases:
-      three_step_flow: "TX 1 fresh AsyncSession (<20ms) -> outbound MSG91 HTTP outside DB lock -> TX 2 fresh AsyncSession (<20ms)"
+      three_step_flow: "TX 1 fresh AsyncSession (<20ms) -> outbound MSG91 HTTP outside DB lock -> TX 2 fresh AsyncSession (<20ms). Any 'queued' row older than 10 minutes is marked failed (error_code: 'STALE_QUEUED') on the next send attempt."
       batch_execution: "50 sendable students per call (student_code ASC, student_id ASC), NO 422 when > 50, concurrency 5, 8s per-call cap, circuit breaker 5 consecutive failures."
       delivery_phases: "4 phases total (NO Phase 5); Phase 2 sliced into 2a (consent + NUMBER_CHANGED + fee_receipt), 2b (absent_inform), 2c (marks_secured)."
       frontend_phase_4: "Standalone Tests & Marks page (pure move from MessagesPage.tsx into own route & sidebar entry; unchanged roles admin/operator/viewer, teacher 403; Exams tab content unchanged; marks_secured controls admin-only gated by feature flag with Send disabled unless is_completed == true; link/note left on MessagesPage.tsx). Edit Student form warns before saving a phone change on an opted-in student."
@@ -5074,7 +5074,7 @@ api_endpoints:
       401: "Unauthorized."
       403: "Forbidden for viewer, teacher, super_admin, feature flag / pilot allowlist disabled (error_code: 'WHATSAPP_AUTOMATION_DISABLED'), OR OPERATOR_RECEIPT_WINDOW_EXCEEDED."
       404: "Receipt or payment_group_key not found."
-      409: "Active/sent notification already exists for rcpt:{receipt_id} or bulk:{group_key}, OR receipt_id belongs to a bulk payment with payment_group_key IS NOT NULL (error_code: 'USE_PAYMENT_GROUP_KEY') directing caller to pass payment_group_key so consolidated dedupe (bulk:{group_key}) cannot be bypassed via rcpt:{receipt_id}."
+      409: "Active/sent notification already exists for rcpt:{receipt_id} or bulk:{group_key}, replay while still queued (error_code: 'NOTIFICATION_IN_PROGRESS'), OR receipt_id belongs to a bulk payment with payment_group_key IS NOT NULL (error_code: 'USE_PAYMENT_GROUP_KEY') directing caller to pass payment_group_key so consolidated dedupe (bulk:{group_key}) cannot be bypassed via rcpt:{receipt_id}."
       422: "WHATSAPP_OPT_IN_REQUIRED (student is not opted in), or validation error (both or neither of receipt_id / payment_group_key supplied)."
 
   - id: "API-076"

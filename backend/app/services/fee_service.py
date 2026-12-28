@@ -570,6 +570,7 @@ async def get_monthly_fee_ledger(
                         payment_date=r.payment_date,
                         status=cast(ReceiptStatusType, r.status),
                         void_reason=r.void_reason,
+                        payment_group_key=getattr(r, "payment_group_key", None),
                         created_at=r.created_at,
                     )
                     for r in visible_receipts
@@ -692,6 +693,7 @@ async def list_fee_receipts(
                 fee_head_id=getattr(rcpt, "fee_head_id", None),
                 head_name=head_name or "Tuition Fee",
                 fee_month=rcpt.fee_month,
+                payment_group_key=getattr(rcpt, "payment_group_key", None),
                 amount_due=rcpt.amount_due,
                 amount_paid=rcpt.amount_paid,
                 discount_amount=_q(
@@ -1540,6 +1542,9 @@ async def create_bulk_fee_receipts(
                 response.status_code = status.HTTP_200_OK
             return BulkFeeReceiptResponse(
                 student_id=student.id,
+                payment_group_key=payload.idempotency_key[:100]
+                if len(payload.idempotency_key) <= 100
+                else None,
                 total_paid=_q(replay_total_paid),
                 receipt_count=len(replay_receipts),
                 receipts=replay_receipts,
@@ -1792,6 +1797,7 @@ async def create_bulk_fee_receipts(
         created_receipts: list[FeeReceiptCreateResponse] = []
         total_paid = Decimal("0.00")
         now = now_ist()
+        group_key: str | None = None
 
         for plan in planned_items:
             fh = cast(_FeeHeadLike, plan["fh"])
@@ -1807,6 +1813,13 @@ async def create_bulk_fee_receipts(
             seq_val = (await db.execute(text("SELECT nextval('receipt_no_seq')"))).scalar_one()
             receipt_no = f"RCPT-{eff_month.replace('-', '')}-{int(seq_val):05d}"
 
+            if len(payload.idempotency_key) <= 100:
+                group_key = payload.idempotency_key
+            else:
+                import hashlib
+
+                group_key = f"grp:{hashlib.sha256(payload.idempotency_key.encode('utf-8')).hexdigest()[:32]}"
+
             receipt = FeeReceipt(
                 institute_id=actor.institute_id,
                 receipt_no=receipt_no,
@@ -1815,6 +1828,7 @@ async def create_bulk_fee_receipts(
                 fee_head_id=fh.id,
                 fee_month=eff_month,
                 idempotency_key=item_idem_key,
+                payment_group_key=group_key,
                 amount_due=amount_due,
                 amount_paid=paid_amount,
                 discount_amount=discount_amount,
@@ -1926,6 +1940,7 @@ async def create_bulk_fee_receipts(
 
     return BulkFeeReceiptResponse(
         student_id=student.id,
+        payment_group_key=group_key if created_receipts else None,
         total_paid=_q(total_paid),
         receipt_count=len(created_receipts),
         receipts=created_receipts,
@@ -2704,7 +2719,7 @@ async def get_prior_dues(
         default_head, is_synthetic = await _resolve_fee_head(
             db, institute_id=institute_id, fee_head_id=fee_head_id
         )
-        is_monthly_non_tuition = bool(
+        is_monthly_non_tuition = (
             default_head.is_monthly and not default_head.is_system_default
         )
         prior_conds = [
