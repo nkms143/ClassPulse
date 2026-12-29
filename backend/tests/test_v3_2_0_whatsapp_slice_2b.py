@@ -645,7 +645,7 @@ async def test_api_071_and_072_real_scratch_db(monkeypatch):
             stu = Student(
                 id=uuid4(),
                 institute_id=inst_id,
-                student_code=f"CP-B-{i:03d}-{uuid4().hex[:3]}",
+                student_code=f"CP-B-{i:03d}-{uuid4().hex[:6]}",
                 full_name=f"Student {i}",
                 normalized_full_name=f"student {i}",
                 parent_name=f"Parent {i}",
@@ -690,7 +690,7 @@ async def test_api_071_and_072_real_scratch_db(monkeypatch):
             stu = Student(
                 id=uuid4(),
                 institute_id=inst_id,
-                student_code=f"CP-CB-{i:02d}-{uuid4().hex[:3]}",
+                student_code=f"CP-CB-{i:02d}-{uuid4().hex[:6]}",
                 full_name=f"CB Student {i}",
                 normalized_full_name=f"cb student {i}",
                 parent_name=f"CB Parent {i}",

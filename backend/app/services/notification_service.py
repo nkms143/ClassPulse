@@ -165,8 +165,15 @@ def _normalize_failure_reason(raw_reason: Any, raw_code: Any) -> tuple[str, str]
     scrubbed_reason = scrub_phone_numbers(reason_text) if reason_text else None
 
     if not scrubbed_code:
-        match = re.search(r"\b(131021|131026|131048|131049)\b", scrubbed_reason or "")
-        scrubbed_code = f"WA_{match.group(1)}" if match else "PROVIDER_FAILURE"
+        reason_lower = (scrubbed_reason or "").lower()
+        if "does not exist" in reason_lower and "template" in reason_lower:
+            scrubbed_code = "TEMPLATE_NOT_FOUND"
+        else:
+            match = re.search(
+                r"\b(131021|131026|131048|131049|131056|131009|132000|132001|80007|131042|190|368)\b",
+                scrubbed_reason or "",
+            )
+            scrubbed_code = f"WA_{match.group(1)}" if match else "PROVIDER_FAILURE"
 
     return scrubbed_code[:64], (scrubbed_reason or scrubbed_code)[:500]
 
@@ -660,13 +667,21 @@ async def handle_msg91_webhook(
     if not provided_secret or not hmac.compare_digest(provided_secret, configured_secret):
         raise AppException(status_code=401, error_code="UNAUTHORIZED", detail="Invalid webhook signature.")
 
+    # Live MSG91 behavior (Phase 3 verified): outbound status events send direction="1",
+    # while inbound text replies omit direction, eventName, and requestId (messageType="text").
     direction = payload.get("direction")
     if direction == 0 or str(direction) == "0":
         return Msg91WebhookResponse(status="ignored")
 
+    raw_event = payload.get("eventName") or payload.get("status")
+    event_key = str(raw_event).strip().lower() if raw_event is not None else ""
+    raw_req_id = payload.get("requestId") or payload.get("request_id")
+    msg_type = str(payload.get("messageType") or "").strip().lower()
+    if not event_key and (not raw_req_id or not str(raw_req_id).strip() or msg_type == "text"):
+        return Msg91WebhookResponse(status="ignored")
+
     provider_msg_id = (
-        payload.get("requestId")
-        or payload.get("request_id")
+        raw_req_id
         or payload.get("uuid")
         or payload.get("message_uuid")
     )
@@ -674,13 +689,14 @@ async def handle_msg91_webhook(
         return Msg91WebhookResponse(status="ignored")
     provider_msg_id_str = str(provider_msg_id).strip()
 
-    raw_event = payload.get("eventName") or payload.get("status")
-    event_key = str(raw_event).strip().lower() if raw_event is not None else ""
     now_utc = _now_utc()
-    event_at = _parse_provider_timestamp(
-        payload.get("ts") if payload.get("ts") is not None else payload.get("requestedAt"),
-        now_utc,
-    )
+    raw_ts = None
+    for ts_key in ("statusUpdatedAt", "ts", "requestedAt"):
+        candidate = payload.get(ts_key)
+        if candidate is not None and str(candidate).strip() != "":
+            raw_ts = candidate
+            break
+    event_at = _parse_provider_timestamp(raw_ts, now_utc)
 
     notif_res = await db.execute(
         select(NotificationLog).where(
@@ -692,7 +708,9 @@ async def handle_msg91_webhook(
     if notif is None:
         return Msg91WebhookResponse(status="ignored")
 
-    notif.last_provider_event_at = event_at
+    prev_event_at = _ensure_utc(notif.last_provider_event_at)
+    if prev_event_at is None or event_at > prev_event_at:
+        notif.last_provider_event_at = event_at
     notif.updated_at = now_utc
 
     is_explicit_optout = event_key in _EXPLICIT_OPTOUT_EVENTS
@@ -928,11 +946,23 @@ async def send_absent_whatsapp(
                 )
 
         if attendance.alert_sent and not payload.confirm_resend_manual:
-            raise AppException(
-                status_code=409,
-                error_code="MANUAL_ALERT_ALREADY_SENT",
-                detail="An absent alert was already sent for this record. Set confirm_resend_manual=true to resend.",
+            # Skip manual resend guard when a prior automated attempt for this context ended in 'failed'
+            # (MSG91 /bulk/ accepts asynchronously with 200 before the webhook reports failure).
+            prior_abs_res = await db1.execute(
+                select(NotificationLog).where(
+                    NotificationLog.institute_id == institute_id,
+                    NotificationLog.student_id == student.id,
+                    NotificationLog.template_type == "absent_inform",
+                    NotificationLog.context_key == context_key,
+                )
             )
+            latest_abs = _latest_row_for_student(list(prior_abs_res.scalars().all()))
+            if latest_abs is None or latest_abs.status != "failed":
+                raise AppException(
+                    status_code=409,
+                    error_code="MANUAL_ALERT_ALREADY_SENT",
+                    detail="An absent alert was already sent for this record. Set confirm_resend_manual=true to resend.",
+                )
 
         if not student.whatsapp_opt_in:
             raise AppException(
@@ -1190,6 +1220,7 @@ async def send_absent_whatsapp_batch(
         context_keys = [f"abs:{att.id}" for att, _ in att_rows]
         derived_idem_keys = [f"{payload.idempotency_key}:{stu.id}" for _, stu in att_rows]
         active_by_ctx: dict[str, NotificationLog] = {}
+        latest_by_ctx: dict[str, list[NotificationLog]] = {}
         attempted_by_idem: dict[str, NotificationLog] = {}
         if context_keys:
             nl_res = await db_init.execute(
@@ -1197,11 +1228,11 @@ async def send_absent_whatsapp_batch(
                     NotificationLog.institute_id == institute_id,
                     NotificationLog.template_type == "absent_inform",
                     NotificationLog.context_key.in_(context_keys),
-                    NotificationLog.status.in_(("queued", "sent", "delivered", "read")),
                 )
             )
             for nl in nl_res.scalars().all():
-                if not _is_stale_queued(nl, now_check):
+                latest_by_ctx.setdefault(nl.context_key, []).append(nl)
+                if nl.status in ("queued", "sent", "delivered", "read") and not _is_stale_queued(nl, now_check):
                     active_by_ctx[nl.context_key] = nl
         if derived_idem_keys:
             idem_res = await db_init.execute(
@@ -1259,16 +1290,20 @@ async def send_absent_whatsapp_batch(
                 )
             )
         elif att.alert_sent and not payload.confirm_resend_manual:
-            skipped_count += 1
-            results.append(
-                WhatsAppAbsentBatchResultItem(
-                    student_id=stu.id,
-                    student_code=stu.student_code,
-                    status="skipped",
-                    reason="MANUAL_ALERT_ALREADY_SENT",
-                    notification_id=None,
+            latest_abs_row = _latest_row_for_student(latest_by_ctx.get(ctx, []))
+            if latest_abs_row is not None and latest_abs_row.status == "failed":
+                sendable.append((att.id, stu.id, stu.student_code))
+            else:
+                skipped_count += 1
+                results.append(
+                    WhatsAppAbsentBatchResultItem(
+                        student_id=stu.id,
+                        student_code=stu.student_code,
+                        status="skipped",
+                        reason="MANUAL_ALERT_ALREADY_SENT",
+                        notification_id=None,
+                    )
                 )
-            )
         else:
             sendable.append((att.id, stu.id, stu.student_code))
 
@@ -1705,7 +1740,11 @@ async def send_marks_whatsapp(
                 attempt_no = 1
 
         # Manual alert_sent guard runs AFTER automated queued/sent/version check
-        if score.alert_sent and latest_accepted is None and not payload.confirm_resend_manual:
+        # Manual alert_sent guard runs AFTER automated queued/sent/version check.
+        # Skip it when the latest automated attempt failed (e.g., async webhook failure after 200 accept).
+        latest_prior_row = _latest_row_for_student(prior_rows)
+        has_failed_latest = latest_accepted is None and latest_prior_row is not None and latest_prior_row.status == "failed"
+        if score.alert_sent and latest_accepted is None and not has_failed_latest and not payload.confirm_resend_manual:
             raise AppException(
                 status_code=409,
                 error_code="MANUAL_ALERT_ALREADY_SENT",
@@ -2062,7 +2101,8 @@ async def send_marks_whatsapp_batch(
             )
             continue
 
-        if sc.alert_sent and latest_accepted is None and not payload.confirm_resend_manual:
+        has_failed_latest = latest_accepted is None and latest_row is not None and latest_row.status == "failed"
+        if sc.alert_sent and latest_accepted is None and not has_failed_latest and not payload.confirm_resend_manual:
             skipped_count += 1
             results.append(
                 WhatsAppMarksBatchResultItem(
