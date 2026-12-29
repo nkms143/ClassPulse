@@ -347,6 +347,7 @@ async def test_super_admin_rbac_and_flow_a_lifecycle() -> None:
         plan_status="Trial",
         trial_ends_at=now + timedelta(days=5),
         is_active=True,
+        institute_type="tuition",
         created_by=super_admin.id,
         updated_by=super_admin.id,
         created_at=now,
@@ -446,3 +447,93 @@ async def test_super_admin_rbac_and_flow_a_lifecycle() -> None:
         assert r_ext_susp.status_code == 400
 
     app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_api_035_returns_institute_type_after_patch_type() -> None:
+    """API-035: GET /api/v1/super-admin/institutes returns institute_type (tuition/school)."""
+    import os
+    from pathlib import Path
+    from urllib.parse import urlparse, urlunparse
+    from dotenv import load_dotenv
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    env_path = Path(__file__).resolve().parents[1] / ".env"
+    load_dotenv(env_path)
+    parsed = urlparse(os.getenv("DATABASE_URL", ""))
+    if parsed.hostname not in ("localhost", "127.0.0.1"):
+        pytest.skip("Non-localhost DATABASE_URL")
+
+    scratch_url = urlunparse(
+        parsed._replace(scheme="postgresql+asyncpg", path="/classpulse_slice2a_scratch")
+    )
+    engine = create_async_engine(scratch_url, pool_size=2, max_overflow=0)
+    sf = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    now = datetime.now(timezone.utc)
+
+    async with sf() as s:
+        sa_user = User(
+            id=uuid4(),
+            institute_id=None,
+            full_name="SA Type Test",
+            email=f"sa.type.{uuid4().hex[:6]}@scratch.local",
+            password_hash="$2b$12$dummyhashdummyhashdummyhashdummyhashdummyhashdummyhash",
+            role="super_admin",
+            is_active=True,
+            token_version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        inst_school = Institute(
+            id=uuid4(),
+            institute_name=f"SchoolTarget-{uuid4().hex[:6]}",
+            address="Main Road",
+            phone="9100000011",
+            upi_id="schoolt@upi",
+            plan_status="Active",
+            is_active=True,
+            institute_type="tuition",
+            created_at=now,
+            updated_at=now,
+        )
+        inst_tuition = Institute(
+            id=uuid4(),
+            institute_name=f"TuitionDefault-{uuid4().hex[:6]}",
+            address="Side Road",
+            phone="9100000022",
+            upi_id="tuitiond@upi",
+            plan_status="Active",
+            is_active=True,
+            institute_type="tuition",
+            created_at=now,
+            updated_at=now,
+        )
+        s.add_all([sa_user, inst_school, inst_tuition])
+        await s.commit()
+
+    async def _override():
+        async with sf() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override
+    try:
+        headers = _auth_headers(sa_user)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_patch = await client.patch(
+                f"/api/v1/super-admin/institutes/{inst_school.id}/type",
+                headers=headers,
+                json={"institute_type": "school"},
+            )
+            assert r_patch.status_code == 200, r_patch.text
+
+            r_list = await client.get(
+                "/api/v1/super-admin/institutes?page=1&page_size=100",
+                headers=headers,
+            )
+            assert r_list.status_code == 200, r_list.text
+            by_id = {item["id"]: item for item in r_list.json()["items"]}
+            assert by_id[str(inst_school.id)]["institute_type"] == "school"
+            assert by_id[str(inst_tuition.id)]["institute_type"] == "tuition"
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()

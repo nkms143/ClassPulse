@@ -114,6 +114,7 @@ def _make_institute(
     plan_status: str = "Active",
     is_active: bool = True,
     trial_ends_at: datetime | None = None,
+    institute_type: str = "tuition",
 ) -> Institute:
     now = datetime.now(timezone.utc)
     return Institute(
@@ -125,6 +126,7 @@ def _make_institute(
         plan_status=plan_status,
         trial_ends_at=trial_ends_at,
         is_active=is_active,
+        institute_type=institute_type,
         created_by=None,
         updated_by=None,
         created_at=now,

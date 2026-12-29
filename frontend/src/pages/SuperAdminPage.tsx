@@ -244,7 +244,7 @@ export function SuperAdminPage() {
   };
 
   const openModeModal = (inst: SuperAdminInstituteItem) => {
-    const current = inst.institute_type ?? 'tuition';
+    const current = inst.institute_type;
     setModeTarget(inst);
     setNextMode(current === 'tuition' ? 'school' : 'tuition');
     setModeError(null);
@@ -474,7 +474,7 @@ export function SuperAdminPage() {
                             onClick={() => openModeModal(inst)}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
                           >
-                            Mode: {(inst.institute_type ?? 'tuition') === 'school' ? 'School' : 'Tuition'}
+                            Mode: {inst.institute_type === 'school' ? 'School' : 'Tuition'}
                           </button>
                           <button
                             type="button"
@@ -569,7 +569,7 @@ export function SuperAdminPage() {
                       onClick={() => openModeModal(inst)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
                     >
-                      Mode: {(inst.institute_type ?? 'tuition') === 'school' ? 'School' : 'Tuition'}
+                      Mode: {inst.institute_type === 'school' ? 'School' : 'Tuition'}
                     </button>
                     <button
                       type="button"

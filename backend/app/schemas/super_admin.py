@@ -27,6 +27,7 @@ class SuperAdminInstituteItem(BaseModel):
     plan_status: PlanStatusType
     trial_ends_at: datetime | None
     is_active: bool
+    institute_type: Literal["tuition", "school"]
     active_student_count: int
     staff_user_count: int
     total_receipt_count: int
