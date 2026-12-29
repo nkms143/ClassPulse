@@ -4876,7 +4876,7 @@ api_endpoints:
       401: "Unauthorized."
       403: "Forbidden for operator, viewer, teacher, or super_admin; OR WHATSAPP_AUTOMATION_ENABLED is false / institute not in pilot allowlist (error_code: 'WHATSAPP_AUTOMATION_DISABLED')."
       404: "Attendance record not found."
-      409: "Active/sent notification already exists for abs:{attendance_id}, OR MANUAL_ALERT_ALREADY_SENT (when alert_sent == true via manual wa.me and confirm_resend_manual == false)."
+      409: "Active/sent notification already exists for abs:{attendance_id}, replay while the row is still 'queued' (error_code: 'NOTIFICATION_IN_PROGRESS'), OR MANUAL_ALERT_ALREADY_SENT (when alert_sent == true via manual wa.me and confirm_resend_manual == false)."
       422: "ABSENT_ALERT_DATE_FORBIDDEN (attendance_date != today_ist()), WHATSAPP_OPT_IN_REQUIRED (student is not opted in), or validation error."
 
   - id: "API-072"
@@ -4886,7 +4886,7 @@ api_endpoints:
     path: "/api/v1/notifications/whatsapp/absent/batch"
     auth_required: true
     allowed_roles: ["admin"]
-    description: "Send automated MSG91 WhatsApp absent_inform notifications for today_ist() only in a batch. Slices next 50 sendable students (student_code ASC, student_id ASC) without returning HTTP 422 when > 50 exist; executes with concurrency 5, 8s per-call timeout, and circuit breaker halting at 5 consecutive failures."
+    description: "Send automated MSG91 WhatsApp absent_inform notifications for today_ist() only in a batch. Slices next 50 sendable students (student_code ASC, student_id ASC) without returning HTTP 422 when > 50 exist; executes with concurrency 5, 8s per-call timeout, and circuit breaker halting at 5 consecutive failures. Rows still 'queued' (not stale) are returned as status 'skipped' with reason 'IN_PROGRESS'."
     request_schema:
       batch_id:
         type: "string (uuid)"

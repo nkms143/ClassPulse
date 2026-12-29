@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import re
@@ -20,7 +21,9 @@ from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.core.exceptions import AppException
 from app.core.utils import IST, today_ist
+from app.models.attendance import Attendance
 from app.models.audit_log import AuditLog
+from app.models.batch import Batch
 from app.models.fee_head import FeeHead
 from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
@@ -31,6 +34,11 @@ from app.schemas.notification import (
     Msg91WebhookResponse,
     NotificationLogListItem,
     NotificationLogListResponse,
+    WhatsAppAbsentBatchResultItem,
+    WhatsAppAbsentBatchSendRequest,
+    WhatsAppAbsentBatchSendResponse,
+    WhatsAppAbsentSendRequest,
+    WhatsAppAbsentSendResponse,
     WhatsAppFeeReceiptSendRequest,
     WhatsAppFeeReceiptSendResponse,
 )
@@ -39,6 +47,7 @@ from app.services.whatsapp_service import (
     get_msg91_client,
     is_whatsapp_automation_allowed,
     normalize_recipient_e164_digits,
+    render_absent_inform_variables,
     render_fee_receipt_variables,
     scrub_phone_numbers,
 )
@@ -46,6 +55,9 @@ from app.services.whatsapp_service import (
 logger = logging.getLogger(__name__)
 
 STALE_QUEUED_THRESHOLD = timedelta(minutes=10)
+BATCH_MAX_SENDABLE = 50
+BATCH_CONCURRENCY = 5
+BATCH_CIRCUIT_BREAKER_THRESHOLD = 5
 
 _STATUS_RANK: dict[str, int] = {
     "queued": 0,
@@ -462,8 +474,12 @@ async def send_fee_receipt_whatsapp(
                 language_code=settings.MSG91_TEMPLATE_LANG,
                 variables=variables,
             )
-        except Exception:
-            logger.exception("Unexpected error during MSG91 send template=%s", template_name)
+        except Exception as exc:
+            logger.error(
+                "Unexpected error during MSG91 send template=%s exc=%s",
+                template_name,
+                type(exc).__name__,
+            )
             send_result = Msg91SendResult(
                 accepted=False,
                 error_code="PROVIDER_UNEXPECTED_ERROR",
@@ -750,3 +766,616 @@ async def handle_msg91_webhook(
 
     await db.commit()
     return Msg91WebhookResponse(status="ok")
+
+
+def _build_absent_send_response(
+    notif: NotificationLog,
+) -> WhatsAppAbsentSendResponse:
+    if notif.status == "queued":
+        raise AppException(
+            status_code=409,
+            error_code="NOTIFICATION_IN_PROGRESS",
+            detail="A notification with this idempotency_key is still queued and in progress.",
+        )
+    resp_status = "failed" if notif.status == "failed" else "sent"
+    if notif.attendance_id is None:
+        raise AppException(
+            status_code=500,
+            error_code="INVALID_NOTIFICATION_STATE",
+            detail="Absent notification log is missing attendance_id.",
+        )
+    return WhatsAppAbsentSendResponse(
+        notification_id=notif.id,
+        attendance_id=notif.attendance_id,
+        student_id=notif.student_id,
+        status=resp_status,
+        provider_message_id=notif.provider_message_id,
+        recipient_last4=notif.recipient_last4,
+        error_code=notif.error_code,
+    )
+
+
+async def send_absent_whatsapp(
+    *,
+    current_user: User,
+    payload: WhatsAppAbsentSendRequest,
+    session_factory: SessionFactory | None = None,
+) -> tuple[WhatsAppAbsentSendResponse, int]:
+    """Send 1 text-only approved absent_inform MSG91 notification for today_ist() (API-071, REQ-030).
+
+    3-step execution: TX 1 fresh AsyncSession -> MSG91 HTTP outside DB lock -> TX 2 fresh AsyncSession.
+    Updates attendance.alert_sent and alert_sent_at ONLY after MSG91 accepts the send.
+    """
+    settings = get_settings()
+    institute_id = current_user.institute_id
+    if institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
+
+    if not is_whatsapp_automation_allowed(institute_id, settings):
+        raise AppException(
+            status_code=403,
+            error_code="WHATSAPP_AUTOMATION_DISABLED",
+            detail="WhatsApp automation is disabled for this institute.",
+        )
+
+    sf = session_factory or get_session_factory()
+    context_key = f"abs:{payload.attendance_id}"
+    template_name = (settings.MSG91_TEMPLATE_ABSENT_INFORM or "absent_inform").strip()
+    now_tx1 = _now_utc()
+
+    # --- TX 1: Validate, expire stale queued rows, insert queued row, commit & close ---
+    async with sf() as db1:
+        idem_res = await db1.execute(
+            select(NotificationLog).where(
+                NotificationLog.institute_id == institute_id,
+                NotificationLog.idempotency_key == payload.idempotency_key,
+            )
+        )
+        existing_idem = idem_res.scalar_one_or_none()
+        if existing_idem is not None:
+            if existing_idem.context_key != context_key:
+                raise AppException(
+                    status_code=409,
+                    error_code="IDEMPOTENCY_CONFLICT",
+                    detail="idempotency_key was already used for a different notification target.",
+                )
+            if _is_stale_queued(existing_idem, now_tx1):
+                _mark_stale_queued_failed(existing_idem, now_tx1)
+                await db1.commit()
+                return _build_absent_send_response(existing_idem), 200
+            return _build_absent_send_response(existing_idem), 200
+
+        att_res = await db1.execute(
+            select(Attendance).where(
+                Attendance.id == payload.attendance_id,
+                Attendance.institute_id == institute_id,
+            )
+        )
+        attendance = att_res.scalar_one_or_none()
+        if attendance is None:
+            raise AppException(
+                status_code=404,
+                error_code="ATTENDANCE_NOT_FOUND",
+                detail="Attendance record not found.",
+            )
+
+        if attendance.attendance_date != today_ist():
+            raise AppException(
+                status_code=422,
+                error_code="ABSENT_ALERT_DATE_FORBIDDEN",
+                detail="Automated absent_inform alerts are allowed only for today_ist().",
+            )
+
+        if attendance.status != "Absent":
+            raise AppException(
+                status_code=400,
+                error_code="ATTENDANCE_NOT_ABSENT",
+                detail="Automated absent_inform alerts can only be sent for Absent records.",
+            )
+
+        student_res = await db1.execute(
+            select(Student).where(
+                Student.id == attendance.student_id,
+                Student.institute_id == institute_id,
+            )
+        )
+        student = student_res.scalar_one_or_none()
+        if student is None:
+            raise AppException(
+                status_code=404,
+                error_code="STUDENT_NOT_FOUND",
+                detail="Student not found.",
+            )
+        if student.status != "Active":
+            raise AppException(
+                status_code=400,
+                error_code="STUDENT_INACTIVE",
+                detail="Cannot send WhatsApp absent alert for an inactive student.",
+            )
+
+        # Check for an existing queued/sent/delivered/read notification BEFORE the manual alert_sent guard
+        # so a repeat after an automated send returns 409 NOTIFICATION_ALREADY_SENT (not MANUAL_ALERT_ALREADY_SENT).
+        active_res = await db1.execute(
+            select(NotificationLog).where(
+                NotificationLog.institute_id == institute_id,
+                NotificationLog.student_id == student.id,
+                NotificationLog.template_type == "absent_inform",
+                NotificationLog.context_key == context_key,
+                NotificationLog.status.in_(("queued", "sent", "delivered", "read")),
+            )
+        )
+        active_row = active_res.scalar_one_or_none()
+        if active_row is not None:
+            if _is_stale_queued(active_row, now_tx1):
+                _mark_stale_queued_failed(active_row, now_tx1)
+                await db1.flush()
+            else:
+                raise AppException(
+                    status_code=409,
+                    error_code="NOTIFICATION_ALREADY_SENT",
+                    detail="An active or sent absent_inform notification already exists for this attendance record.",
+                )
+
+        if attendance.alert_sent and not payload.confirm_resend_manual:
+            raise AppException(
+                status_code=409,
+                error_code="MANUAL_ALERT_ALREADY_SENT",
+                detail="An absent alert was already sent for this record. Set confirm_resend_manual=true to resend.",
+            )
+
+        if not student.whatsapp_opt_in:
+            raise AppException(
+                status_code=422,
+                error_code="WHATSAPP_OPT_IN_REQUIRED",
+                detail="Parent WhatsApp opt-in consent is required before sending automated alerts.",
+            )
+
+        attempt_res = await db1.execute(
+            select(func.coalesce(func.max(NotificationLog.attempt_no), 0)).where(
+                NotificationLog.institute_id == institute_id,
+                NotificationLog.student_id == student.id,
+                NotificationLog.template_type == "absent_inform",
+                NotificationLog.context_key == context_key,
+            )
+        )
+        next_attempt_no = (attempt_res.scalar_one() or 0) + 1
+
+        batch_res = await db1.execute(
+            select(Batch).where(Batch.id == attendance.batch_id, Batch.institute_id == institute_id)
+        )
+        batch = batch_res.scalar_one_or_none()
+        batch_name = batch.batch_name if batch is not None else "Class"
+
+        inst_res = await db1.execute(select(Institute).where(Institute.id == institute_id))
+        institute = inst_res.scalar_one_or_none()
+        institute_name = institute.institute_name if institute is not None else "ClassPulse"
+
+        parent_name = student.parent_name
+        student_name = student.full_name
+        parent_whatsapp = student.parent_whatsapp
+        recipient_last4 = student.parent_whatsapp[-4:]
+        att_date = attendance.attendance_date
+        att_id = attendance.id
+        stu_id = student.id
+
+        notif = NotificationLog(
+            institute_id=institute_id,
+            student_id=stu_id,
+            attendance_id=att_id,
+            channel="whatsapp",
+            provider="msg91",
+            template_type="absent_inform",
+            template_name=template_name,
+            context_key=context_key,
+            version=1,
+            idempotency_key=payload.idempotency_key,
+            recipient_last4=recipient_last4,
+            status="queued",
+            attempt_no=next_attempt_no,
+            queued_at=now_tx1,
+            created_by=current_user.id,
+            created_at=now_tx1,
+            updated_at=now_tx1,
+        )
+        db1.add(notif)
+        try:
+            await db1.commit()
+            await db1.refresh(notif)
+            notif_id = notif.id
+        except IntegrityError as exc:
+            await db1.rollback()
+            err_text = str(exc.orig or exc)
+            if "uq_notification_logs_inst_idem" in err_text:
+                replay_res = await db1.execute(
+                    select(NotificationLog).where(
+                        NotificationLog.institute_id == institute_id,
+                        NotificationLog.idempotency_key == payload.idempotency_key,
+                    )
+                )
+                replay_row = replay_res.scalar_one_or_none()
+                if replay_row is not None and replay_row.context_key == context_key:
+                    return _build_absent_send_response(replay_row), 200
+                raise AppException(
+                    status_code=409,
+                    error_code="IDEMPOTENCY_CONFLICT",
+                    detail="idempotency_key was already used for a different notification target.",
+                ) from exc
+            raise AppException(
+                status_code=409,
+                error_code="NOTIFICATION_ALREADY_SENT",
+                detail="An active or sent absent_inform notification already exists for this attendance record.",
+            ) from exc
+
+    # --- Step 2: Render & send HTTP call with NO DB session/connection open ---
+    variables = render_absent_inform_variables(
+        parent_name=parent_name,
+        student_name=student_name,
+        batch_name=batch_name,
+        attendance_date=att_date,
+        institute_name=institute_name,
+    )
+
+    client = get_msg91_client()
+    if client is None:
+        send_result = Msg91SendResult(
+            accepted=False,
+            error_code="PROVIDER_NOT_CONFIGURED",
+            error_message="MSG91 client credentials are not configured.",
+        )
+    else:
+        try:
+            to_digits = normalize_recipient_e164_digits(parent_whatsapp)
+            send_result = await client.send_template(
+                to_number_digits=to_digits,
+                template_name=template_name,
+                language_code=settings.MSG91_TEMPLATE_LANG,
+                variables=variables,
+            )
+        except Exception as exc:
+            logger.error(
+                "Unexpected error during MSG91 send template=%s exc=%s",
+                template_name,
+                type(exc).__name__,
+            )
+            send_result = Msg91SendResult(
+                accepted=False,
+                error_code="PROVIDER_UNEXPECTED_ERROR",
+                error_message="Unexpected error while dispatching notification.",
+            )
+
+    # --- TX 2: Fresh AsyncSession to update notification_logs, attendance (on accept only), audit_logs ---
+    now_tx2 = _now_utc()
+    async with sf() as db2:
+        notif_res = await db2.execute(
+            select(NotificationLog).where(
+                NotificationLog.id == notif_id,
+                NotificationLog.institute_id == institute_id,
+            )
+        )
+        notif_row = notif_res.scalar_one()
+        notif_row.updated_at = now_tx2
+        if send_result.accepted:
+            notif_row.status = "sent"
+            notif_row.provider_message_id = send_result.provider_message_id
+            notif_row.sent_at = now_tx2
+            notif_row.error_code = None
+            notif_row.error_message = None
+
+            att_tx2_res = await db2.execute(
+                select(Attendance).where(
+                    Attendance.id == att_id,
+                    Attendance.institute_id == institute_id,
+                )
+            )
+            att_row = att_tx2_res.scalar_one_or_none()
+            if att_row is not None:
+                att_row.alert_sent = True
+                att_row.alert_sent_at = now_tx2
+                att_row.updated_by = current_user.id
+                att_row.updated_at = now_tx2
+        else:
+            notif_row.status = "failed"
+            notif_row.error_code = (
+                scrub_phone_numbers(send_result.error_code) or "PROVIDER_FAILURE"
+            )[:64]
+            notif_row.error_message = scrub_phone_numbers(send_result.error_message)
+            notif_row.failed_at = now_tx2
+
+        audit = AuditLog(
+            institute_id=institute_id,
+            actor_user_id=current_user.id,
+            actor_role=current_user.role,
+            entity_type="notification",
+            entity_id=notif_row.id,
+            action="NOTIFICATION_SEND",
+            reason=f"absent_inform:{notif_row.status}",
+            metadata_json={
+                "template_type": "absent_inform",
+                "context_key": context_key,
+                "recipient_last4": recipient_last4,
+                "status": notif_row.status,
+                "confirm_resend_manual": payload.confirm_resend_manual,
+                "error_code": notif_row.error_code,
+            },
+            created_by=current_user.id,
+            updated_by=current_user.id,
+        )
+        db2.add(audit)
+        await db2.commit()
+        await db2.refresh(notif_row)
+        resp = _build_absent_send_response(notif_row)
+
+    return resp, 201
+
+
+async def send_absent_whatsapp_batch(
+    *,
+    current_user: User,
+    payload: WhatsAppAbsentBatchSendRequest,
+    session_factory: SessionFactory | None = None,
+) -> WhatsAppAbsentBatchSendResponse:
+    """Batch send automated absent_inform notifications for today_ist() (API-072, EDGE-059, EDGE-066).
+
+    Slices next 50 sendable students (student_code ASC, student_id ASC) without returning HTTP 422
+    when > 50 exist; executes with concurrency 5, 8s per-call timeout, and circuit breaker halting
+    at 5 consecutive provider failures.
+    """
+    settings = get_settings()
+    institute_id = current_user.institute_id
+    if institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
+
+    if not is_whatsapp_automation_allowed(institute_id, settings):
+        raise AppException(
+            status_code=403,
+            error_code="WHATSAPP_AUTOMATION_DISABLED",
+            detail="WhatsApp automation is disabled for this institute.",
+        )
+
+    sf = session_factory or get_session_factory()
+    today = today_ist()
+    now_check = _now_utc()
+
+    async with sf() as db_init:
+        batch_res = await db_init.execute(
+            select(Batch).where(Batch.id == payload.batch_id, Batch.institute_id == institute_id)
+        )
+        batch = batch_res.scalar_one_or_none()
+        if batch is None:
+            raise AppException(
+                status_code=404,
+                error_code="BATCH_NOT_FOUND",
+                detail="Batch not found.",
+            )
+
+        filters = [
+            Attendance.institute_id == institute_id,
+            Attendance.batch_id == payload.batch_id,
+            Attendance.attendance_date == today,
+            Attendance.status == "Absent",
+            Student.status == "Active",
+        ]
+        if payload.student_ids is not None:
+            if len(payload.student_ids) == 0:
+                return WhatsAppAbsentBatchSendResponse(
+                    total_eligible=0,
+                    sent_count=0,
+                    skipped_count=0,
+                    failed_count=0,
+                    remaining_count=0,
+                    circuit_breaker_tripped=False,
+                    results=[],
+                )
+            filters.append(Attendance.student_id.in_(payload.student_ids))
+
+        rows_res = await db_init.execute(
+            select(Attendance, Student)
+            .join(Student, Student.id == Attendance.student_id)
+            .where(*filters)
+            .order_by(Student.student_code.asc(), Student.id.asc())
+        )
+        att_rows = rows_res.all()
+
+        context_keys = [f"abs:{att.id}" for att, _ in att_rows]
+        derived_idem_keys = [f"{payload.idempotency_key}:{stu.id}" for _, stu in att_rows]
+        active_by_ctx: dict[str, NotificationLog] = {}
+        attempted_by_idem: dict[str, NotificationLog] = {}
+        if context_keys:
+            nl_res = await db_init.execute(
+                select(NotificationLog).where(
+                    NotificationLog.institute_id == institute_id,
+                    NotificationLog.template_type == "absent_inform",
+                    NotificationLog.context_key.in_(context_keys),
+                    NotificationLog.status.in_(("queued", "sent", "delivered", "read")),
+                )
+            )
+            for nl in nl_res.scalars().all():
+                if not _is_stale_queued(nl, now_check):
+                    active_by_ctx[nl.context_key] = nl
+        if derived_idem_keys:
+            idem_res = await db_init.execute(
+                select(NotificationLog).where(
+                    NotificationLog.institute_id == institute_id,
+                    NotificationLog.idempotency_key.in_(derived_idem_keys),
+                )
+            )
+            for nl in idem_res.scalars().all():
+                if not _is_stale_queued(nl, now_check):
+                    attempted_by_idem[nl.idempotency_key] = nl
+
+    total_eligible = len(att_rows)
+    results: list[WhatsAppAbsentBatchResultItem] = []
+    sendable: list[tuple[UUID, UUID, str]] = []  # (attendance_id, student_id, student_code)
+    skipped_count = 0
+
+    for att, stu in att_rows:
+        ctx = f"abs:{att.id}"
+        derived_key = f"{payload.idempotency_key}:{stu.id}"
+        existing_active = active_by_ctx.get(ctx)
+        existing_idem = attempted_by_idem.get(derived_key)
+        if existing_active is not None:
+            skipped_count += 1
+            reason = "IN_PROGRESS" if existing_active.status == "queued" else "ALREADY_SENT"
+            results.append(
+                WhatsAppAbsentBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason=reason,
+                    notification_id=existing_active.id,
+                )
+            )
+        elif existing_idem is not None:
+            skipped_count += 1
+            results.append(
+                WhatsAppAbsentBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="ALREADY_ATTEMPTED_WITH_KEY",
+                    notification_id=existing_idem.id,
+                )
+            )
+        elif not stu.whatsapp_opt_in:
+            skipped_count += 1
+            results.append(
+                WhatsAppAbsentBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="WHATSAPP_OPT_IN_REQUIRED",
+                    notification_id=None,
+                )
+            )
+        elif att.alert_sent and not payload.confirm_resend_manual:
+            skipped_count += 1
+            results.append(
+                WhatsAppAbsentBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="MANUAL_ALERT_ALREADY_SENT",
+                    notification_id=None,
+                )
+            )
+        else:
+            sendable.append((att.id, stu.id, stu.student_code))
+
+    sliced = sendable[:BATCH_MAX_SENDABLE]
+    deferred_count = max(0, len(sendable) - len(sliced))
+
+    sem = asyncio.Semaphore(BATCH_CONCURRENCY)
+    cb_lock = asyncio.Lock()
+    consecutive_failures = 0
+    circuit_breaker_tripped = False
+    unattempted_count = 0
+    sent_count = 0
+    failed_count = 0
+    send_results: list[WhatsAppAbsentBatchResultItem] = []
+
+    async def _dispatch_one(att_id: UUID, stu_id: UUID, stu_code: str) -> None:
+        nonlocal consecutive_failures, circuit_breaker_tripped, unattempted_count
+        nonlocal sent_count, failed_count, skipped_count
+
+        async with sem:
+            async with cb_lock:
+                if circuit_breaker_tripped:
+                    unattempted_count += 1
+                    return
+
+            derived_idem_key = f"{payload.idempotency_key}:{stu_id}"
+            try:
+                single_resp, _code = await send_absent_whatsapp(
+                    current_user=current_user,
+                    payload=WhatsAppAbsentSendRequest(
+                        attendance_id=att_id,
+                        idempotency_key=derived_idem_key,
+                        confirm_resend_manual=payload.confirm_resend_manual,
+                    ),
+                    session_factory=sf,
+                )
+            except AppException as exc:
+                async with cb_lock:
+                    skipped_count += 1
+                    send_results.append(
+                        WhatsAppAbsentBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="skipped",
+                            reason=exc.error_code,
+                            notification_id=None,
+                        )
+                    )
+                return
+            except Exception as exc:
+                logger.error(
+                    "Unexpected batch error template=absent_inform exc=%s",
+                    type(exc).__name__,
+                )
+                async with cb_lock:
+                    failed_count += 1
+                    send_results.append(
+                        WhatsAppAbsentBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="failed",
+                            reason="INTERNAL_ERROR",
+                            notification_id=None,
+                        )
+                    )
+                return
+
+            async with cb_lock:
+                if single_resp.status == "sent":
+                    sent_count += 1
+                    consecutive_failures = 0
+                    send_results.append(
+                        WhatsAppAbsentBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="sent",
+                            reason=None,
+                            notification_id=single_resp.notification_id,
+                        )
+                    )
+                elif single_resp.error_code == "STALE_QUEUED":
+                    # Expiring a stale 'queued' row makes no provider call and must NOT trip the circuit breaker.
+                    skipped_count += 1
+                    send_results.append(
+                        WhatsAppAbsentBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="skipped",
+                            reason="STALE_QUEUED",
+                            notification_id=single_resp.notification_id,
+                        )
+                    )
+                else:
+                    failed_count += 1
+                    consecutive_failures += 1
+                    send_results.append(
+                        WhatsAppAbsentBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="failed",
+                            reason=single_resp.error_code or "PROVIDER_FAILURE",
+                            notification_id=single_resp.notification_id,
+                        )
+                    )
+                    if consecutive_failures >= BATCH_CIRCUIT_BREAKER_THRESHOLD:
+                        circuit_breaker_tripped = True
+
+    await asyncio.gather(*(_dispatch_one(a_id, s_id, s_code) for a_id, s_id, s_code in sliced))
+
+    results.extend(send_results)
+    remaining_count = deferred_count + unattempted_count
+
+    return WhatsAppAbsentBatchSendResponse(
+        total_eligible=total_eligible,
+        sent_count=sent_count,
+        skipped_count=skipped_count,
+        failed_count=failed_count,
+        remaining_count=remaining_count,
+        circuit_breaker_tripped=circuit_breaker_tripped,
+        results=results,
+    )

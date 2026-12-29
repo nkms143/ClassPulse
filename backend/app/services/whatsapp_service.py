@@ -22,6 +22,13 @@ MAX_RENDERED_BODY_LEN = 1024
 MAX_COVERED_ITEMS = 5
 MAX_RECEIPT_NOS = 3
 
+ABSENT_INFORM_TEMPLATE_TEXT = (
+    "Dear {{1}}, your child {{2}} ({{3}}) was marked absent on {{4}}. "
+    "If you have already informed the office, please ignore this message.\n"
+    "{{5}}\n"
+    "- Via ClassPulse"
+)
+
 FEE_RECEIPT_TEMPLATE_TEXT = (
     "Dear {{1}}, we have received a fee payment of Rs. {{2}} for {{3}} on {{4}}. "
     "Covered: {{5}}. Receipt No: {{6}}. Thank you for your payment.\n"
@@ -105,6 +112,58 @@ def format_receipt_nos(receipt_nos: list[str], max_items: int = MAX_RECEIPT_NOS)
     extra = len(sanitized) - max_items
     head = ", ".join(sanitized[:max_items])
     return sanitize_template_var(f"{head} (+{extra} more)")
+
+
+def substitute_absent_inform_template(variables: dict[str, str]) -> str:
+    """Substitute body_1..body_5 into the exact approved absent_inform template text."""
+    rendered = ABSENT_INFORM_TEMPLATE_TEXT
+    for idx in range(1, 6):
+        rendered = rendered.replace(f"{{{{{idx}}}}}", variables[f"body_{idx}"])
+    return rendered
+
+
+def render_absent_inform_variables(
+    *,
+    parent_name: str,
+    student_name: str,
+    batch_name: str,
+    attendance_date: date,
+    institute_name: str,
+) -> dict[str, str]:
+    """Render approved 5-variable text-only absent_inform template (EDGE-060).
+
+    Template:
+      Dear {{1}}, your child {{2}} ({{3}}) was marked absent on {{4}}.
+      If you have already informed the office, please ignore this message.
+      {{5}}
+      - Via ClassPulse
+    """
+    variables = {
+        "body_1": sanitize_template_var(parent_name),
+        "body_2": sanitize_template_var(student_name),
+        "body_3": sanitize_template_var(batch_name),
+        "body_4": sanitize_template_var(format_date_dd_mm_yyyy(attendance_date)),
+        "body_5": sanitize_template_var(institute_name),
+    }
+
+    rendered = substitute_absent_inform_template(variables)
+    if len(rendered) > MAX_RENDERED_BODY_LEN:
+        for key in ("body_3", "body_2", "body_1", "body_5"):
+            rendered = substitute_absent_inform_template(variables)
+            if len(rendered) <= MAX_RENDERED_BODY_LEN:
+                break
+            overflow = len(rendered) - MAX_RENDERED_BODY_LEN
+            target_len = max(1, len(variables[key]) - overflow)
+            if target_len <= 3:
+                variables[key] = variables[key][:target_len]
+            else:
+                variables[key] = variables[key][: target_len - 3].rstrip(" ,") + "..."
+        rendered = substitute_absent_inform_template(variables)
+        if len(rendered) > MAX_RENDERED_BODY_LEN:
+            extra = len(rendered) - MAX_RENDERED_BODY_LEN
+            variables["body_3"] = variables["body_3"][: max(0, len(variables["body_3"]) - extra)]
+
+    return variables
 
 
 def substitute_fee_receipt_template(variables: dict[str, str]) -> str:

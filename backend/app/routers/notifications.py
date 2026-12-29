@@ -14,16 +14,57 @@ from app.schemas.notification import (
     NotificationLogListResponse,
     NotificationStatusType,
     NotificationTemplateType,
+    WhatsAppAbsentBatchSendRequest,
+    WhatsAppAbsentBatchSendResponse,
+    WhatsAppAbsentSendRequest,
+    WhatsAppAbsentSendResponse,
     WhatsAppFeeReceiptSendRequest,
     WhatsAppFeeReceiptSendResponse,
 )
 from app.services.notification_service import (
     handle_msg91_webhook,
     list_whatsapp_notifications,
+    send_absent_whatsapp,
+    send_absent_whatsapp_batch,
     send_fee_receipt_whatsapp,
 )
 
 router = APIRouter(tags=["Notifications"])
+
+
+@router.post(
+    "/notifications/whatsapp/absent",
+    response_model=WhatsAppAbsentSendResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_whatsapp_absent(
+    payload: WhatsAppAbsentSendRequest,
+    response: Response,
+    current_user: User = Depends(require_roles("admin")),
+) -> WhatsAppAbsentSendResponse:
+    """Send 1 text-only approved absent_inform MSG91 WhatsApp message for today_ist() (REQ-030, API-071)."""
+    result, http_status = await send_absent_whatsapp(
+        current_user=current_user,
+        payload=payload,
+    )
+    response.status_code = http_status
+    return result
+
+
+@router.post(
+    "/notifications/whatsapp/absent/batch",
+    response_model=WhatsAppAbsentBatchSendResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def post_whatsapp_absent_batch(
+    payload: WhatsAppAbsentBatchSendRequest,
+    current_user: User = Depends(require_roles("admin")),
+) -> WhatsAppAbsentBatchSendResponse:
+    """Send automated absent_inform WhatsApp messages for today_ist() in slices of 50 (REQ-030, API-072)."""
+    return await send_absent_whatsapp_batch(
+        current_user=current_user,
+        payload=payload,
+    )
 
 
 @router.post(

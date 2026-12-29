@@ -84,3 +84,64 @@ class Msg91WebhookResponse(BaseModel):
     """POST /api/v1/webhooks/msg91/whatsapp response (API-079)."""
 
     status: Literal["ok", "ignored"]
+
+
+class WhatsAppAbsentSendRequest(BaseModel):
+    """POST /api/v1/notifications/whatsapp/absent payload (API-071)."""
+
+    attendance_id: UUID
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=NON_WHITESPACE_REGEX)
+    confirm_resend_manual: bool = False
+
+    @model_validator(mode="after")
+    def strip_key(self) -> "WhatsAppAbsentSendRequest":
+        self.idempotency_key = self.idempotency_key.strip()
+        return self
+
+
+class WhatsAppAbsentSendResponse(BaseModel):
+    """POST /api/v1/notifications/whatsapp/absent response (API-071)."""
+
+    notification_id: UUID
+    attendance_id: UUID
+    student_id: UUID
+    status: Literal["sent", "failed"]
+    provider_message_id: str | None = None
+    recipient_last4: str
+    error_code: str | None = None
+
+
+class WhatsAppAbsentBatchSendRequest(BaseModel):
+    """POST /api/v1/notifications/whatsapp/absent/batch payload (API-072)."""
+
+    batch_id: UUID
+    idempotency_key: str = Field(min_length=1, max_length=80, pattern=NON_WHITESPACE_REGEX)
+    student_ids: list[UUID] | None = None
+    confirm_resend_manual: bool = False
+
+    @model_validator(mode="after")
+    def strip_key(self) -> "WhatsAppAbsentBatchSendRequest":
+        self.idempotency_key = self.idempotency_key.strip()
+        return self
+
+
+class WhatsAppAbsentBatchResultItem(BaseModel):
+    """Per-student outcome item in POST /api/v1/notifications/whatsapp/absent/batch (API-072)."""
+
+    student_id: UUID
+    student_code: str
+    status: Literal["sent", "skipped", "failed"]
+    reason: str | None = None
+    notification_id: UUID | None = None
+
+
+class WhatsAppAbsentBatchSendResponse(BaseModel):
+    """POST /api/v1/notifications/whatsapp/absent/batch response (API-072)."""
+
+    total_eligible: int
+    sent_count: int
+    skipped_count: int
+    failed_count: int
+    remaining_count: int
+    circuit_breaker_tripped: bool
+    results: list[WhatsAppAbsentBatchResultItem]
