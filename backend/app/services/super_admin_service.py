@@ -119,6 +119,7 @@ async def list_super_admin_institutes(
             plan_status=inst.plan_status,
             trial_ends_at=inst.trial_ends_at,
             is_active=inst.is_active,
+            institute_type=inst.institute_type,
             active_student_count=int(stu_cnt),
             staff_user_count=int(staff_cnt),
             total_receipt_count=int(rcpt_cnt),

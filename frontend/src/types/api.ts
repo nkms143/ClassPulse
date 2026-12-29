@@ -677,7 +677,7 @@ export interface VerifyInstituteRegistrationResponse {
 export interface SuperAdminInstituteItem {
   id: string;
   institute_name: string;
-  institute_type?: InstituteType;
+  institute_type: InstituteType;
   phone: string;
   whatsapp_contact_url: string;
   plan_status: PlanStatus;

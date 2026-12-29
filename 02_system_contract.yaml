@@ -3331,6 +3331,7 @@ api_endpoints:
             plan_status: "string ('Trial' | 'Active' | 'Suspended')"
             trial_ends_at: "string (ISO-8601 datetime) | null"
             is_active: "boolean"
+            institute_type: "string ('tuition' | 'school')"
             active_student_count: "integer"
             staff_user_count: "integer"
             total_receipt_count: "integer"
