@@ -18,15 +18,23 @@ from app.schemas.notification import (
     WhatsAppAbsentBatchSendResponse,
     WhatsAppAbsentSendRequest,
     WhatsAppAbsentSendResponse,
+    WhatsAppExamSummaryResponse,
     WhatsAppFeeReceiptSendRequest,
     WhatsAppFeeReceiptSendResponse,
+    WhatsAppMarksBatchSendRequest,
+    WhatsAppMarksBatchSendResponse,
+    WhatsAppMarksSendRequest,
+    WhatsAppMarksSendResponse,
 )
 from app.services.notification_service import (
+    get_exam_whatsapp_summary,
     handle_msg91_webhook,
     list_whatsapp_notifications,
     send_absent_whatsapp,
     send_absent_whatsapp_batch,
     send_fee_receipt_whatsapp,
+    send_marks_whatsapp,
+    send_marks_whatsapp_batch,
 )
 
 router = APIRouter(tags=["Notifications"])
@@ -64,6 +72,59 @@ async def post_whatsapp_absent_batch(
     return await send_absent_whatsapp_batch(
         current_user=current_user,
         payload=payload,
+    )
+
+
+@router.post(
+    "/notifications/whatsapp/marks",
+    response_model=WhatsAppMarksSendResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_whatsapp_marks(
+    payload: WhatsAppMarksSendRequest,
+    response: Response,
+    current_user: User = Depends(require_roles("admin")),
+) -> WhatsAppMarksSendResponse:
+    """Send 1 text-only approved marks_secured MSG91 WhatsApp message (REQ-030, API-073)."""
+    result, http_status = await send_marks_whatsapp(
+        current_user=current_user,
+        payload=payload,
+    )
+    response.status_code = http_status
+    return result
+
+
+@router.post(
+    "/notifications/whatsapp/marks/batch",
+    response_model=WhatsAppMarksBatchSendResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def post_whatsapp_marks_batch(
+    payload: WhatsAppMarksBatchSendRequest,
+    current_user: User = Depends(require_roles("admin")),
+) -> WhatsAppMarksBatchSendResponse:
+    """Send automated marks_secured WhatsApp messages for a Completed exam in slices of 50 (REQ-030, API-074)."""
+    return await send_marks_whatsapp_batch(
+        current_user=current_user,
+        payload=payload,
+    )
+
+
+@router.get(
+    "/notifications/whatsapp/exams/{exam_id}/summary",
+    response_model=WhatsAppExamSummaryResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_whatsapp_exam_summary(
+    exam_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+) -> WhatsAppExamSummaryResponse:
+    """Return exam completion status and WhatsApp marks_secured send summary (REQ-030, API-078)."""
+    return await get_exam_whatsapp_summary(
+        db,
+        current_user=current_user,
+        exam_id=exam_id,
     )
 
 

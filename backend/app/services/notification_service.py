@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,8 @@ from app.core.utils import IST, today_ist
 from app.models.attendance import Attendance
 from app.models.audit_log import AuditLog
 from app.models.batch import Batch
+from app.models.exam import Exam
+from app.models.exam_score import ExamScore
 from app.models.fee_head import FeeHead
 from app.models.fee_receipt import FeeReceipt
 from app.models.institute import Institute
@@ -31,6 +33,7 @@ from app.models.notification_log import NotificationLog
 from app.models.student import Student
 from app.models.user import User
 from app.schemas.notification import (
+    ExamNotificationByStatus,
     Msg91WebhookResponse,
     NotificationLogListItem,
     NotificationLogListResponse,
@@ -39,16 +42,24 @@ from app.schemas.notification import (
     WhatsAppAbsentBatchSendResponse,
     WhatsAppAbsentSendRequest,
     WhatsAppAbsentSendResponse,
+    WhatsAppExamSummaryResponse,
     WhatsAppFeeReceiptSendRequest,
     WhatsAppFeeReceiptSendResponse,
+    WhatsAppMarksBatchResultItem,
+    WhatsAppMarksBatchSendRequest,
+    WhatsAppMarksBatchSendResponse,
+    WhatsAppMarksSendRequest,
+    WhatsAppMarksSendResponse,
 )
 from app.services.whatsapp_service import (
     Msg91SendResult,
+    format_source_result_text,
     get_msg91_client,
     is_whatsapp_automation_allowed,
     normalize_recipient_e164_digits,
     render_absent_inform_variables,
     render_fee_receipt_variables,
+    render_marks_secured_variables,
     scrub_phone_numbers,
 )
 
@@ -1378,4 +1389,904 @@ async def send_absent_whatsapp_batch(
         remaining_count=remaining_count,
         circuit_breaker_tripped=circuit_breaker_tripped,
         results=results,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Slice 2c: Automated marks_secured (API-073, API-074) & Exam summary (API-078)
+# ---------------------------------------------------------------------------
+
+_ACCEPTED_STATUSES: frozenset[str] = frozenset({"sent", "delivered", "read"})
+
+
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+async def _compute_exam_completion_state(
+    db: AsyncSession,
+    *,
+    institute_id: UUID,
+    exam: Exam,
+) -> tuple[list[Student], dict[UUID, ExamScore], dict[UUID, str], int, bool]:
+    """Load marks-grid roster (Active in exam.batch_id, NO enrollment_date filter),
+    scores, attendance statuses on exam_date, and compute (pending_score_count, is_completed).
+    """
+    roster_res = await db.execute(
+        select(Student)
+        .where(
+            Student.institute_id == institute_id,
+            Student.batch_id == exam.batch_id,
+            Student.status == "Active",
+        )
+        .order_by(Student.student_code.asc(), Student.id.asc())
+    )
+    roster = list(roster_res.scalars().all())
+    roster_ids = [s.id for s in roster]
+
+    scores_by_student: dict[UUID, ExamScore] = {}
+    att_status_by_student: dict[UUID, str] = {}
+
+    if roster_ids:
+        score_res = await db.execute(
+            select(ExamScore).where(
+                ExamScore.institute_id == institute_id,
+                ExamScore.exam_id == exam.id,
+                ExamScore.student_id.in_(roster_ids),
+            )
+        )
+        for sc in score_res.scalars().all():
+            scores_by_student[sc.student_id] = sc
+
+        att_res = await db.execute(
+            select(Attendance).where(
+                Attendance.institute_id == institute_id,
+                Attendance.batch_id == exam.batch_id,
+                Attendance.attendance_date == exam.exam_date,
+                Attendance.student_id.in_(roster_ids),
+            )
+        )
+        for att in att_res.scalars().all():
+            att_status_by_student[att.student_id] = att.status
+
+    pending_score_count = 0
+    for stu in roster:
+        att_status = att_status_by_student.get(stu.id)
+        sc = scores_by_student.get(stu.id)
+        if att_status == "Absent":
+            # Attendance-absent does NOT count as pending (even without score row).
+            continue
+        if sc is None or (sc.marks_obtained is None and not sc.is_absent):
+            pending_score_count += 1
+
+    is_completed = pending_score_count == 0
+    return roster, scores_by_student, att_status_by_student, pending_score_count, is_completed
+
+
+def _latest_row_for_student(rows: list[NotificationLog]) -> NotificationLog | None:
+    if not rows:
+        return None
+    return max(
+        rows,
+        key=lambda r: (r.version, r.attempt_no, r.created_at),
+    )
+
+
+def _latest_accepted_for_student(rows: list[NotificationLog]) -> NotificationLog | None:
+    accepted = [r for r in rows if r.status in _ACCEPTED_STATUSES]
+    if not accepted:
+        return None
+    return max(
+        accepted,
+        key=lambda r: (r.version, r.attempt_no, r.created_at),
+    )
+
+
+def _can_resend_new_version(
+    *,
+    latest_accepted: NotificationLog,
+    score_updated_at: datetime,
+    current_result_text: str,
+) -> bool:
+    prev_ts = _ensure_utc(latest_accepted.source_score_updated_at)
+    cur_ts = _ensure_utc(score_updated_at)
+    if prev_ts is None or cur_ts is None:
+        return False
+    return cur_ts > prev_ts and current_result_text != (latest_accepted.source_result_text or "")
+
+
+def _build_marks_send_response(notif: NotificationLog) -> WhatsAppMarksSendResponse:
+    if notif.status == "queued":
+        raise AppException(
+            status_code=409,
+            error_code="NOTIFICATION_IN_PROGRESS",
+            detail="A notification with this idempotency_key is still queued and in progress.",
+        )
+    resp_status = "failed" if notif.status == "failed" else "sent"
+    if notif.exam_id is None:
+        raise AppException(
+            status_code=500,
+            error_code="INVALID_NOTIFICATION_STATE",
+            detail="Marks notification log is missing exam_id.",
+        )
+    return WhatsAppMarksSendResponse(
+        notification_id=notif.id,
+        exam_id=notif.exam_id,
+        student_id=notif.student_id,
+        version=notif.version,
+        status=resp_status,
+        provider_message_id=notif.provider_message_id,
+        recipient_last4=notif.recipient_last4,
+        error_code=notif.error_code,
+    )
+
+
+async def send_marks_whatsapp(
+    *,
+    current_user: User,
+    payload: WhatsAppMarksSendRequest,
+    session_factory: SessionFactory | None = None,
+) -> tuple[WhatsAppMarksSendResponse, int]:
+    """Send 1 text-only approved marks_secured MSG91 notification (API-073, REQ-030).
+
+    Execution order:
+      1. Feature flag/allowlist (403 WHATSAPP_AUTOMATION_DISABLED)
+      2. Exam exists (404)
+      3. Exam completion check (422 EXAM_NOT_COMPLETE)
+      4. Student roster/score checks (404) & eligibility checks
+      5. Under Student row lock: active/accepted resend gate & versioning -> manual alert_sent guard
+      6. 3-step TX 1 -> HTTP (8s, strict acceptance) -> TX 2 Core UPDATE (no updated_at bump)
+    """
+    settings = get_settings()
+    institute_id = current_user.institute_id
+    if institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
+
+    if not is_whatsapp_automation_allowed(institute_id, settings):
+        raise AppException(
+            status_code=403,
+            error_code="WHATSAPP_AUTOMATION_DISABLED",
+            detail="WhatsApp automation is disabled for this institute.",
+        )
+
+    sf = session_factory or get_session_factory()
+    template_name = (settings.MSG91_TEMPLATE_MARKS_SECURED or "marks_secured").strip()
+    now_tx1 = _now_utc()
+
+    # --- TX 1: Validate exam completion FIRST, then student/score/versioning under Student lock ---
+    async with sf() as db1:
+        exam_res = await db1.execute(
+            select(Exam).where(Exam.id == payload.exam_id, Exam.institute_id == institute_id)
+        )
+        exam = exam_res.scalar_one_or_none()
+        if exam is None:
+            raise AppException(
+                status_code=404,
+                error_code="EXAM_NOT_FOUND",
+                detail="Exam not found.",
+            )
+
+        roster, scores_by_student, att_status_by_student, pending_count, is_completed = (
+            await _compute_exam_completion_state(db1, institute_id=institute_id, exam=exam)
+        )
+        if not is_completed:
+            raise AppException(
+                status_code=422,
+                error_code="EXAM_NOT_COMPLETE",
+                detail=f"Complete the test first ({pending_count} pending score(s)).",
+            )
+
+        roster_ids = {s.id for s in roster}
+        if payload.student_id not in roster_ids:
+            raise AppException(
+                status_code=404,
+                error_code="STUDENT_NOT_FOUND",
+                detail="Student not found on this exam roster.",
+            )
+
+        # Lock Student row before checking versioning / idempotency / active dedupe
+        stu_res = await db1.execute(
+            select(Student)
+            .where(Student.id == payload.student_id, Student.institute_id == institute_id)
+            .with_for_update()
+        )
+        student = stu_res.scalar_one_or_none()
+        if student is None:
+            raise AppException(
+                status_code=404,
+                error_code="STUDENT_NOT_FOUND",
+                detail="Student not found.",
+            )
+        if student.status != "Active":
+            raise AppException(
+                status_code=400,
+                error_code="STUDENT_INACTIVE",
+                detail="Cannot send WhatsApp marks alert for an inactive student.",
+            )
+
+        score = scores_by_student.get(student.id)
+        if score is None:
+            raise AppException(
+                status_code=404,
+                error_code="EXAM_SCORE_NOT_FOUND",
+                detail="Exam score not found for this student.",
+            )
+
+        att_status = att_status_by_student.get(student.id)
+        if att_status == "Absent" and score.is_absent and not payload.include_attendance_absent:
+            raise AppException(
+                status_code=400,
+                error_code="STUDENT_ATTENDANCE_ABSENT",
+                detail="Student was marked Absent in attendance and exam. Pass include_attendance_absent=true to send.",
+            )
+
+        current_result_text = format_source_result_text(
+            is_absent=score.is_absent,
+            marks_obtained=score.marks_obtained,
+            max_marks=exam.max_marks,
+        )
+        score_updated_at = _ensure_utc(score.updated_at) or now_tx1
+
+        # Idempotency replay check first
+        idem_res = await db1.execute(
+            select(NotificationLog).where(
+                NotificationLog.institute_id == institute_id,
+                NotificationLog.idempotency_key == payload.idempotency_key,
+            )
+        )
+        existing_idem = idem_res.scalar_one_or_none()
+        if existing_idem is not None:
+            if existing_idem.exam_id != exam.id or existing_idem.student_id != student.id:
+                raise AppException(
+                    status_code=409,
+                    error_code="IDEMPOTENCY_CONFLICT",
+                    detail="idempotency_key was already used for a different notification target.",
+                )
+            if _is_stale_queued(existing_idem, now_tx1):
+                _mark_stale_queued_failed(existing_idem, now_tx1)
+                await db1.commit()
+                return _build_marks_send_response(existing_idem), 200
+            return _build_marks_send_response(existing_idem), 200
+
+        # Load all prior marks_secured rows for this (exam, student)
+        prior_res = await db1.execute(
+            select(NotificationLog).where(
+                NotificationLog.institute_id == institute_id,
+                NotificationLog.exam_id == exam.id,
+                NotificationLog.student_id == student.id,
+                NotificationLog.template_type == "marks_secured",
+            )
+        )
+        prior_rows = list(prior_res.scalars().all())
+
+        # Check fresh/stale 'queued' BEFORE manual alert_sent guard
+        stale_expired = False
+        for pr in prior_rows:
+            if pr.status == "queued":
+                if _is_stale_queued(pr, now_tx1):
+                    _mark_stale_queued_failed(pr, now_tx1)
+                    stale_expired = True
+                else:
+                    raise AppException(
+                        status_code=409,
+                        error_code="NOTIFICATION_IN_PROGRESS",
+                        detail="A marks_secured notification is already queued for this student and exam.",
+                    )
+        if stale_expired:
+            await db1.flush()
+
+        latest_accepted = _latest_accepted_for_student(prior_rows)
+        if latest_accepted is not None:
+            if not _can_resend_new_version(
+                latest_accepted=latest_accepted,
+                score_updated_at=score_updated_at,
+                current_result_text=current_result_text,
+            ):
+                raise AppException(
+                    status_code=409,
+                    error_code="NOTIFICATION_ALREADY_SENT",
+                    detail="An accepted marks_secured notification already exists for this unchanged score.",
+                )
+            version = latest_accepted.version + 1
+            same_ver = [r for r in prior_rows if r.version == version]
+            attempt_no = (max(r.attempt_no for r in same_ver) + 1) if same_ver else 1
+        else:
+            # First accepted send does not exist yet: failed attempts NEVER bump the version!
+            if prior_rows:
+                version = max(r.version for r in prior_rows)
+                same_ver = [r for r in prior_rows if r.version == version]
+                attempt_no = max(r.attempt_no for r in same_ver) + 1
+            else:
+                version = 1
+                attempt_no = 1
+
+        # Manual alert_sent guard runs AFTER automated queued/sent/version check
+        if score.alert_sent and latest_accepted is None and not payload.confirm_resend_manual:
+            raise AppException(
+                status_code=409,
+                error_code="MANUAL_ALERT_ALREADY_SENT",
+                detail="A marks alert was already sent manually for this score. Set confirm_resend_manual=true to resend.",
+            )
+
+        if not student.whatsapp_opt_in:
+            raise AppException(
+                status_code=422,
+                error_code="WHATSAPP_OPT_IN_REQUIRED",
+                detail="Parent WhatsApp opt-in consent is required before sending automated marks alerts.",
+            )
+
+        inst_res = await db1.execute(select(Institute).where(Institute.id == institute_id))
+        institute = inst_res.scalar_one_or_none()
+        institute_name = institute.institute_name if institute is not None else "ClassPulse"
+
+        context_key = f"exam:{exam.id}:v{version}"
+        parent_name = student.parent_name
+        student_name = student.full_name
+        parent_whatsapp = student.parent_whatsapp
+        recipient_last4 = student.parent_whatsapp[-4:]
+        exam_name = exam.exam_name
+        exam_date = exam.exam_date
+        exam_id_val = exam.id
+        stu_id_val = student.id
+        score_id_val = score.id
+
+        notif = NotificationLog(
+            institute_id=institute_id,
+            student_id=stu_id_val,
+            exam_id=exam_id_val,
+            channel="whatsapp",
+            provider="msg91",
+            template_type="marks_secured",
+            template_name=template_name,
+            context_key=context_key,
+            version=version,
+            source_score_updated_at=score_updated_at,
+            source_result_text=current_result_text,
+            idempotency_key=payload.idempotency_key,
+            recipient_last4=recipient_last4,
+            status="queued",
+            attempt_no=attempt_no,
+            queued_at=now_tx1,
+            created_by=current_user.id,
+            created_at=now_tx1,
+            updated_at=now_tx1,
+        )
+        db1.add(notif)
+        try:
+            await db1.commit()
+            await db1.refresh(notif)
+            notif_id = notif.id
+        except IntegrityError as exc:
+            await db1.rollback()
+            err_text = str(exc.orig or exc)
+            if "uq_notification_logs_inst_idem" in err_text:
+                replay_res = await db1.execute(
+                    select(NotificationLog).where(
+                        NotificationLog.institute_id == institute_id,
+                        NotificationLog.idempotency_key == payload.idempotency_key,
+                    )
+                )
+                replay_row = replay_res.scalar_one_or_none()
+                if replay_row is not None and replay_row.exam_id == exam_id_val and replay_row.student_id == stu_id_val:
+                    return _build_marks_send_response(replay_row), 200
+                raise AppException(
+                    status_code=409,
+                    error_code="IDEMPOTENCY_CONFLICT",
+                    detail="idempotency_key was already used for a different notification target.",
+                ) from exc
+            raise AppException(
+                status_code=409,
+                error_code="NOTIFICATION_ALREADY_SENT",
+                detail="An active or sent marks_secured notification already exists for this version.",
+            ) from exc
+
+    # --- Step 2: Render & send HTTP call with NO DB session/connection open ---
+    variables = render_marks_secured_variables(
+        parent_name=parent_name,
+        exam_name=exam_name,
+        exam_date=exam_date,
+        student_name=student_name,
+        source_result_text=current_result_text,
+        institute_name=institute_name,
+    )
+
+    client = get_msg91_client()
+    if client is None:
+        send_result = Msg91SendResult(
+            accepted=False,
+            error_code="PROVIDER_NOT_CONFIGURED",
+            error_message="MSG91 client credentials are not configured.",
+        )
+    else:
+        try:
+            to_digits = normalize_recipient_e164_digits(parent_whatsapp)
+            send_result = await client.send_template(
+                to_number_digits=to_digits,
+                template_name=template_name,
+                language_code=settings.MSG91_TEMPLATE_LANG,
+                variables=variables,
+            )
+        except Exception as exc:
+            logger.error(
+                "Unexpected error during MSG91 send template=%s exc=%s",
+                template_name,
+                type(exc).__name__,
+            )
+            send_result = Msg91SendResult(
+                accepted=False,
+                error_code="PROVIDER_UNEXPECTED_ERROR",
+                error_message="Unexpected error while dispatching notification.",
+            )
+
+    # --- TX 2: Fresh AsyncSession to update notification_logs, Core UPDATE exam_scores (NO updated_at bump), audit_logs ---
+    now_tx2 = _now_utc()
+    async with sf() as db2:
+        notif_res = await db2.execute(
+            select(NotificationLog).where(
+                NotificationLog.id == notif_id,
+                NotificationLog.institute_id == institute_id,
+            )
+        )
+        notif_row = notif_res.scalar_one()
+        notif_row.updated_at = now_tx2
+        if send_result.accepted:
+            notif_row.status = "sent"
+            notif_row.provider_message_id = send_result.provider_message_id
+            notif_row.sent_at = now_tx2
+            notif_row.error_code = None
+            notif_row.error_message = None
+
+            # SQLAlchemy Core UPDATE: intentionally does NOT set/bump exam_scores.updated_at!
+            await db2.execute(
+                update(ExamScore)
+                .where(
+                    ExamScore.id == score_id_val,
+                    ExamScore.institute_id == institute_id,
+                )
+                .values(
+                    alert_sent=True,
+                    alert_sent_at=now_tx2,
+                    updated_by=current_user.id,
+                )
+            )
+        else:
+            notif_row.status = "failed"
+            notif_row.error_code = (
+                scrub_phone_numbers(send_result.error_code) or "PROVIDER_FAILURE"
+            )[:64]
+            notif_row.error_message = scrub_phone_numbers(send_result.error_message)
+            notif_row.failed_at = now_tx2
+
+        audit = AuditLog(
+            institute_id=institute_id,
+            actor_user_id=current_user.id,
+            actor_role=current_user.role,
+            entity_type="notification",
+            entity_id=notif_row.id,
+            action="NOTIFICATION_SEND",
+            reason=f"marks_secured:{notif_row.status}",
+            metadata_json={
+                "template_type": "marks_secured",
+                "context_key": context_key,
+                "version": version,
+                "recipient_last4": recipient_last4,
+                "status": notif_row.status,
+                "confirm_resend_manual": payload.confirm_resend_manual,
+                "error_code": notif_row.error_code,
+            },
+            created_by=current_user.id,
+            updated_by=current_user.id,
+        )
+        db2.add(audit)
+        await db2.commit()
+        await db2.refresh(notif_row)
+        resp = _build_marks_send_response(notif_row)
+
+    return resp, 201
+
+
+async def send_marks_whatsapp_batch(
+    *,
+    current_user: User,
+    payload: WhatsAppMarksBatchSendRequest,
+    session_factory: SessionFactory | None = None,
+) -> WhatsAppMarksBatchSendResponse:
+    """Batch send automated marks_secured notifications for a Completed exam (API-074, EDGE-058, EDGE-059)."""
+    settings = get_settings()
+    institute_id = current_user.institute_id
+    if institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
+
+    if not is_whatsapp_automation_allowed(institute_id, settings):
+        raise AppException(
+            status_code=403,
+            error_code="WHATSAPP_AUTOMATION_DISABLED",
+            detail="WhatsApp automation is disabled for this institute.",
+        )
+
+    sf = session_factory or get_session_factory()
+    now_check = _now_utc()
+
+    async with sf() as db_init:
+        exam_res = await db_init.execute(
+            select(Exam).where(Exam.id == payload.exam_id, Exam.institute_id == institute_id)
+        )
+        exam = exam_res.scalar_one_or_none()
+        if exam is None:
+            raise AppException(
+                status_code=404,
+                error_code="EXAM_NOT_FOUND",
+                detail="Exam not found.",
+            )
+
+        roster, scores_by_student, att_status_by_student, pending_count, is_completed = (
+            await _compute_exam_completion_state(db_init, institute_id=institute_id, exam=exam)
+        )
+        # Exam-level completion check runs FIRST (including subsets and retry_failed_only)
+        if not is_completed:
+            raise AppException(
+                status_code=422,
+                error_code="EXAM_NOT_COMPLETE",
+                detail=f"Complete the test first ({pending_count} pending score(s)).",
+            )
+
+        if payload.student_ids is not None:
+            allowed_ids = set(payload.student_ids)
+            if not allowed_ids:
+                return WhatsAppMarksBatchSendResponse(
+                    total_eligible=0,
+                    sent_count=0,
+                    skipped_count=0,
+                    failed_count=0,
+                    remaining_count=0,
+                    circuit_breaker_tripped=False,
+                    results=[],
+                )
+            roster = [s for s in roster if s.id in allowed_ids]
+
+        all_nl_res = await db_init.execute(
+            select(NotificationLog).where(
+                NotificationLog.institute_id == institute_id,
+                NotificationLog.exam_id == exam.id,
+                NotificationLog.template_type == "marks_secured",
+            )
+        )
+        rows_by_student: dict[UUID, list[NotificationLog]] = {}
+        attempted_by_idem: dict[str, NotificationLog] = {}
+        for nl in all_nl_res.scalars().all():
+            rows_by_student.setdefault(nl.student_id, []).append(nl)
+            if not _is_stale_queued(nl, now_check):
+                attempted_by_idem[nl.idempotency_key] = nl
+
+        max_marks = exam.max_marks
+
+    results: list[WhatsAppMarksBatchResultItem] = []
+    sendable: list[tuple[UUID, str]] = []  # (student_id, student_code)
+    skipped_count = 0
+    total_eligible = 0
+
+    for stu in roster:
+        sc = scores_by_student.get(stu.id)
+        stu_rows = rows_by_student.get(stu.id, [])
+        latest_row = _latest_row_for_student(stu_rows)
+        latest_accepted = _latest_accepted_for_student(stu_rows)
+        att_status = att_status_by_student.get(stu.id)
+
+        if payload.retry_failed_only:
+            if latest_row is None or latest_row.status != "failed":
+                continue
+
+        total_eligible += 1
+        derived_key = f"{payload.idempotency_key}:{stu.id}"
+        existing_idem = attempted_by_idem.get(derived_key)
+
+        fresh_queued = next(
+            (r for r in stu_rows if r.status == "queued" and not _is_stale_queued(r, now_check)),
+            None,
+        )
+        if fresh_queued is not None:
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="IN_PROGRESS",
+                    notification_id=fresh_queued.id,
+                )
+            )
+            continue
+
+        if existing_idem is not None:
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="ALREADY_ATTEMPTED_WITH_KEY",
+                    notification_id=existing_idem.id,
+                )
+            )
+            continue
+
+        if sc is None:
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="EXAM_SCORE_NOT_FOUND",
+                    notification_id=None,
+                )
+            )
+            continue
+
+        if att_status == "Absent" and sc.is_absent and not payload.include_attendance_absent:
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="STUDENT_ATTENDANCE_ABSENT",
+                    notification_id=None,
+                )
+            )
+            continue
+
+        current_result_text = format_source_result_text(
+            is_absent=sc.is_absent,
+            marks_obtained=sc.marks_obtained,
+            max_marks=max_marks,
+        )
+        if latest_accepted is not None and not _can_resend_new_version(
+            latest_accepted=latest_accepted,
+            score_updated_at=_ensure_utc(sc.updated_at) or now_check,
+            current_result_text=current_result_text,
+        ):
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="ALREADY_SENT",
+                    notification_id=latest_accepted.id,
+                )
+            )
+            continue
+
+        if sc.alert_sent and latest_accepted is None and not payload.confirm_resend_manual:
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="MANUAL_ALERT_ALREADY_SENT",
+                    notification_id=None,
+                )
+            )
+            continue
+
+        if not stu.whatsapp_opt_in:
+            skipped_count += 1
+            results.append(
+                WhatsAppMarksBatchResultItem(
+                    student_id=stu.id,
+                    student_code=stu.student_code,
+                    status="skipped",
+                    reason="WHATSAPP_OPT_IN_REQUIRED",
+                    notification_id=None,
+                )
+            )
+            continue
+
+        sendable.append((stu.id, stu.student_code))
+
+    sliced = sendable[:BATCH_MAX_SENDABLE]
+    deferred_count = max(0, len(sendable) - len(sliced))
+
+    sem = asyncio.Semaphore(BATCH_CONCURRENCY)
+    cb_lock = asyncio.Lock()
+    consecutive_failures = 0
+    circuit_breaker_tripped = False
+    unattempted_count = 0
+    sent_count = 0
+    failed_count = 0
+    send_results: list[WhatsAppMarksBatchResultItem] = []
+
+    async def _dispatch_one(stu_id: UUID, stu_code: str) -> None:
+        nonlocal consecutive_failures, circuit_breaker_tripped, unattempted_count
+        nonlocal sent_count, failed_count, skipped_count
+
+        async with sem:
+            async with cb_lock:
+                if circuit_breaker_tripped:
+                    unattempted_count += 1
+                    return
+
+            derived_idem_key = f"{payload.idempotency_key}:{stu_id}"
+            try:
+                single_resp, _code = await send_marks_whatsapp(
+                    current_user=current_user,
+                    payload=WhatsAppMarksSendRequest(
+                        exam_id=payload.exam_id,
+                        student_id=stu_id,
+                        idempotency_key=derived_idem_key,
+                        include_attendance_absent=payload.include_attendance_absent,
+                        confirm_resend_manual=payload.confirm_resend_manual,
+                    ),
+                    session_factory=sf,
+                )
+            except AppException as exc:
+                async with cb_lock:
+                    skipped_count += 1
+                    send_results.append(
+                        WhatsAppMarksBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="skipped",
+                            reason=exc.error_code,
+                            notification_id=None,
+                        )
+                    )
+                return
+            except Exception as exc:
+                logger.error(
+                    "Unexpected batch error template=marks_secured exc=%s",
+                    type(exc).__name__,
+                )
+                async with cb_lock:
+                    failed_count += 1
+                    send_results.append(
+                        WhatsAppMarksBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="failed",
+                            reason="INTERNAL_ERROR",
+                            notification_id=None,
+                        )
+                    )
+                return
+
+            async with cb_lock:
+                if single_resp.status == "sent":
+                    sent_count += 1
+                    consecutive_failures = 0
+                    send_results.append(
+                        WhatsAppMarksBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="sent",
+                            reason=None,
+                            notification_id=single_resp.notification_id,
+                        )
+                    )
+                elif single_resp.error_code == "STALE_QUEUED":
+                    skipped_count += 1
+                    send_results.append(
+                        WhatsAppMarksBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="skipped",
+                            reason="STALE_QUEUED",
+                            notification_id=single_resp.notification_id,
+                        )
+                    )
+                else:
+                    failed_count += 1
+                    consecutive_failures += 1
+                    send_results.append(
+                        WhatsAppMarksBatchResultItem(
+                            student_id=stu_id,
+                            student_code=stu_code,
+                            status="failed",
+                            reason=single_resp.error_code or "PROVIDER_FAILURE",
+                            notification_id=single_resp.notification_id,
+                        )
+                    )
+                    if consecutive_failures >= BATCH_CIRCUIT_BREAKER_THRESHOLD:
+                        circuit_breaker_tripped = True
+
+    await asyncio.gather(*(_dispatch_one(s_id, s_code) for s_id, s_code in sliced))
+
+    results.extend(send_results)
+    remaining_count = deferred_count + unattempted_count
+
+    return WhatsAppMarksBatchSendResponse(
+        total_eligible=total_eligible,
+        sent_count=sent_count,
+        skipped_count=skipped_count,
+        failed_count=failed_count,
+        remaining_count=remaining_count,
+        circuit_breaker_tripped=circuit_breaker_tripped,
+        results=results,
+    )
+
+
+async def get_exam_whatsapp_summary(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    exam_id: UUID,
+) -> WhatsAppExamSummaryResponse:
+    """Return exam completion status and WhatsApp marks_secured send summary (API-078, EDGE-058)."""
+    institute_id = current_user.institute_id
+    if institute_id is None:
+        raise AppException(status_code=403, detail="Institute context required.", error_code="FORBIDDEN")
+
+    exam_res = await db.execute(
+        select(Exam).where(Exam.id == exam_id, Exam.institute_id == institute_id)
+    )
+    exam = exam_res.scalar_one_or_none()
+    if exam is None:
+        raise AppException(
+            status_code=404,
+            error_code="EXAM_NOT_FOUND",
+            detail="Exam not found.",
+        )
+
+    roster, scores_by_student, att_status_by_student, pending_count, is_completed = (
+        await _compute_exam_completion_state(db, institute_id=institute_id, exam=exam)
+    )
+
+    nl_res = await db.execute(
+        select(NotificationLog).where(
+            NotificationLog.institute_id == institute_id,
+            NotificationLog.exam_id == exam.id,
+            NotificationLog.template_type == "marks_secured",
+        )
+    )
+    all_rows = list(nl_res.scalars().all())
+    rows_by_student: dict[UUID, list[NotificationLog]] = {}
+    for nl in all_rows:
+        rows_by_student.setdefault(nl.student_id, []).append(nl)
+
+    sent_student_ids: set[UUID] = set()
+    last_sent_at: datetime | None = None
+    for nl in all_rows:
+        if nl.status in _ACCEPTED_STATUSES:
+            sent_student_ids.add(nl.student_id)
+            if nl.sent_at is not None:
+                if last_sent_at is None or nl.sent_at > last_sent_at:
+                    last_sent_at = nl.sent_at
+
+    by_status = {"queued": 0, "sent": 0, "delivered": 0, "read": 0, "failed": 0}
+    failed_count = 0
+    for stu_rows in rows_by_student.values():
+        latest = _latest_row_for_student(stu_rows)
+        if latest is None:
+            continue
+        if latest.status in by_status:
+            by_status[latest.status] += 1
+        if latest.status == "failed":
+            failed_count += 1
+
+    skipped_count = 0
+    for stu in roster:
+        sc = scores_by_student.get(stu.id)
+        att_status = att_status_by_student.get(stu.id)
+        is_att_absent_and_exam_absent = (
+            att_status == "Absent" and sc is not None and sc.is_absent
+        )
+        if (not stu.whatsapp_opt_in) or is_att_absent_and_exam_absent:
+            skipped_count += 1
+
+    return WhatsAppExamSummaryResponse(
+        exam_id=exam.id,
+        is_completed=is_completed,
+        pending_score_count=pending_count,
+        total_students=len(roster),
+        sent_count=len(sent_student_ids),
+        failed_count=failed_count,
+        skipped_count=skipped_count,
+        last_sent_at=last_sent_at,
+        by_status=ExamNotificationByStatus(**by_status),
     )

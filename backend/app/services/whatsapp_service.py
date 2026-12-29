@@ -29,6 +29,13 @@ ABSENT_INFORM_TEMPLATE_TEXT = (
     "- Via ClassPulse"
 )
 
+MARKS_SECURED_TEMPLATE_TEXT = (
+    "Dear {{1}}, the result of {{2}} held on {{3}} is now available. "
+    "Result for {{4}}: {{5}}.\n"
+    "{{6}}\n"
+    "- Via ClassPulse"
+)
+
 FEE_RECEIPT_TEMPLATE_TEXT = (
     "Dear {{1}}, we have received a fee payment of Rs. {{2}} for {{3}} on {{4}}. "
     "Covered: {{5}}. Receipt No: {{6}}. Thank you for your payment.\n"
@@ -162,6 +169,89 @@ def render_absent_inform_variables(
         if len(rendered) > MAX_RENDERED_BODY_LEN:
             extra = len(rendered) - MAX_RENDERED_BODY_LEN
             variables["body_3"] = variables["body_3"][: max(0, len(variables["body_3"]) - extra)]
+
+    return variables
+
+
+def format_mark_value(value: Decimal | int | float) -> str:
+    """Format a mark without trailing zeros (e.g. 45.00 -> '45', 45.50 -> '45.5')."""
+    d = value if isinstance(value, Decimal) else Decimal(str(value))
+    normalized = d.normalize()
+    text = format(normalized, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def format_source_result_text(
+    *,
+    is_absent: bool,
+    marks_obtained: Decimal | None,
+    max_marks: Decimal,
+) -> str:
+    """Return canonical source_result_text: '<marks>/<max_marks>' or 'Absent' (max 40 chars)."""
+    if is_absent or marks_obtained is None:
+        return "Absent"
+    return f"{format_mark_value(marks_obtained)}/{format_mark_value(max_marks)}"[:40]
+
+
+def format_marks_body_result(source_result_text: str) -> str:
+    """Build body_5 text from canonical source_result_text."""
+    if source_result_text == "Absent":
+        return "was absent"
+    return f"secured {source_result_text} marks"
+
+
+def substitute_marks_secured_template(variables: dict[str, str]) -> str:
+    """Substitute body_1..body_6 into the exact approved marks_secured template text."""
+    rendered = MARKS_SECURED_TEMPLATE_TEXT
+    for idx in range(1, 7):
+        rendered = rendered.replace(f"{{{{{idx}}}}}", variables[f"body_{idx}"])
+    return rendered
+
+
+def render_marks_secured_variables(
+    *,
+    parent_name: str,
+    exam_name: str,
+    exam_date: date,
+    student_name: str,
+    source_result_text: str,
+    institute_name: str,
+) -> dict[str, str]:
+    """Render approved 6-variable text-only marks_secured template (EDGE-060).
+
+    Template:
+      Dear {{1}}, the result of {{2}} held on {{3}} is now available.
+      Result for {{4}}: {{5}}.
+      {{6}}
+      - Via ClassPulse
+    """
+    variables = {
+        "body_1": sanitize_template_var(parent_name),
+        "body_2": sanitize_template_var(exam_name),
+        "body_3": sanitize_template_var(format_date_dd_mm_yyyy(exam_date)),
+        "body_4": sanitize_template_var(student_name),
+        "body_5": sanitize_template_var(format_marks_body_result(source_result_text)),
+        "body_6": sanitize_template_var(institute_name),
+    }
+
+    rendered = substitute_marks_secured_template(variables)
+    if len(rendered) > MAX_RENDERED_BODY_LEN:
+        for key in ("body_2", "body_4", "body_1", "body_6"):
+            rendered = substitute_marks_secured_template(variables)
+            if len(rendered) <= MAX_RENDERED_BODY_LEN:
+                break
+            overflow = len(rendered) - MAX_RENDERED_BODY_LEN
+            target_len = max(1, len(variables[key]) - overflow)
+            if target_len <= 3:
+                variables[key] = variables[key][:target_len]
+            else:
+                variables[key] = variables[key][: target_len - 3].rstrip(" ,") + "..."
+        rendered = substitute_marks_secured_template(variables)
+        if len(rendered) > MAX_RENDERED_BODY_LEN:
+            extra = len(rendered) - MAX_RENDERED_BODY_LEN
+            variables["body_2"] = variables["body_2"][: max(0, len(variables["body_2"]) - extra)]
 
     return variables
 

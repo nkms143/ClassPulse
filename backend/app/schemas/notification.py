@@ -145,3 +145,93 @@ class WhatsAppAbsentBatchSendResponse(BaseModel):
     remaining_count: int
     circuit_breaker_tripped: bool
     results: list[WhatsAppAbsentBatchResultItem]
+
+
+class WhatsAppMarksSendRequest(BaseModel):
+    """POST /api/v1/notifications/whatsapp/marks payload (API-073)."""
+
+    exam_id: UUID
+    student_id: UUID
+    idempotency_key: str = Field(min_length=1, max_length=128, pattern=NON_WHITESPACE_REGEX)
+    include_attendance_absent: bool = False
+    confirm_resend_manual: bool = False
+
+    @model_validator(mode="after")
+    def strip_key(self) -> "WhatsAppMarksSendRequest":
+        self.idempotency_key = self.idempotency_key.strip()
+        return self
+
+
+class WhatsAppMarksSendResponse(BaseModel):
+    """POST /api/v1/notifications/whatsapp/marks response (API-073)."""
+
+    notification_id: UUID
+    exam_id: UUID
+    student_id: UUID
+    version: int
+    status: Literal["sent", "failed"]
+    provider_message_id: str | None = None
+    recipient_last4: str
+    error_code: str | None = None
+
+
+class WhatsAppMarksBatchSendRequest(BaseModel):
+    """POST /api/v1/notifications/whatsapp/marks/batch payload (API-074)."""
+
+    exam_id: UUID
+    idempotency_key: str = Field(min_length=1, max_length=80, pattern=NON_WHITESPACE_REGEX)
+    student_ids: list[UUID] | None = None
+    include_attendance_absent: bool = False
+    confirm_resend_manual: bool = False
+    retry_failed_only: bool = False
+
+    @model_validator(mode="after")
+    def strip_key(self) -> "WhatsAppMarksBatchSendRequest":
+        self.idempotency_key = self.idempotency_key.strip()
+        return self
+
+
+class WhatsAppMarksBatchResultItem(BaseModel):
+    """Per-student outcome item in POST /api/v1/notifications/whatsapp/marks/batch (API-074)."""
+
+    student_id: UUID
+    student_code: str
+    status: Literal["sent", "skipped", "failed"]
+    reason: str | None = None
+    notification_id: UUID | None = None
+
+
+class WhatsAppMarksBatchSendResponse(BaseModel):
+    """POST /api/v1/notifications/whatsapp/marks/batch response (API-074)."""
+
+    total_eligible: int
+    sent_count: int
+    skipped_count: int
+    failed_count: int
+    remaining_count: int
+    circuit_breaker_tripped: bool
+    results: list[WhatsAppMarksBatchResultItem]
+
+
+class ExamNotificationByStatus(BaseModel):
+    """Per-status latest notification counts for an exam (API-078)."""
+
+    queued: int = 0
+    sent: int = 0
+    delivered: int = 0
+    read: int = 0
+    failed: int = 0
+
+
+class WhatsAppExamSummaryResponse(BaseModel):
+    """GET /api/v1/notifications/whatsapp/exams/{exam_id}/summary response (API-078)."""
+
+    exam_id: UUID
+    is_completed: bool
+    pending_score_count: int
+    total_students: int
+    sent_count: int
+    failed_count: int
+    skipped_count: int
+    last_sent_at: datetime | None = None
+    by_status: ExamNotificationByStatus
