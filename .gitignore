@@ -70,5 +70,6 @@ backups/
 
 # Phase 3 local raw MSG91 captures (contains test phone numbers)
 backend/phase3_capture/
-backend/scripts/phase3/
+
+tsconfig.tsbuildinfo
 
