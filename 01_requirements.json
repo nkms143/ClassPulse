@@ -1974,6 +1974,18 @@
     {
       "id": "OQ-026",
       "question": "External Phase 3 first-live-capture confirmations required before cutover: real MSG91 Webhook (New) field style, `/bulk/` acceptance response `request_id` (UNVERIFIED), and exact Utility opt-out error code/reason string."
+    },
+    {
+      "id": "OQ-027",
+      "question": "Parent replies \"STOP\" are not captured as opt-outs. Live MSG91 inbound text replies carry no eventName/direction/requestId, and no Utility opt-out event was observed. Pilot handling: office switches consent off manually. Decide later: keyword handling of inbound replies, a new opt-out reason (needs a CHECK migration), and whether to subscribe to the Inbound Request event."
+    },
+    {
+      "id": "OQ-028",
+      "question": "Post-pilot automated fee receipt UX. Piece 1 (slice 4c, after 4b): \"Send receipt on WhatsApp\" checkbox on Record Payment and Bulk Payment modals for admin/operator, chaining API-075 after the payment saves; pre-ticked only when whatsapp_automation_enabled is true for the institute and the parent is opted in; payment must be treated as final before the send, so a WhatsApp failure or timeout never causes a duplicate payment. Piece 2 (v3.3): backend-triggered send after payment for every collector, including fee-collecting teachers, never blocking or rolling back the payment, with a short undo window. Piece 3 (v3.3): PDF receipt in the message via a new Meta-approved document-header Utility template and a time-limited signed link (no-store, noindex, dynamic VOID watermark); review how PDFs are generated today and the unauthenticated-route security impact. Plan with per-institute sender numbers in v3.3."
+    },
+    {
+      "id": "OQ-029",
+      "question": "API-076 has no date filter, so the Attendance page reads the latest 100 absent_inform rows and matches by attendance_id. Fine for the pilot; a larger institute needs a date or attendance_id-list filter."
     }
   ],
   "contract_stage_notes": {
