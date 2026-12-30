@@ -1686,6 +1686,8 @@ api_endpoints:
         plan_status: "string ('Trial' | 'Active' | 'Suspended') | null"
         trial_ends_at: "string (ISO-8601 datetime) | null"
         is_active: "boolean"
+        whatsapp_automation_enabled: "boolean (true only when global flag is enabled and institute_id is in pilot allowlist; always false for super_admin or institute_id=null; never exposes allowlist)"
+        whatsapp_operator_receipt_window_days: "integer | null (configured operator receipt send window in IST days when role == 'operator' and whatsapp_automation_enabled is true; null otherwise)"
         created_at: "string (ISO-8601 datetime)"
         updated_at: "string (ISO-8601 datetime)"
     error_responses:
