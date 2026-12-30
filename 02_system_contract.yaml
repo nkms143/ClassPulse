@@ -5028,7 +5028,7 @@ api_endpoints:
           - student_id: "string (uuid)"
             student_code: "string"
             status: "string ('sent' | 'skipped' | 'failed')"
-            reason: "string | null"
+            reason: "string | null (skipped codes: 'IN_PROGRESS', 'STALE_QUEUED', 'ALREADY_ATTEMPTED_WITH_KEY', 'ALREADY_SENT', 'MANUAL_ALERT_ALREADY_SENT', 'WHATSAPP_OPT_IN_REQUIRED', 'EXAM_SCORE_NOT_FOUND', 'STUDENT_ATTENDANCE_ABSENT', 'NOTIFICATION_ALREADY_SENT', 'NOTIFICATION_IN_PROGRESS'; failed codes: 'INTERNAL_ERROR' or provider failure code)"
             notification_id: "string (uuid) | null"
     error_responses:
       401: "Unauthorized."
