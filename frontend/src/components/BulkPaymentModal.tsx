@@ -19,6 +19,7 @@ import {
   studentsApi,
 } from '../api/endpoints';
 import { useAuth } from '../context/AuthContext';
+import { useWhatsAppAutomation } from '../hooks/useWhatsAppAutomation';
 import type {
   BulkFeeReceiptResponse,
   FeeHead,
@@ -36,10 +37,7 @@ import {
 import { formatFeeMonth } from '../utils/dateFormat';
 import { getApiErrorMessage } from '../utils/errors';
 import { formatINR, currentMonthIST, todayIST, YMD_REGEX } from '../utils/format';
-import {
-  makeNotificationIdempotencyKey,
-  WHATSAPP_AUTOMATION_UI_ENABLED,
-} from '../utils/whatsappStatus';
+import { makeNotificationIdempotencyKey } from '../utils/whatsappStatus';
 import { Modal } from './Modal';
 import { useToast } from './Toast';
 import { WhatsAppStatusBadge } from './WhatsAppStatusBadge';
@@ -84,9 +82,10 @@ export function BulkPaymentModal({
   onSuccess: (res: BulkFeeReceiptResponse) => void;
 }) {
   const { hasRole } = useAuth();
+  const { active: waAutomationActive } = useWhatsAppAutomation();
   const canQueryPriorDues = hasRole('admin', 'operator', 'viewer');
   const canSendAutoReceipt =
-    WHATSAPP_AUTOMATION_UI_ENABLED && hasRole('admin', 'operator');
+    waAutomationActive && hasRole('admin', 'operator');
   const { showToast } = useToast();
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const waReceiptIdemRef = useRef<string | null>(null);

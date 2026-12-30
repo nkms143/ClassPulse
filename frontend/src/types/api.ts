@@ -82,6 +82,8 @@ export interface AuthUser {
   plan_status?: PlanStatus | null;
   trial_ends_at?: string | null;
   is_active: boolean;
+  whatsapp_automation_enabled?: boolean;
+  whatsapp_operator_receipt_window_days?: number | null;
   created_at?: string;
   updated_at?: string;
 }

@@ -25,6 +25,7 @@ import {
   studentsApi,
 } from '../api/endpoints';
 import { Modal } from '../components/Modal';
+import { RowActionsMenu } from '../components/RowActionsMenu';
 import { useToast } from '../components/Toast';
 import {
   EmptyState,
@@ -35,6 +36,7 @@ import {
 } from '../components/ViewStates';
 import { WhatsAppStatusBadge } from '../components/WhatsAppStatusBadge';
 import { useAuth } from '../context/AuthContext';
+import { useWhatsAppAutomation } from '../hooks/useWhatsAppAutomation';
 import { formatClassLabel } from '../utils/academicYear';
 import type {
   AttendanceLogItem,
@@ -54,17 +56,16 @@ import {
   todayIST,
   yesterdayIST,
 } from '../utils/format';
-import {
-  makeNotificationIdempotencyKey,
-  WHATSAPP_AUTOMATION_UI_ENABLED,
-} from '../utils/whatsappStatus';
+import { fetchAllStudentsOptInMap } from '../utils/whatsappOptInLookup';
+import { makeNotificationIdempotencyKey } from '../utils/whatsappStatus';
 
 export function AttendancePage() {
   const { user, hasRole } = useAuth();
+  const { active: waAutomationActive } = useWhatsAppAutomation();
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const canMutate = hasRole('admin', 'operator', 'teacher');
-  const canAutoWhatsAppAbsent = WHATSAPP_AUTOMATION_UI_ENABLED && hasRole('admin');
+  const canAutoWhatsAppAbsent = waAutomationActive && hasRole('admin');
 
   const initialTab = searchParams.get('tab') === 'logs' ? 'logs' : 'mark';
   const [activeTab, setActiveTab] = useState<'mark' | 'logs'>(initialTab);
@@ -111,6 +112,9 @@ export function AttendancePage() {
   >({});
   const [notifRefreshing, setNotifRefreshing] = useState(false);
   const [autoDisabledNotice, setAutoDisabledNotice] = useState(false);
+  const [studentOptInMap, setStudentOptInMap] = useState<Map<string, boolean>>(() => new Map());
+  const [optInCapHit, setOptInCapHit] = useState(false);
+  const [demotedManualIds, setDemotedManualIds] = useState<Record<string, boolean>>({});
   const [autoSendingIds, setAutoSendingIds] = useState<Record<string, boolean>>({});
   const autoIdemKeysRef = useRef<Record<string, string>>({});
   const [manualConfirmTarget, setManualConfirmTarget] = useState<{
@@ -477,8 +481,29 @@ export function AttendancePage() {
   useEffect(() => {
     if (canAutoWhatsAppAbsent) {
       void loadAbsentNotificationLogs();
+    } else {
+      setStudentOptInMap(new Map());
+      setOptInCapHit(false);
     }
   }, [canAutoWhatsAppAbsent, loadAbsentNotificationLogs]);
+
+  // Paginated API-011 opt-in lookup ONCE per page load when automation is active (admin only, max 20 pages)
+  useEffect(() => {
+    if (!canAutoWhatsAppAbsent) return;
+    let cancelled = false;
+    void fetchAllStudentsOptInMap()
+      .then(({ optInMap, capHit }) => {
+        if (cancelled) return;
+        setStudentOptInMap(optInMap);
+        setOptInCapHit(capHit);
+      })
+      .catch(() => {
+        // Non-blocking: missing students default to not opted in (manual fallback)
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canAutoWhatsAppAbsent]);
 
   const handleAutoAbsentSend = async (
     attendanceId: string,
@@ -515,6 +540,19 @@ export function AttendancePage() {
       }
       if (err instanceof ApiError && err.status === 403 && err.errorCode === 'WHATSAPP_AUTOMATION_DISABLED') {
         setAutoDisabledNotice(true);
+        setDemotedManualIds((prev) => ({ ...prev, [attendanceId]: true }));
+        showToast(getApiErrorMessage(err, { path: '/api/v1/notifications/whatsapp/absent' }), 'error');
+        return;
+      }
+      if (err instanceof ApiError && err.status === 422 && err.errorCode === 'WHATSAPP_OPT_IN_REQUIRED') {
+        setDemotedManualIds((prev) => ({ ...prev, [attendanceId]: true }));
+        setStudentOptInMap((prev) => {
+          const next = new Map(prev);
+          const studentId = sheet?.students.find((s) => s.attendance_id === attendanceId)?.student_id
+            ?? logs.find((l) => l.id === attendanceId)?.student_id;
+          if (studentId) next.set(studentId, false);
+          return next;
+        });
         showToast(getApiErrorMessage(err, { path: '/api/v1/notifications/whatsapp/absent' }), 'error');
         return;
       }
@@ -950,8 +988,13 @@ export function AttendancePage() {
                         </div>
                       </div>
 
-                      {canAutoWhatsAppAbsent && (autoDisabledNotice || batchError || batchResult) && (
+                      {canAutoWhatsAppAbsent && (autoDisabledNotice || optInCapHit || batchError || batchResult) && (
                         <div className="px-4 py-3 border-b border-slate-200 bg-white space-y-2">
+                          {optInCapHit && (
+                            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                              Opt-in status loaded for the first 2,000 students only; remaining students default to manual WhatsApp.
+                            </p>
+                          )}
                           {autoDisabledNotice && (
                             <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                               Automated WhatsApp is disabled for this institute. Manual WhatsApp links remain available.
@@ -1099,70 +1142,77 @@ export function AttendancePage() {
                                 {canMutate &&
                                   student.is_saved &&
                                   student.status === 'Absent' &&
-                                  student.attendance_id && (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={alertLoadingId === student.attendance_id}
-                                        onClick={() => void handleAbsentAlert(student.attendance_id!)}
-                                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold transition-colors ${
-                                          student.alert_sent
-                                            ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                        }`}
-                                      >
-                                        <MessageCircle className="h-4 w-4" />
-                                        {student.alert_sent ? 'Alert Sent (Resend)' : 'WhatsApp Alert'}
-                                      </button>
-                                      {canAutoWhatsAppAbsent && (() => {
-                                        const notif = notifByAttendanceId[student.attendance_id!];
-                                        const isSending = Boolean(autoSendingIds[student.attendance_id!]);
-                                        const isToday = sheet.attendance_date === todayStr;
-                                        return (
-                                          <div className="inline-flex flex-wrap items-center gap-2">
-                                            {notif ? (
-                                              <WhatsAppStatusBadge
-                                                compact
-                                                status={notif.status}
-                                                errorCode={notif.error_code}
-                                                retrying={isSending}
-                                                onRetry={
-                                                  isToday
-                                                    ? () =>
-                                                        void handleAutoAbsentSend(
-                                                          student.attendance_id!,
-                                                          student.full_name,
-                                                          { isRetry: true },
-                                                        )
-                                                    : undefined
-                                                }
-                                              />
-                                            ) : (
-                                              <button
-                                                type="button"
-                                                disabled={isSending || !isToday}
-                                                title={
-                                                  !isToday
-                                                    ? 'Automated absent alerts can only be sent for today (IST).'
-                                                    : 'Send automated WhatsApp absent alert'
-                                                }
-                                                onClick={() =>
-                                                  void handleAutoAbsentSend(
-                                                    student.attendance_id!,
-                                                    student.full_name,
-                                                  )
-                                                }
-                                                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-                                              >
-                                                <Send className="h-3.5 w-3.5" />
-                                                {isSending ? 'Sending...' : 'Auto Send'}
-                                              </button>
-                                            )}
-                                          </div>
-                                        );
-                                      })()}
-                                    </div>
-                                  )}
+                                  student.attendance_id && (() => {
+                                    const attId = student.attendance_id!;
+                                    const isToday = sheet.attendance_date === todayStr;
+                                    const isOptedIn = studentOptInMap.get(student.student_id) === true;
+                                    const notif = notifByAttendanceId[attId];
+                                    const isSending = Boolean(autoSendingIds[attId]);
+                                    const isDemoted = Boolean(demotedManualIds[attId]) || autoDisabledNotice;
+                                    const showAutoPrimary =
+                                      canAutoWhatsAppAbsent && isToday && isOptedIn && !isDemoted;
+
+                                    if (showAutoPrimary) {
+                                      return (
+                                        <div className="inline-flex flex-wrap items-center gap-2">
+                                          {notif ? (
+                                            <WhatsAppStatusBadge
+                                              compact
+                                              status={notif.status}
+                                              errorCode={notif.error_code}
+                                              retrying={isSending}
+                                              onRetry={() =>
+                                                void handleAutoAbsentSend(attId, student.full_name, {
+                                                  isRetry: true,
+                                                })
+                                              }
+                                            />
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              disabled={isSending}
+                                              onClick={() =>
+                                                void handleAutoAbsentSend(attId, student.full_name)
+                                              }
+                                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                            >
+                                              <Send className="h-4 w-4" />
+                                              {isSending ? 'Sending...' : 'Send Absent WhatsApp'}
+                                            </button>
+                                          )}
+                                          <RowActionsMenu
+                                            label="Send manually"
+                                            disabled={alertLoadingId === attId}
+                                            ariaLabel={`More actions for ${student.full_name}`}
+                                            onSelect={() => void handleAbsentAlert(attId)}
+                                          />
+                                        </div>
+                                      );
+                                    }
+
+                                    return (
+                                      <div className="inline-flex flex-col items-start gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={alertLoadingId === attId}
+                                          onClick={() => void handleAbsentAlert(attId)}
+                                          className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[44px] text-xs sm:text-sm font-semibold transition-colors ${
+                                            student.alert_sent
+                                              ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                          }`}
+                                        >
+                                          <MessageCircle className="h-4 w-4" />
+                                          {student.alert_sent ? 'Alert Sent (Resend)' : 'WhatsApp Alert'}
+                                        </button>
+                                        {canAutoWhatsAppAbsent && isToday && !isOptedIn && !isDemoted && (
+                                          <span className="text-[11px] text-slate-500">
+                                            No WhatsApp consent, manual only
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                               </div>
                             </div>
                           );
@@ -1382,59 +1432,72 @@ export function AttendancePage() {
                             </td>
                             {canMutate && (
                               <td className="py-3 pl-3 text-right">
-                                {row.status === 'Absent' && (
-                                  <div className="inline-flex flex-col items-end gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={alertLoadingId === row.id}
-                                      onClick={() => void handleAbsentAlert(row.id)}
-                                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-                                    >
-                                      <MessageCircle className="h-3.5 w-3.5" />
-                                      {row.alert_sent ? 'Resend' : 'WhatsApp'}
-                                    </button>
-                                    {canAutoWhatsAppAbsent && (() => {
-                                      const notif = notifByAttendanceId[row.id];
-                                      const isSending = Boolean(autoSendingIds[row.id]);
-                                      const isToday = row.attendance_date === todayStr;
-                                      return notif ? (
-                                        <WhatsAppStatusBadge
-                                          compact
-                                          status={notif.status}
-                                          errorCode={notif.error_code}
-                                          retrying={isSending}
-                                          onRetry={
-                                            isToday
-                                              ? () =>
-                                                  void handleAutoAbsentSend(
-                                                    row.id,
-                                                    row.student_name,
-                                                    { isRetry: true },
-                                                  )
-                                              : undefined
-                                          }
+                                {row.status === 'Absent' && (() => {
+                                  const isToday = row.attendance_date === todayStr;
+                                  const isOptedIn = studentOptInMap.get(row.student_id) === true;
+                                  const notif = notifByAttendanceId[row.id];
+                                  const isSending = Boolean(autoSendingIds[row.id]);
+                                  const isDemoted = Boolean(demotedManualIds[row.id]) || autoDisabledNotice;
+                                  const showAutoPrimary =
+                                    canAutoWhatsAppAbsent && isToday && isOptedIn && !isDemoted;
+
+                                  if (showAutoPrimary) {
+                                    return (
+                                      <div className="inline-flex items-center gap-1.5">
+                                        {notif ? (
+                                          <WhatsAppStatusBadge
+                                            compact
+                                            status={notif.status}
+                                            errorCode={notif.error_code}
+                                            retrying={isSending}
+                                            onRetry={() =>
+                                              void handleAutoAbsentSend(row.id, row.student_name, {
+                                                isRetry: true,
+                                              })
+                                            }
+                                          />
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={isSending}
+                                            onClick={() =>
+                                              void handleAutoAbsentSend(row.id, row.student_name)
+                                            }
+                                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 min-h-[38px] text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                          >
+                                            <Send className="h-3.5 w-3.5" />
+                                            {isSending ? 'Sending...' : 'Auto Send'}
+                                          </button>
+                                        )}
+                                        <RowActionsMenu
+                                          label="Send manually"
+                                          disabled={alertLoadingId === row.id}
+                                          ariaLabel={`More actions for ${row.student_name}`}
+                                          onSelect={() => void handleAbsentAlert(row.id)}
                                         />
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          disabled={isSending || !isToday}
-                                          title={
-                                            !isToday
-                                              ? 'Automated absent alerts can only be sent for today (IST).'
-                                              : 'Send automated WhatsApp absent alert'
-                                          }
-                                          onClick={() =>
-                                            void handleAutoAbsentSend(row.id, row.student_name)
-                                          }
-                                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 min-h-[32px] text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-                                        >
-                                          <Send className="h-3 w-3" />
-                                          {isSending ? 'Sending...' : 'Auto Send'}
-                                        </button>
-                                      );
-                                    })()}
-                                  </div>
-                                )}
+                                      </div>
+                                    );
+                                  }
+
+                                  return (
+                                    <div className="inline-flex flex-col items-end gap-0.5">
+                                      <button
+                                        type="button"
+                                        disabled={alertLoadingId === row.id}
+                                        onClick={() => void handleAbsentAlert(row.id)}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 min-h-[38px] text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                      >
+                                        <MessageCircle className="h-3.5 w-3.5" />
+                                        {row.alert_sent ? 'Resend' : 'WhatsApp'}
+                                      </button>
+                                      {canAutoWhatsAppAbsent && isToday && !isOptedIn && !isDemoted && (
+                                        <span className="text-[10px] text-slate-500">
+                                          No WhatsApp consent, manual only
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
                             )}
                           </tr>
@@ -1489,56 +1552,73 @@ export function AttendancePage() {
                           </div>
                         </div>
 
-                        {canMutate && row.status === 'Absent' && (
-                          <div className="space-y-2">
-                            <button
-                              type="button"
-                              disabled={alertLoadingId === row.id}
-                              onClick={() => void handleAbsentAlert(row.id)}
-                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-emerald-700"
-                            >
-                              <MessageCircle className="h-4 w-4" />
-                              {row.alert_sent ? 'Resend Absent Alert' : 'Send WhatsApp Absent Alert'}
-                            </button>
-                            {canAutoWhatsAppAbsent && (() => {
-                              const notif = notifByAttendanceId[row.id];
-                              const isSending = Boolean(autoSendingIds[row.id]);
-                              const isToday = row.attendance_date === todayStr;
-                              return notif ? (
-                                <WhatsAppStatusBadge
-                                  status={notif.status}
-                                  errorCode={notif.error_code}
-                                  retrying={isSending}
-                                  onRetry={
-                                    isToday
-                                      ? () =>
-                                          void handleAutoAbsentSend(row.id, row.student_name, {
-                                            isRetry: true,
-                                          })
-                                      : undefined
-                                  }
+                        {canMutate && row.status === 'Absent' && (() => {
+                          const isToday = row.attendance_date === todayStr;
+                          const isOptedIn = studentOptInMap.get(row.student_id) === true;
+                          const notif = notifByAttendanceId[row.id];
+                          const isSending = Boolean(autoSendingIds[row.id]);
+                          const isDemoted = Boolean(demotedManualIds[row.id]) || autoDisabledNotice;
+                          const showAutoPrimary =
+                            canAutoWhatsAppAbsent && isToday && isOptedIn && !isDemoted;
+
+                          if (showAutoPrimary) {
+                            return (
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 min-w-0">
+                                  {notif ? (
+                                    <WhatsAppStatusBadge
+                                      status={notif.status}
+                                      errorCode={notif.error_code}
+                                      retrying={isSending}
+                                      onRetry={() =>
+                                        void handleAutoAbsentSend(row.id, row.student_name, {
+                                          isRetry: true,
+                                        })
+                                      }
+                                    />
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={isSending}
+                                      onClick={() =>
+                                        void handleAutoAbsentSend(row.id, row.student_name)
+                                      }
+                                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                    >
+                                      <Send className="h-4 w-4" />
+                                      {isSending ? 'Sending...' : 'Send Absent WhatsApp'}
+                                    </button>
+                                  )}
+                                </div>
+                                <RowActionsMenu
+                                  label="Send manually"
+                                  disabled={alertLoadingId === row.id}
+                                  ariaLabel={`More actions for ${row.student_name}`}
+                                  onSelect={() => void handleAbsentAlert(row.id)}
                                 />
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={isSending || !isToday}
-                                  title={
-                                    !isToday
-                                      ? 'Automated absent alerts can only be sent for today (IST).'
-                                      : 'Send automated WhatsApp absent alert'
-                                  }
-                                  onClick={() =>
-                                    void handleAutoAbsentSend(row.id, row.student_name)
-                                  }
-                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 min-h-[44px] text-sm font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-                                >
-                                  <Send className="h-4 w-4" />
-                                  {isSending ? 'Sending...' : 'Auto Send WhatsApp'}
-                                </button>
-                              );
-                            })()}
-                          </div>
-                        )}
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-1">
+                              <button
+                                type="button"
+                                disabled={alertLoadingId === row.id}
+                                onClick={() => void handleAbsentAlert(row.id)}
+                                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 min-h-[44px] text-sm font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <MessageCircle className="h-4 w-4" />
+                                {row.alert_sent ? 'Resend Absent Alert' : 'Send WhatsApp Absent Alert'}
+                              </button>
+                              {canAutoWhatsAppAbsent && isToday && !isOptedIn && !isDemoted && (
+                                <p className="text-[11px] text-slate-500">
+                                  No WhatsApp consent, manual only
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>
