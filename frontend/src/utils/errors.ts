@@ -29,6 +29,42 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
     'This payment request conflicts with a previously recorded receipt for the same submission key. Please refresh the fee ledger before retrying.',
   BACKDATED_OVERRIDE_FORBIDDEN:
     'Backdated student fee overrides before the current IST month are forbidden.',
+  WHATSAPP_AUTOMATION_DISABLED:
+    'Automated WhatsApp messaging is currently disabled for this institute.',
+  WHATSAPP_OPT_IN_REQUIRED:
+    'WhatsApp consent is required before sending automated messages to this parent.',
+  NOTIFICATION_ALREADY_SENT:
+    'An automated WhatsApp message has already been sent for this item.',
+  NOTIFICATION_IN_PROGRESS:
+    'A WhatsApp message is already being sent. Please wait and refresh delivery status.',
+  MANUAL_ALERT_ALREADY_SENT:
+    'A manual WhatsApp alert was already sent for this student. Confirm to resend automatically.',
+  ABSENT_ALERT_DATE_FORBIDDEN:
+    'Automated absent WhatsApp alerts can only be sent for today (IST).',
+  ATTENDANCE_NOT_ABSENT:
+    'Automated absent alerts can only be sent for students marked Absent.',
+  EXAM_NOT_COMPLETE:
+    'All active students must have marks recorded before sending exam results.',
+  OPERATOR_RECEIPT_WINDOW_EXCEEDED:
+    'Operators can only send automated receipt messages within the allowed recent window.',
+  ALL_RECEIPTS_VOIDED:
+    'Cannot send a receipt message because all receipts in this payment group are voided.',
+  USE_PAYMENT_GROUP_KEY:
+    'This receipt belongs to a bulk payment group. Send the consolidated group message instead.',
+  PROVIDER_OPTOUT_OVERRIDE_REQUIRED:
+    'This parent opted out via WhatsApp. An admin must explicitly confirm the override to re-enable consent.',
+  PROVIDER_NOT_CONFIGURED:
+    'WhatsApp provider is not configured. Please contact support.',
+  PROVIDER_UNEXPECTED_ERROR:
+    'WhatsApp provider could not complete the request. Please refresh status before retrying.',
+  STALE_QUEUED:
+    'Previous attempt timed out, safe to retry.',
+  INVALID_NOTIFICATION_STATE:
+    'This notification cannot be retried in its current state. Refresh delivery status to inspect.',
+  STUDENT_INACTIVE:
+    'Automated WhatsApp messages cannot be sent to inactive students.',
+  STUDENT_ATTENDANCE_ABSENT:
+    'This student was marked absent for the exam and cannot receive a score message without confirmation.',
 };
 
 export function isTenantLockoutErrorCode(code?: string): boolean {

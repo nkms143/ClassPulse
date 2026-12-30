@@ -8,10 +8,12 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Send,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
 import {
   feesApi,
+  notificationsApi,
   settingsApi,
   studentFeeOverridesApi,
   studentsApi,
@@ -20,6 +22,7 @@ import { useAuth } from '../context/AuthContext';
 import type {
   BulkFeeReceiptResponse,
   FeeHead,
+  NotificationStatus,
   PaymentMode,
 } from '../types/api';
 import { formatClassLabel } from '../utils/academicYear';
@@ -33,8 +36,13 @@ import {
 import { formatFeeMonth } from '../utils/dateFormat';
 import { getApiErrorMessage } from '../utils/errors';
 import { formatINR, currentMonthIST, todayIST, YMD_REGEX } from '../utils/format';
+import {
+  makeNotificationIdempotencyKey,
+  WHATSAPP_AUTOMATION_UI_ENABLED,
+} from '../utils/whatsappStatus';
 import { Modal } from './Modal';
 import { useToast } from './Toast';
+import { WhatsAppStatusBadge } from './WhatsAppStatusBadge';
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -77,8 +85,19 @@ export function BulkPaymentModal({
 }) {
   const { hasRole } = useAuth();
   const canQueryPriorDues = hasRole('admin', 'operator', 'viewer');
+  const canSendAutoReceipt =
+    WHATSAPP_AUTOMATION_UI_ENABLED && hasRole('admin', 'operator');
   const { showToast } = useToast();
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const waReceiptIdemRef = useRef<string | null>(null);
+
+  const [waReceiptSending, setWaReceiptSending] = useState(false);
+  const [waReceiptStatus, setWaReceiptStatus] = useState<{
+    status: NotificationStatus;
+    errorCode?: string | null;
+    excludedVoidedCount?: number;
+  } | null>(null);
+  const [waReceiptError, setWaReceiptError] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -281,6 +300,9 @@ export function BulkPaymentModal({
 
   useEffect(() => {
     idempotencyRef.current = null;
+    waReceiptIdemRef.current = null;
+    setWaReceiptStatus(null);
+    setWaReceiptError(null);
     if (target) {
       setPaymentMode('UPI');
       setTransactionRefNo('');
@@ -463,6 +485,61 @@ export function BulkPaymentModal({
     }
   };
 
+  const handleSendAutoReceiptWhatsApp = async (isRetry = false) => {
+    if (!canSendAutoReceipt || !confirmedResult || waReceiptSending) return;
+    const groupKey = confirmedResult.payment_group_key ?? null;
+    const singleReceiptId =
+      !groupKey && confirmedResult.receipts.length === 1
+        ? confirmedResult.receipts[0].id
+        : null;
+    if (!groupKey && !singleReceiptId) return;
+
+    const idemKey =
+      isRetry || !waReceiptIdemRef.current
+        ? makeNotificationIdempotencyKey('rcptwa')
+        : waReceiptIdemRef.current;
+    waReceiptIdemRef.current = idemKey;
+
+    setWaReceiptSending(true);
+    setWaReceiptError(null);
+    try {
+      const res = await notificationsApi.sendFeeReceipt({
+        ...(groupKey ? { payment_group_key: groupKey } : { receipt_id: singleReceiptId }),
+        idempotency_key: idemKey,
+      });
+      waReceiptIdemRef.current = null;
+      setWaReceiptStatus({
+        status: res.status,
+        errorCode: res.error_code,
+        excludedVoidedCount: res.excluded_voided_count,
+      });
+      if (res.status === 'sent') {
+        showToast(
+          res.excluded_voided_count > 0
+            ? `WhatsApp receipt sent (text only), excluding ${res.excluded_voided_count} voided receipt(s).`
+            : 'WhatsApp receipt sent (text only, awaiting delivery).',
+          'success',
+        );
+      } else {
+        showToast('Automated WhatsApp receipt failed to send.', 'error');
+      }
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 408 || err.status === 0)) {
+        setWaReceiptError('Request took too long — refresh delivery status before retrying.');
+      } else {
+        waReceiptIdemRef.current = null;
+        setWaReceiptError(
+          getApiErrorMessage(err, {
+            path: '/api/v1/notifications/whatsapp/fee-receipt',
+            fallback: 'Unable to send WhatsApp receipt.',
+          }),
+        );
+      }
+    } finally {
+      setWaReceiptSending(false);
+    }
+  };
+
   const handleDownloadCombinedPdf = async () => {
     if (!confirmedResult || !target) return;
     setDownloadingCombined(true);
@@ -607,6 +684,45 @@ export function BulkPaymentModal({
             )}
             {downloadingCombined ? 'Generating Combined PDF...' : 'Download Combined Receipt (PDF)'}
           </button>
+
+          {canSendAutoReceipt &&
+            (confirmedResult.payment_group_key || confirmedResult.receipts.length === 1) && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
+                {waReceiptStatus ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <WhatsAppStatusBadge
+                      status={waReceiptStatus.status}
+                      errorCode={waReceiptStatus.errorCode}
+                      retrying={waReceiptSending}
+                      onRetry={() => void handleSendAutoReceiptWhatsApp(true)}
+                    />
+                    {(waReceiptStatus.excludedVoidedCount ?? 0) > 0 && (
+                      <span className="text-[11px] font-medium text-slate-600">
+                        Sent excluding {waReceiptStatus.excludedVoidedCount} voided receipt
+                        {waReceiptStatus.excludedVoidedCount === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={waReceiptSending}
+                    onClick={() => void handleSendAutoReceiptWhatsApp(false)}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-300 bg-white px-4 min-h-[44px] text-sm font-semibold text-indigo-800 hover:bg-indigo-50 disabled:opacity-60"
+                  >
+                    <Send className="h-4 w-4" />
+                    {waReceiptSending
+                      ? 'Sending...'
+                      : 'Send Receipt on WhatsApp (Text Only)'}
+                  </button>
+                )}
+                {waReceiptError && (
+                  <p role="alert" className="text-xs text-rose-700">
+                    {waReceiptError}
+                  </p>
+                )}
+              </div>
+            )}
 
           <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
             {confirmedResult.receipts.map((r) => (

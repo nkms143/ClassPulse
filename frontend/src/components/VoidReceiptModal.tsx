@@ -4,6 +4,7 @@ import { ApiError } from '../api/client';
 import { feesApi } from '../api/endpoints';
 import type { VoidReceiptResponse } from '../types/api';
 import { formatINR } from '../utils/format';
+import { WHATSAPP_AUTOMATION_UI_ENABLED } from '../utils/whatsappStatus';
 import { Modal } from './Modal';
 
 export interface VoidTarget {
@@ -83,6 +84,11 @@ export function VoidReceiptModal({
                 it from collected revenue, restore the student&apos;s pending balance, and render a{' '}
                 <strong>VOID</strong> watermark on the PDF.
               </p>
+              {WHATSAPP_AUTOMATION_UI_ENABLED && (
+                <p className="text-xs font-medium text-rose-900 pt-1">
+                  Voiding does not send an automated WhatsApp message.
+                </p>
+              )}
             </div>
           </div>
 

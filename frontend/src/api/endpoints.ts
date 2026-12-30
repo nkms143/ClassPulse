@@ -17,6 +17,8 @@ import type {
   BulkAttendanceResponse,
   BulkExamScoresRequest,
   BulkExamScoresResponse,
+  BulkWhatsAppConsentRequest,
+  BulkWhatsAppConsentResponse,
   CreateBatchRequest,
   CreateExamRequest,
   CreateExamResponse,
@@ -50,6 +52,9 @@ import type {
   MessageLogSentResponse,
   MessageRecipientsResponse,
   NonBillingMonthsResponse,
+  NotificationLogListResponse,
+  NotificationStatus,
+  NotificationTemplateType,
   PaginatedResponse,
   PaymentMode,
   PlanStatus,
@@ -102,6 +107,17 @@ import type {
   VerifyInstituteRegistrationResponse,
   VoidReceiptRequest,
   VoidReceiptResponse,
+  WhatsAppAbsentBatchSendRequest,
+  WhatsAppAbsentBatchSendResponse,
+  WhatsAppAbsentSendRequest,
+  WhatsAppAbsentSendResponse,
+  WhatsAppExamSummaryResponse,
+  WhatsAppFeeReceiptSendRequest,
+  WhatsAppFeeReceiptSendResponse,
+  WhatsAppMarksBatchSendRequest,
+  WhatsAppMarksBatchSendResponse,
+  WhatsAppMarksSendRequest,
+  WhatsAppMarksSendResponse,
 } from '../types/api';
 
 // API-001, API-002, API-033, API-034: Auth & Flow B Registration
@@ -219,6 +235,11 @@ export const studentsApi = {
     apiRequest<StudentBirthdaysResponse>('/api/v1/students/birthdays', { query: params }),
   getFeeHistory: (studentId: string) =>
     apiRequest<StudentFeeHistoryResponse>(`/api/v1/students/${studentId}/fee-history`),
+  bulkUpdateWhatsAppConsent: (payload: BulkWhatsAppConsentRequest) =>
+    apiRequest<BulkWhatsAppConsentResponse>('/api/v1/students/whatsapp-consent/bulk', {
+      method: 'POST',
+      body: payload,
+    }),
 };
 
 // API-015..018: Attendance
@@ -506,4 +527,53 @@ export const teachersApi = {
   getDashboard: () => apiRequest<TeacherDashboardResponse>('/api/v1/teacher/dashboard'),
   getStudents: (params?: { batch_id?: string; search?: string }) =>
     apiRequest<TeacherStudentResponse>('/api/v1/teacher/students', { query: params }),
+};
+
+// API-071..076, API-078: Automated MSG91 WhatsApp Notifications
+export const notificationsApi = {
+  sendAbsent: (payload: WhatsAppAbsentSendRequest) =>
+    apiRequest<WhatsAppAbsentSendResponse>('/api/v1/notifications/whatsapp/absent', {
+      method: 'POST',
+      body: payload,
+    }),
+  sendAbsentBatch: (payload: WhatsAppAbsentBatchSendRequest) =>
+    apiRequest<WhatsAppAbsentBatchSendResponse>('/api/v1/notifications/whatsapp/absent/batch', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 120000,
+    }),
+  sendMarks: (payload: WhatsAppMarksSendRequest) =>
+    apiRequest<WhatsAppMarksSendResponse>('/api/v1/notifications/whatsapp/marks', {
+      method: 'POST',
+      body: payload,
+    }),
+  sendMarksBatch: (payload: WhatsAppMarksBatchSendRequest) =>
+    apiRequest<WhatsAppMarksBatchSendResponse>('/api/v1/notifications/whatsapp/marks/batch', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 120000,
+    }),
+  sendFeeReceipt: (payload: WhatsAppFeeReceiptSendRequest) =>
+    apiRequest<WhatsAppFeeReceiptSendResponse>('/api/v1/notifications/whatsapp/fee-receipt', {
+      method: 'POST',
+      body: payload,
+    }),
+  listLogs: (params?: {
+    student_id?: string;
+    template_type?: NotificationTemplateType;
+    exam_id?: string;
+    attendance_id?: string;
+    receipt_id?: string;
+    payment_group_key?: string;
+    status?: NotificationStatus;
+    page?: number;
+    page_size?: number;
+  }) =>
+    apiRequest<NotificationLogListResponse>('/api/v1/notifications/whatsapp', {
+      query: params,
+    }),
+  getExamSummary: (examId: string) =>
+    apiRequest<WhatsAppExamSummaryResponse>(
+      `/api/v1/notifications/whatsapp/exams/${examId}/summary`,
+    ),
 };

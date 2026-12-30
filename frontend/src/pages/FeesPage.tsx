@@ -12,12 +12,23 @@ import {
   Loader2,
   MessageCircle,
   Receipt,
+  RefreshCw,
   Search,
+  Send,
   Share2,
   X,
 } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { batchesApi, feeHeadsApi, feesApi, messagesApi, settingsApi, studentsApi, usersApi } from '../api/endpoints';
+import {
+  batchesApi,
+  feeHeadsApi,
+  feesApi,
+  messagesApi,
+  notificationsApi,
+  settingsApi,
+  studentsApi,
+  usersApi,
+} from '../api/endpoints';
 import { BulkPaymentModal, type BulkPaymentTarget } from '../components/BulkPaymentModal';
 import { RecordPaymentModal, type PaymentTarget } from '../components/RecordPaymentModal';
 import { useToast } from '../components/Toast';
@@ -29,6 +40,7 @@ import {
   StatusBadge,
 } from '../components/ViewStates';
 import { VoidReceiptModal, type VoidTarget } from '../components/VoidReceiptModal';
+import { WhatsAppStatusBadge } from '../components/WhatsAppStatusBadge';
 import { useAuth } from '../context/AuthContext';
 import type {
   BatchItem,
@@ -38,6 +50,7 @@ import type {
   HandoverSummaryResponse,
   InstituteSettings,
   LedgerStatus,
+  NotificationLogListItem,
   PaymentMode,
   ReceiptStatus,
   StaffUserItem,
@@ -59,6 +72,10 @@ import {
   formatWhatsAppDisplay,
 } from '../utils/format';
 import { getTerms } from '../utils/terminology';
+import {
+  makeNotificationIdempotencyKey,
+  WHATSAPP_AUTOMATION_UI_ENABLED,
+} from '../utils/whatsappStatus';
 
 export function FeesPage() {
   const { user, hasRole } = useAuth();
@@ -71,6 +88,8 @@ export function FeesPage() {
     hasRole('admin', 'operator') ||
     (hasRole('teacher') && user?.can_collect_fees === true);
   const canSendReminder = hasRole('admin', 'operator');
+  const canSendAutoReceipt =
+    WHATSAPP_AUTOMATION_UI_ENABLED && hasRole('admin', 'operator');
   const isAdmin = hasRole('admin');
 
   const initialTab = searchParams.get('tab') === 'receipts' ? 'receipts' : 'ledger';
@@ -126,6 +145,15 @@ export function FeesPage() {
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [selectedStudentCode, setSelectedStudentCode] = useState<string | null>(null);
   const [downloadingCombinedPdf, setDownloadingCombinedPdf] = useState(false);
+
+  // Automated MSG91 fee_receipt status & send state (flag-gated, no polling)
+  const [rcptNotifByKey, setRcptNotifByKey] = useState<
+    Record<string, NotificationLogListItem>
+  >({});
+  const [rcptNotifRefreshing, setRcptNotifRefreshing] = useState(false);
+  const [rcptAutoSendingKeys, setRcptAutoSendingKeys] = useState<Record<string, boolean>>({});
+  const [rcptExcludedVoidedByKey, setRcptExcludedVoidedByKey] = useState<Record<string, number>>({});
+  const rcptAutoIdemRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -231,6 +259,107 @@ export function FeesPage() {
       void loadReceipts();
     }
   }, [activeTab, loadLedger, loadReceipts]);
+
+  // Single API-076 call per page load / manual refresh / post-send refresh (NO polling, NO per-row calls)
+  const loadReceiptNotificationLogs = useCallback(async () => {
+    if (!canSendAutoReceipt) {
+      setRcptNotifByKey({});
+      return;
+    }
+    setRcptNotifRefreshing(true);
+    try {
+      const res = await notificationsApi.listLogs({
+        template_type: 'fee_receipt',
+        page: 1,
+        page_size: 100,
+      });
+      const map: Record<string, NotificationLogListItem> = {};
+      for (const item of res.items) {
+        const key = item.payment_group_key
+          ? `g:${item.payment_group_key}`
+          : item.receipt_id
+            ? `r:${item.receipt_id}`
+            : null;
+        if (!key) continue;
+        const existing = map[key];
+        if (!existing || item.created_at > existing.created_at) {
+          map[key] = item;
+        }
+      }
+      setRcptNotifByKey(map);
+    } catch {
+      // Non-blocking: preserve existing Receipts History actions
+    } finally {
+      setRcptNotifRefreshing(false);
+    }
+  }, [canSendAutoReceipt]);
+
+  useEffect(() => {
+    if (canSendAutoReceipt && activeTab === 'receipts') {
+      void loadReceiptNotificationLogs();
+    }
+  }, [canSendAutoReceipt, activeTab, loadReceiptNotificationLogs]);
+
+  const handleSendAutoReceipt = async (receipt: FeeReceiptItem, isRetry = false) => {
+    if (!canSendAutoReceipt) return;
+    const targetKey = receipt.payment_group_key
+      ? `g:${receipt.payment_group_key}`
+      : `r:${receipt.id}`;
+    if (rcptAutoSendingKeys[targetKey]) return;
+
+    const idemKey =
+      isRetry || !rcptAutoIdemRef.current[targetKey]
+        ? makeNotificationIdempotencyKey('rcptwa')
+        : rcptAutoIdemRef.current[targetKey];
+    rcptAutoIdemRef.current[targetKey] = idemKey;
+
+    setRcptAutoSendingKeys((prev) => ({ ...prev, [targetKey]: true }));
+    try {
+      const res = await notificationsApi.sendFeeReceipt({
+        ...(receipt.payment_group_key
+          ? { payment_group_key: receipt.payment_group_key }
+          : { receipt_id: receipt.id }),
+        idempotency_key: idemKey,
+      });
+      delete rcptAutoIdemRef.current[targetKey];
+      if (res.excluded_voided_count > 0) {
+        setRcptExcludedVoidedByKey((prev) => ({
+          ...prev,
+          [targetKey]: res.excluded_voided_count,
+        }));
+      }
+      if (res.status === 'sent') {
+        showToast(
+          res.excluded_voided_count > 0
+            ? `WhatsApp receipt sent excluding ${res.excluded_voided_count} voided receipt(s).`
+            : 'WhatsApp receipt sent (text only, awaiting delivery).',
+          'success',
+        );
+      } else {
+        showToast('Automated WhatsApp receipt failed to send.', 'error');
+      }
+      await loadReceiptNotificationLogs();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 408 || err.status === 0)) {
+        showToast('Request took too long — refresh delivery status before retrying.', 'error');
+        return;
+      }
+      delete rcptAutoIdemRef.current[targetKey];
+      showToast(
+        getApiErrorMessage(err, {
+          path: '/api/v1/notifications/whatsapp/fee-receipt',
+          fallback: 'Unable to send WhatsApp receipt.',
+        }),
+        'error',
+      );
+    } finally {
+      setRcptAutoSendingKeys((prev) => {
+        const next = { ...prev };
+        delete next[targetKey];
+        return next;
+      });
+    }
+  };
 
   // Single-call API-039 lookup of prior unpaid/partial months per student for the selected monthly head
   useEffect(() => {
@@ -1157,6 +1286,22 @@ export function FeesPage() {
                 />
               ) : (
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+                  {canSendAutoReceipt && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
+                      <p className="text-xs text-slate-500">
+                        Automated WhatsApp receipts are text-only (grouped receipts send 1 consolidated message).
+                      </p>
+                      <button
+                        type="button"
+                        disabled={rcptNotifRefreshing}
+                        onClick={() => void loadReceiptNotificationLogs()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 min-h-[36px] text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${rcptNotifRefreshing ? 'animate-spin' : ''}`} />
+                        Refresh Status
+                      </button>
+                    </div>
+                  )}
                   {selectedReceiptIds.length > 0 && (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-2.5">
                       <p className="text-xs sm:text-sm font-medium text-brand-900">
@@ -1298,6 +1443,47 @@ export function FeesPage() {
                                   <Share2 className="h-3.5 w-3.5" />
                                   {sharingId === r.id ? 'Sharing...' : 'Share PDF'}
                                 </button>
+                                {canSendAutoReceipt && (() => {
+                                  const targetKey = r.payment_group_key
+                                    ? `g:${r.payment_group_key}`
+                                    : `r:${r.id}`;
+                                  const notif = rcptNotifByKey[targetKey];
+                                  const isSending = Boolean(rcptAutoSendingKeys[targetKey]);
+                                  const excludedCount = rcptExcludedVoidedByKey[targetKey] ?? 0;
+                                  return (
+                                    <div className="inline-flex flex-col items-end gap-0.5">
+                                      {notif ? (
+                                        <WhatsAppStatusBadge
+                                          compact
+                                          status={notif.status}
+                                          errorCode={notif.error_code}
+                                          retrying={isSending}
+                                          onRetry={() => void handleSendAutoReceipt(r, true)}
+                                        />
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={isSending}
+                                          onClick={() => void handleSendAutoReceipt(r)}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-3 min-h-[38px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                                          title={
+                                            r.payment_group_key
+                                              ? 'Send consolidated text-only WhatsApp receipt for this payment group'
+                                              : 'Send text-only WhatsApp receipt'
+                                          }
+                                        >
+                                          <Send className="h-3.5 w-3.5" />
+                                          {isSending ? 'Sending...' : 'Send WA (Text)'}
+                                        </button>
+                                      )}
+                                      {excludedCount > 0 && (
+                                        <span className="text-[10px] text-slate-500">
+                                          Sent excluding {excludedCount} voided receipt{excludedCount === 1 ? '' : 's'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                                 {isAdmin && r.status !== 'Voided' && (
                                   <button
                                     type="button"
@@ -1422,6 +1608,43 @@ export function FeesPage() {
                             <Share2 className="h-4 w-4" />
                             {sharingId === r.id ? 'Sharing...' : 'Share PDF'}
                           </button>
+                          {canSendAutoReceipt && (() => {
+                            const targetKey = r.payment_group_key
+                              ? `g:${r.payment_group_key}`
+                              : `r:${r.id}`;
+                            const notif = rcptNotifByKey[targetKey];
+                            const isSending = Boolean(rcptAutoSendingKeys[targetKey]);
+                            const excludedCount = rcptExcludedVoidedByKey[targetKey] ?? 0;
+                            return (
+                              <div className="w-full space-y-1">
+                                {notif ? (
+                                  <WhatsAppStatusBadge
+                                    status={notif.status}
+                                    errorCode={notif.error_code}
+                                    retrying={isSending}
+                                    onRetry={() => void handleSendAutoReceipt(r, true)}
+                                  />
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={isSending}
+                                    onClick={() => void handleSendAutoReceipt(r)}
+                                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 min-h-[44px] text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                                  >
+                                    <Send className="h-4 w-4" />
+                                    {isSending
+                                      ? 'Sending...'
+                                      : 'Send Receipt on WhatsApp (Text Only)'}
+                                  </button>
+                                )}
+                                {excludedCount > 0 && (
+                                  <p className="text-[11px] text-slate-500">
+                                    Sent excluding {excludedCount} voided receipt{excludedCount === 1 ? '' : 's'}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
                           {isAdmin && r.status !== 'Voided' && (
                             <button
                               type="button"
