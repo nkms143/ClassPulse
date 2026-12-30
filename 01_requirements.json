@@ -1973,7 +1973,7 @@
     },
     {
       "id": "OQ-026",
-      "question": "External Phase 3 first-live-capture confirmations required before cutover: real MSG91 Webhook (New) field style, `/bulk/` acceptance response `request_id` (UNVERIFIED), and exact Utility opt-out error code/reason string."
+      "question": "RESOLVED in Phase 3 (live capture, 2026-12-29): /bulk/ returns request_id and the webhook requestId matches it; webhook field style confirmed (statusUpdatedAt, reason, X-MSG91-Webhook-Secret header supported). MSG91 /bulk/ accepts invalid templates and numbers synchronously, so failures arrive only via the webhook. Still unobserved: the Utility opt-out event or code (see OQ-027)."
     },
     {
       "id": "OQ-027",
