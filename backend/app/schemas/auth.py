@@ -71,6 +71,8 @@ class AuthMeResponse(BaseModel):
     plan_status: PlanStatusType | None = None
     trial_ends_at: datetime | None = None
     is_active: bool
+    whatsapp_automation_enabled: bool = False
+    whatsapp_operator_receipt_window_days: int | None = None
     created_at: datetime
     updated_at: datetime
 
