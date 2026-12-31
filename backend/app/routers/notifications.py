@@ -1,13 +1,16 @@
 """MSG91 WhatsApp notification & webhook routes (API-075, API-076, API-079, REQ-030)."""
 
-from typing import Any
+import hmac
+import json
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.dependencies import require_roles
+from app.core.exceptions import AppException
 from app.models.user import User
 from app.schemas.notification import (
     Msg91WebhookResponse,
@@ -38,6 +41,30 @@ from app.services.notification_service import (
 )
 
 router = APIRouter(tags=["Notifications"])
+
+MSG91_WEBHOOK_MAX_BODY_BYTES = 64 * 1024
+
+
+def verify_msg91_webhook_secret(
+    x_msg91_webhook_secret: str | None = Header(default=None, alias="X-MSG91-Webhook-Secret"),
+) -> str:
+    """Authenticate MSG91 webhook header before parsing body or opening a DB session (API-079)."""
+    configured_secret = (get_settings().MSG91_WEBHOOK_SECRET or "").strip()
+    if not configured_secret:
+        raise AppException(
+            status_code=503,
+            error_code="WEBHOOK_SECRET_NOT_CONFIGURED",
+            detail="MSG91 webhook secret is not configured.",
+        )
+
+    provided_secret = (x_msg91_webhook_secret or "").strip()
+    if not provided_secret or not hmac.compare_digest(provided_secret, configured_secret):
+        raise AppException(
+            status_code=401,
+            error_code="UNAUTHORIZED",
+            detail="Invalid webhook signature.",
+        )
+    return provided_secret
 
 
 @router.post(
@@ -185,13 +212,55 @@ async def get_whatsapp_notifications(
     "/webhooks/msg91/whatsapp",
     response_model=Msg91WebhookResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(verify_msg91_webhook_secret)],
 )
 async def post_msg91_whatsapp_webhook(
-    payload: dict[str, Any],
+    request: Request,
     x_msg91_webhook_secret: str | None = Header(default=None, alias="X-MSG91-Webhook-Secret"),
     db: AsyncSession = Depends(get_db),
 ) -> Msg91WebhookResponse:
     """Process MSG91 delivery status & opt-out webhook (REQ-030, API-079)."""
+    raw_content_length = request.headers.get("content-length")
+    if raw_content_length is not None:
+        try:
+            declared_length = int(raw_content_length.strip())
+        except ValueError:
+            declared_length = None
+        if declared_length is not None and declared_length > MSG91_WEBHOOK_MAX_BODY_BYTES:
+            raise AppException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                error_code="PAYLOAD_TOO_LARGE",
+                detail="Webhook payload exceeds maximum allowed size.",
+            )
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > MSG91_WEBHOOK_MAX_BODY_BYTES:
+            raise AppException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                error_code="PAYLOAD_TOO_LARGE",
+                detail="Webhook payload exceeds maximum allowed size.",
+            )
+        body.extend(chunk)
+
+    try:
+        payload = json.loads(bytes(body))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            error_code="VALIDATION_ERROR",
+            detail="Invalid JSON webhook payload.",
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            error_code="VALIDATION_ERROR",
+            detail="Webhook payload must be a JSON object.",
+        )
+
     return await handle_msg91_webhook(
         db,
         webhook_secret_header=x_msg91_webhook_secret,

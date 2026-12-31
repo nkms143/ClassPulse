@@ -44,15 +44,17 @@ FEE_RECEIPT_TEMPLATE_TEXT = (
 )
 
 _CONTROL_WS_RE = re.compile(r"[\r\n\t]+")
+_STRIP_CTRL_BIDI_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e-\u200f\u202a-\u202e\u2066-\u2069]+")
 _MULTI_SPACE_RE = re.compile(r"\s{2,}")
 _PHONE_SCRUB_RE = re.compile(r"(?:\+?91[\s\-]?)?[6-9]\d{9}|\b\d{10,15}\b")
 
 
 def sanitize_template_var(value: str | None, max_len: int = MAX_TEMPLATE_VAR_LEN) -> str:
-    """Strip CR/LF/TAB, collapse whitespace, trim, and cap at max_len (EDGE-060)."""
+    """Replace CR/LF/TAB with space, strip C0/C1 & bidi marks (keeping ZWNJ/ZWJ), collapse spaces, and cap (EDGE-060)."""
     if value is None:
         return ""
     cleaned = _CONTROL_WS_RE.sub(" ", value)
+    cleaned = _STRIP_CTRL_BIDI_RE.sub("", cleaned)
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
     if len(cleaned) > max_len:
         cleaned = cleaned[:max_len].rstrip()
