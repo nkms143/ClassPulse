@@ -3154,6 +3154,7 @@ api_endpoints:
             actor_role: "string ('super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher')"
             entity_type: "string"
             entity_id: "string (uuid)"
+            entity_label: "string | null"
             action: "string"
             reason: "string | null"
             metadata_json: "object"
