@@ -393,7 +393,6 @@ def test_v32_config_hygiene_and_phase3_scripts():
     assert "REFUSING to send" in probe_src
 
 
-@pytest.mark.xfail(strict=True, reason="LOW-V32-005: backend/.dockerignore does not exclude scripts/phase3/")
 def test_v32_dockerignore_excludes_phase3_scripts():
     repo_root = Path(__file__).resolve().parents[3]
     dockerignore = (repo_root / "backend" / ".dockerignore").read_text(encoding="utf-8")
@@ -1091,12 +1090,42 @@ def test_v32_template_var_sanitization_basic_and_lengths():
             WhatsAppMarksBatchSendRequest(exam_id=uuid4(), idempotency_key=bad_key)
 
 
-@pytest.mark.xfail(strict=True, reason="LOW-V32-004: sanitize_template_var does not strip control chars or Unicode bidi marks")
 def test_v32_template_var_strips_control_chars_and_unicode_bidi_marks():
-    crafted = "Aarav\x00\x07\x1b[31m\x7f\u202eamrahS\u202c\u2066test\u200f"
+    crafted = "Aarav\x00\x07\x1b[31m\x7f\x85\x9f\u200e\u202eamrahS\u202c\u2066test\u2069\u200f"
     cleaned = sanitize_template_var(crafted)
-    for ch in ("\x00", "\x07", "\x1b", "\x7f", "\u202e", "\u202c", "\u2066", "\u200f"):
+    for ch in ("\x00", "\x07", "\x1b", "\x7f", "\x85", "\x9f", "\u200e", "\u200f", "\u202a", "\u202e", "\u202c", "\u2066", "\u2069"):
         assert ch not in cleaned
+
+    # Indic ZWJ (\u200d) and ZWNJ (\u200c) MUST be preserved while control/bidi chars are stripped
+    indic_zwj_zwnj = "അവൻ\u200d क\u200cख\x00\u202e"
+    cleaned_indic = sanitize_template_var(indic_zwj_zwnj)
+    assert "\u200d" in cleaned_indic
+    assert "\u200c" in cleaned_indic
+    assert "\x00" not in cleaned_indic and "\u202e" not in cleaned_indic
+
+    from app.services.whatsapp_service import render_absent_inform_variables, render_marks_secured_variables
+
+    v_abs = render_absent_inform_variables(
+        parent_name="Parent\x07\u202eName",
+        student_name="അവൻ\u200d\x1b",
+        batch_name="Batch\u2066A",
+        attendance_date=date(2026, 12, 31),
+        institute_name="Academy\x7f\u200f",
+    )
+    for val in v_abs.values():
+        assert not any(c in val for c in ("\x07", "\x1b", "\x7f", "\u202e", "\u2066", "\u200f"))
+    assert "\u200d" in v_abs["body_2"]
+
+    v_mrk = render_marks_secured_variables(
+        parent_name="P\x00",
+        exam_name="Mid\u202eTerm",
+        exam_date=date(2026, 12, 31),
+        student_name="क\u200cख",
+        source_result_text="45/50",
+        institute_name="Inst\x9f",
+    )
+    assert "\x00" not in v_mrk["body_1"] and "\u202e" not in v_mrk["body_2"] and "\x9f" not in v_mrk["body_6"]
+    assert "\u200c" in v_mrk["body_4"]
 
 
 # ---------------------------------------------------------------------------
@@ -1465,23 +1494,105 @@ async def test_v32_webhook_fail_closed_503_401_and_compare_digest(monkeypatch):
         app.dependency_overrides.clear()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LOW-V32-003: post_msg91_whatsapp_webhook parses JSON dict & opens get_db dependency before secret check",
-)
 @pytest.mark.asyncio
 async def test_v32_webhook_rejects_unauthenticated_before_json_validation(monkeypatch):
-    monkeypatch.setenv("MSG91_WEBHOOK_SECRET", "super-secret-webhook-val")
-    get_settings.cache_clear()
-    app.dependency_overrides[get_db] = _override_db_user_and_inst(_make_user(uuid4()), _make_inst())
+    db_opened = 0
+
+    async def _counting_get_db():
+        nonlocal db_opened
+        db_opened += 1
+        yield FakeAsyncSession()
+
+    app.dependency_overrides[get_db] = _counting_get_db
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-            res = await ac.post(
+            # 1) Secret unset -> 503 before body parse or get_db
+            monkeypatch.setenv("MSG91_WEBHOOK_SECRET", "")
+            get_settings.cache_clear()
+            r503 = await ac.post(
                 "/api/v1/webhooks/msg91/whatsapp",
                 content="{not-valid-json",
                 headers={"Content-Type": "application/json"},
             )
-            assert res.status_code == 401
+            assert r503.status_code == 503
+            assert db_opened == 0
+
+            # 2) Missing/wrong secret with malformed JSON or oversized body -> 401 before body parse/413/422 or get_db
+            monkeypatch.setenv("MSG91_WEBHOOK_SECRET", "super-secret-webhook-val")
+            get_settings.cache_clear()
+            r401_malformed = await ac.post(
+                "/api/v1/webhooks/msg91/whatsapp",
+                content="{not-valid-json",
+                headers={"Content-Type": "application/json"},
+            )
+            assert r401_malformed.status_code == 401
+            r401_big = await ac.post(
+                "/api/v1/webhooks/msg91/whatsapp",
+                content="x" * (100 * 1024),
+                headers={"X-MSG91-Webhook-Secret": "wrong-secret", "Content-Type": "application/json"},
+            )
+            assert r401_big.status_code == 401
+            assert db_opened == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_v32_webhook_64kb_body_cap_and_bypass_attempts(monkeypatch):
+    monkeypatch.setenv("MSG91_WEBHOOK_SECRET", "wh-cap-secret")
+    get_settings.cache_clear()
+    app.dependency_overrides[get_db] = _override_db_user_and_inst(_make_user(uuid4()), _make_inst())
+    hdrs = {"X-MSG91-Webhook-Secret": "wh-cap-secret", "Content-Type": "application/json"}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # 1) Exact 64 KB valid JSON object is accepted (200 ignored for unknown requestId)
+            prefix = '{"eventName":"sent","requestId":"cap1","pad":"'
+            suffix = '"}'
+            exact_64kb = prefix + ("a" * (65536 - len(prefix) - len(suffix))) + suffix
+            assert len(exact_64kb.encode("utf-8")) == 65536
+            r_ok = await ac.post("/api/v1/webhooks/msg91/whatsapp", content=exact_64kb, headers=hdrs)
+            assert r_ok.status_code == 200
+
+            # 2) 64 KB + 1 byte -> 413 PAYLOAD_TOO_LARGE
+            over_64kb = prefix + ("a" * (65537 - len(prefix) - len(suffix))) + suffix
+            r_413 = await ac.post("/api/v1/webhooks/msg91/whatsapp", content=over_64kb, headers=hdrs)
+            assert r_413.status_code == 413
+            assert r_413.json()["error_code"] == "PAYLOAD_TOO_LARGE"
+
+            # 3) Spoofed huge Content-Length header -> 413 before streaming
+            r_cl_huge = await ac.post(
+                "/api/v1/webhooks/msg91/whatsapp",
+                content='{"eventName":"sent"}',
+                headers={**hdrs, "Content-Length": "9999999"},
+            )
+            assert r_cl_huge.status_code == 413
+
+            # 4) Invalid or negative Content-Length attempting header-check bypass with >64KB body -> stream cap enforces 413
+            for bad_cl in ("not-a-number", "-1"):
+                r_cl_bad = await ac.post(
+                    "/api/v1/webhooks/msg91/whatsapp",
+                    content=over_64kb,
+                    headers={**hdrs, "Content-Length": bad_cl},
+                )
+                assert r_cl_bad.status_code == 413
+
+            # 5) Chunked streaming body without Content-Length exceeding 64 KB -> stream cap enforces 413
+            async def _chunked_over():
+                for _ in range(9):
+                    yield b"a" * 8192
+
+            r_chunked = await ac.post(
+                "/api/v1/webhooks/msg91/whatsapp",
+                content=_chunked_over(),
+                headers=hdrs,
+            )
+            assert r_chunked.status_code == 413
+
+            # 6) Non-object JSON types with valid secret -> 422 VALIDATION_ERROR (never 500)
+            for non_dict in ('["array"]', '"just-a-string"', "12345"):
+                r_non_dict = await ac.post("/api/v1/webhooks/msg91/whatsapp", content=non_dict, headers=hdrs)
+                assert r_non_dict.status_code == 422
+                assert r_non_dict.json()["error_code"] == "VALIDATION_ERROR"
     finally:
         app.dependency_overrides.clear()
 
