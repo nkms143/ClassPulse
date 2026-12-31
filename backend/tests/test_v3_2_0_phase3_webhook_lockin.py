@@ -80,6 +80,11 @@ def _scratch_async_url() -> str | None:
         ("132000: Template param count mismatch", "WA_132000"),
         ("80007: Rate limit issues", "WA_80007"),
         ("368: Temporarily blocked", "WA_368"),
+        ("131026 Message undeliverable", "WA_131026"),
+        ("Error 131026: Message undeliverable", "WA_131026"),
+        ("step 190 failed", "PROVIDER_FAILURE"),
+        ("error code 368 seen", "PROVIDER_FAILURE"),
+        ("1900: Not a known WA code", "PROVIDER_FAILURE"),
     ],
 )
 def test_normalize_failure_reason_live_codes(reason: str, expected_code: str):
@@ -341,6 +346,20 @@ async def test_phase3_live_shape_webhooks_and_retry_after_async_failure(monkeypa
                 },
             )
             assert r_in.status_code == 200 and r_in.json() == {"status": "ignored"}
+
+            # 2b. Payloads with only uuid / message_uuid (no requestId / request_id) must be ignored
+            for fallback_key in ("uuid", "message_uuid"):
+                r_no_req = await client.post(
+                    "/api/v1/webhooks/msg91/whatsapp",
+                    headers=wh_headers,
+                    json={
+                        fallback_key: r_abs_auto.provider_message_id,
+                        "eventName": "failed",
+                        "direction": "1",
+                        "reason": "131026: Message undeliverable",
+                    },
+                )
+                assert r_no_req.status_code == 200 and r_no_req.json() == {"status": "ignored"}
 
             # 3. Live-shape sent -> delivered -> read with statusUpdatedAt preferred & duplicate idempotency
             #    Use r_abs_auto for failure (131026), r_abs_tmpl for TEMPLATE_NOT_FOUND, r_mk_auto for 131026

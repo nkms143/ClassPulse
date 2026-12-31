@@ -169,11 +169,13 @@ def _normalize_failure_reason(raw_reason: Any, raw_code: Any) -> tuple[str, str]
         if "does not exist" in reason_lower and "template" in reason_lower:
             scrubbed_code = "TEMPLATE_NOT_FOUND"
         else:
+            wa_codes = "131021|131026|131048|131049|131056|131009|132000|132001|80007|131042|190|368"
             match = re.search(
-                r"\b(131021|131026|131048|131049|131056|131009|132000|132001|80007|131042|190|368)\b",
+                rf"(?:^\s*({wa_codes})\b|\b({wa_codes})\s*:)",
                 scrubbed_reason or "",
             )
-            scrubbed_code = f"WA_{match.group(1)}" if match else "PROVIDER_FAILURE"
+            wa_code = (match.group(1) or match.group(2)) if match else None
+            scrubbed_code = f"WA_{wa_code}" if wa_code else "PROVIDER_FAILURE"
 
     return scrubbed_code[:64], (scrubbed_reason or scrubbed_code)[:500]
 
@@ -680,11 +682,7 @@ async def handle_msg91_webhook(
     if not event_key and (not raw_req_id or not str(raw_req_id).strip() or msg_type == "text"):
         return Msg91WebhookResponse(status="ignored")
 
-    provider_msg_id = (
-        raw_req_id
-        or payload.get("uuid")
-        or payload.get("message_uuid")
-    )
+    provider_msg_id = raw_req_id
     if not provider_msg_id or not str(provider_msg_id).strip():
         return Msg91WebhookResponse(status="ignored")
     provider_msg_id_str = str(provider_msg_id).strip()
@@ -1739,7 +1737,6 @@ async def send_marks_whatsapp(
                 version = 1
                 attempt_no = 1
 
-        # Manual alert_sent guard runs AFTER automated queued/sent/version check
         # Manual alert_sent guard runs AFTER automated queued/sent/version check.
         # Skip it when the latest automated attempt failed (e.g., async webhook failure after 200 accept).
         latest_prior_row = _latest_row_for_student(prior_rows)

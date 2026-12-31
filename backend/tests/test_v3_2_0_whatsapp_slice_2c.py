@@ -653,7 +653,7 @@ async def test_api_073_074_078_real_scratch_db(monkeypatch, caplog):
         s.add(slice_exam)
         await s.flush()
         for i in range(55):
-            st = _add_stu(slice_batch_id, f"SL-{i:03d}-{uuid4().hex[:3]}", opt_in=(i >= 3), phone=f"96666{i:05d}")
+            st = _add_stu(slice_batch_id, f"SL-{i:03d}-{uuid4().hex[:6]}", opt_in=(i >= 3), phone=f"96666{i:05d}")
             s.add(st)
             await s.flush()
             s.add(
