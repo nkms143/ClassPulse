@@ -91,5 +91,274 @@
     "QA-007",
     "QA-008"
   ],
-  "defects": []
+  "defects": [],
+  "v3_2_0": {
+    "audit_status": "PASS",
+    "audit_date": "2026-12-31",
+    "release_version": "3.2.0",
+    "contract_version": "3.2.0",
+    "audited_commit": "47bc21e feat(frontend): v3.2.0 slice 4b - standalone Tests & Marks page with marks_secured sends",
+    "audited_commit_sha": "47bc21e",
+    "config_hygiene": {
+      "committed_env_sets_whatsapp_enabled_true": false,
+      "committed_env_sets_vite_whatsapp_ui_true": false,
+      "whatsapp_automation_enabled_default": false,
+      "note": "Checked backend/.env.example, frontend/.env.example, cloudrun-env.yaml, and local backend/.env, backend/.env.production, frontend/.env, frontend/.env.production; none set WHATSAPP_AUTOMATION_ENABLED or VITE_WHATSAPP_AUTOMATION_UI. backend/app/core/config.py:62 defaults WHATSAPP_AUTOMATION_ENABLED to False."
+    },
+    "tests_executed": 242,
+    "tests_passed": 242,
+    "tests_failed": 0,
+    "tests_skipped": 0,
+    "pytest_command": ".\\.venv\\Scripts\\python.exe -m pytest -q (242 passed in 70.24s)",
+    "new_qa_test_file": "backend/tests/test_v3_2_0_qa_audit_parity.py",
+    "new_qa_tests_added": 9,
+    "frontend_lint_status": "PASS (npm run lint / tsc --noEmit exited 0; tsc -b not run to leave tsconfig.tsbuildinfo untouched)",
+    "migration_0011_verification": {
+      "target_db": "classpulse_qa_scratch (localhost:5432)",
+      "single_linear_head": "0011_v3_2_0_whatsapp",
+      "revision_id_length": 20,
+      "fits_32_char_column": true,
+      "down_revision": "0010_v3_1_0_contract_hardening",
+      "notification_logs_text_only_no_token_link_phone": true,
+      "notification_logs_all_fks_on_delete_restrict": true,
+      "notification_logs_indexes_present": [
+        "uq_notification_logs_inst_idem",
+        "uq_notification_logs_active_dedupe",
+        "uq_notification_logs_provider_msg_id",
+        "idx_notification_logs_inst_student_created",
+        "idx_notification_logs_exam",
+        "idx_notification_logs_attendance",
+        "idx_notification_logs_payment_group"
+      ],
+      "students_7_whatsapp_columns_default_false": true,
+      "students_5_new_check_constraints_verified": true,
+      "verbal_office_blank_note_check_rejected": true,
+      "fee_receipts_payment_group_key_nullable_partial_index": true,
+      "audit_logs_check_union_verified": true,
+      "feature_c_columns_absent_from_exams_and_exam_scores": true,
+      "downgrade_blocked_on_student_consent_data": true,
+      "downgrade_blocked_on_notification_logs_row": true,
+      "downgrade_succeeded_on_empty_db": true,
+      "re_upgrade_to_head_succeeded": true
+    },
+    "concurrency_verification": {
+      "mode": "real_local_postgresql",
+      "database": "classpulse_qa_scratch (localhost:5432)",
+      "api_071_absent_double_send": "PASS (2 simultaneous calls with distinct idempotency keys -> 1 MSG91 call, 1x HTTP 201 sent, 1x HTTP 409 NOTIFICATION_IN_PROGRESS)",
+      "api_073_marks_double_send": "PASS (2 simultaneous calls with distinct idempotency keys -> 1 MSG91 call, 1x HTTP 201 sent, 1x HTTP 409 NOTIFICATION_IN_PROGRESS)",
+      "api_075_fee_receipt_double_send": "PASS (covered in existing test_v3_2_0_whatsapp_slice_2a.py against local PostgreSQL)"
+    },
+    "traceability_and_parity": {
+      "req_ids_contiguous": "REQ-001..REQ-030 (30 unique, 0 duplicates, all mapped in requirements_traceability)",
+      "edge_ids_contiguous": "EDGE-001..EDGE-066 (66 unique, 0 duplicates, all mapped in requirements_traceability)",
+      "req_030_mapped": true,
+      "edge_053_to_066_mapped": true,
+      "api_001_login_intact": true,
+      "api_035_institute_type_present": "PASS (backend schema & service, 02_system_contract.yaml, OpenAPI, frontend/src/types/api.ts)",
+      "openapi_contract_ts_field_parity": "28/29 schema pairs exact field-for-field match; only diff is pre-existing AuditLogItem.entity_label (from v2.1.0 commit 90198f3, present in OpenAPI and TS, omitted in 02_system_contract.yaml)",
+      "feature_c_fields_excluded": true,
+      "req_029_api_070_and_api_068_untouched": true,
+      "api_002_allowlist_non_leakage": "PASS (tested with 2-UUID allowlist across admin/operator/viewer/super_admin; configured window 3 returned only to enabled operator, null otherwise)",
+      "multitenant_isolation_and_pii_hygiene": "PASS (Institute A gets 404 on Institute B attendance/exam/receipt/summary; API-076 returns 0 rows for A; raw parent_whatsapp absent from notification_logs, API-076 JSON, and audit_logs metadata; zero logger.exception in send paths)",
+      "api_079_live_shape": "PASS (503 missing secret, 401 bad secret, 200 ignored on inbound reply without eventName/requestId, statusUpdatedAt preferred over ts/requestedAt, recipient_last4 mismatch blocks PROVIDER_OPTOUT)",
+      "manual_alert_vs_failed_retry": "PASS (pure manual alert blocks with 409 MANUAL_ALERT_ALREADY_SENT on API-071/073 and skips on API-072/074; webhook-failed automated send allows retry without confirm_resend_manual)",
+      "skip_reason_parity": {
+        "STUDENT_ATTENDANCE_ABSENT": "Canonical in contract (L5031), backend (L1658, L2076), errors.ts (L66), and TestsAndMarksPage.tsx (L1013). TestsAndMarksPage.tsx:1012 also defensively counts legacy alias EXCLUDED_ATTENDANCE_ABSENT.",
+        "IN_PROGRESS_vs_NOTIFICATION_IN_PROGRESS": "Contract defines IN_PROGRESS for batch pre-check and NOTIFICATION_IN_PROGRESS for single-send/race. Backend emits IN_PROGRESS in batch (L1260, L2037) and NOTIFICATION_IN_PROGRESS in single/race (L205, L806, L1541, L1711). TestsAndMarksPage.tsx:1008-1009 counts both.",
+        "STALE_QUEUED": "Matches identically across contract, backend (L192, L1395, L2219), errors.ts (L60), whatsappStatus.ts (L86), and TestsAndMarksPage.tsx (L1010).",
+        "INTERNAL_ERROR": "Matches identically across contract, backend (L1368, L2193), and TestsAndMarksPage.tsx (L1014).",
+        "MANUAL_ALERT_ALREADY_SENT": "Matches identically across contract, backend (L963, L1303, L1750, L2112), errors.ts (L40), AttendancePage.tsx (L537, L1013), and TestsAndMarksPage.tsx (L511, L1007)."
+      }
+    },
+    "frontend_audit": {
+      "auth_context_me_refresh": {
+        "status": "PASS",
+        "evidence": "frontend/src/context/AuthContext.tsx:58-63 (session restore), :88-90 (login), :100-102 (setSession) all call authApi.me()."
+      },
+      "use_whatsapp_automation_gating": {
+        "status": "PASS",
+        "evidence": "frontend/src/hooks/useWhatsAppAutomation.ts:15-22 requires both WHATSAPP_AUTOMATION_UI_ENABLED (VITE_WHATSAPP_AUTOMATION_UI === 'true') and Boolean(user?.whatsapp_automation_enabled); gates API-076, API-011 lookup, batch sends, and Refresh across AttendancePage (canAutoWhatsAppAbsent), FeesPage/BulkPaymentModal (canSendAutoReceipt), and TestsAndMarksPage (canAutoMarks)."
+      },
+      "students_page": {
+        "status": "PASS",
+        "items": {
+          "consent_capture_and_bulk_consent_visible_regardless_of_active": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/StudentsPage.tsx does not import or gate on useWhatsAppAutomation; individual consent form and bulkConsentOpen modal (:137, :1369-1530) stay visible regardless of active."
+          },
+          "number_changed_warning": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/StudentsPage.tsx:72 (badge) and :869 (pre-save warning text when editing parent_whatsapp on an opted-in student)."
+          },
+          "provider_optout_override_admin_only": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/StudentsPage.tsx:335-346 enforces isAdmin and confirm checkbox; :1106 hides override from non-admin; :1173 shows admin-only override control."
+          },
+          "read_only_whatsapp_opt_fields_never_echoed": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/StudentsPage.tsx:352-381 sends only writable consent fields; zero references to whatsapp_opt_in_at, whatsapp_opt_in_by, or whatsapp_opt_out_at in StudentsPage.tsx or endpoints.ts."
+          }
+        }
+      },
+      "attendance_page": {
+        "status": "PASS",
+        "items": {
+          "all_3_call_sites_gated_consistently": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/AttendancePage.tsx:1153, :1442, and :1562 all gate on canAutoWhatsAppAbsent && isToday && isOptedIn && !isDemoted."
+          },
+          "api_076_and_api_011_and_refresh_gated": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/AttendancePage.tsx:454-506, :513, :581, :914, :927."
+          },
+          "manual_alert_409_confirm_and_demotion": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/AttendancePage.tsx:537, :1013, :1671 (MANUAL_ALERT_ALREADY_SENT confirm); :541, :547, :604 (403/422 demotion)."
+          }
+        }
+      },
+      "fees_page": {
+        "status": "PASS",
+        "items": {
+          "exact_created_at_ist_operator_window_parity": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/FeesPage.tsx:332-350 uses isWithinOperatorReceiptWindow on min non-voided created_at timestamps with operatorReceiptWindowDays (frontend/src/utils/whatsappOptInLookup.ts:75-88)."
+          },
+          "share_pdf_download_pdf_print_overdue_remind_untouched": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/FeesPage.tsx:1038-1046 (overdue Remind), :1500/:1689 (Download PDF), :1509/:1698 (Share PDF). Note: FeesPage has Download PDF / Share PDF (no separate window.print button)."
+          },
+          "api_076_and_api_011_gated": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/FeesPage.tsx:96, :306-330."
+          }
+        }
+      },
+      "bulk_payment_modal": {
+        "status": "PASS",
+        "items": {
+          "auto_receipt_gating_and_group_key": {
+            "status": "PASS",
+            "evidence": "frontend/src/components/BulkPaymentModal.tsx:85-88 (canSendAutoReceipt = waAutomationActive && hasRole('admin', 'operator')), :488-508 (prefers payment_group_key, falls back to single receipt_id), :687 (UI gated on canSendAutoReceipt)."
+          }
+        }
+      },
+      "void_receipt_modal": {
+        "status": "PASS",
+        "items": {
+          "no_auto_send_on_void_notice": {
+            "status": "PASS",
+            "evidence": "frontend/src/components/VoidReceiptModal.tsx:27, :88-92 shows 'Voiding does not send an automated WhatsApp message.' when waAutomationActive is true."
+          }
+        }
+      },
+      "tests_and_marks_page_and_routing": {
+        "status": "PASS",
+        "items": {
+          "route_rbac_admin_operator_viewer_only": {
+            "status": "PASS",
+            "evidence": "frontend/src/App.tsx:137-143 and frontend/src/components/Layout.tsx:110-115 restrict /tests-and-marks to ['admin', 'operator', 'viewer']; teacher and super_admin blocked."
+          },
+          "messages_legacy_tab_redirect": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/MessagesPage.tsx:184-185 redirects ?tab=exams or ?tab=marks to /tests-and-marks."
+          },
+          "messages_page_broadcasts_only": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/MessagesPage.tsx contains Broadcast recipients only with a link (:195) to /tests-and-marks."
+          },
+          "is_marks_locked_preserved": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/TestsAndMarksPage.tsx:311, :372, :822, :854, :879, :1096, :1191."
+          },
+          "is_completed_false_banner_no_close_test_action": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/TestsAndMarksPage.tsx:983-993 shows amber 'Exam not complete' banner; zero 'Close test' / closeExam actions anywhere in TestsAndMarksPage.tsx."
+          },
+          "include_attendance_absent_unchecked_default": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/TestsAndMarksPage.tsx:150 initializes includeAttendanceAbsent to false."
+          },
+          "409_manual_alert_already_sent_confirm": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/TestsAndMarksPage.tsx:508-515, :1007, :1045-1050, :1330."
+          },
+          "whatsapp_status_badge_no_green_check_on_sent_no_raw_error_message": {
+            "status": "PASS",
+            "evidence": "frontend/src/utils/whatsappStatus.ts:44-49 (sent is amber 'Sent, awaiting delivery') and :75-93 (maps errorCode only, never raw error_message); frontend/src/components/WhatsAppStatusBadge.tsx:33-37 (Send icon on sent, CheckCheck only on delivered/read)."
+          },
+          "row_actions_menu_send_manually": {
+            "status": "PASS",
+            "evidence": "frontend/src/components/RowActionsMenu.tsx:15-70; wired with label='Send manually' in AttendancePage.tsx:1184, :1473, :1594, FeesPage.tsx:1556, :1743, and TestsAndMarksPage.tsx:665."
+          },
+          "mid_session_422_403_demotion": {
+            "status": "PASS",
+            "evidence": "frontend/src/pages/TestsAndMarksPage.tsx:516-539 and :593-594 (403 WHATSAPP_AUTOMATION_DISABLED sets autoDisabledNotice + demotes; 422 WHATSAPP_OPT_IN_REQUIRED demotes row + flips optInMap entry false). Same pattern in AttendancePage.tsx:541, :547, :604 and FeesPage.tsx:396-401."
+          },
+          "fetch_all_students_opt_in_map_20_page_2000_cap_and_notice": {
+            "status": "PASS",
+            "evidence": "frontend/src/utils/whatsappOptInLookup.ts:4-35 (MAX_OPT_IN_LOOKUP_PAGES = 20, PAGE_SIZE = 100, sets capHit = true when truncated); notice rendered in AttendancePage.tsx:995, FeesPage.tsx:1369, and TestsAndMarksPage.tsx:973."
+          },
+          "zero_polling": {
+            "status": "PASS",
+            "evidence": "Zero setInterval calls in AttendancePage.tsx, FeesPage.tsx, TestsAndMarksPage.tsx, StudentsPage.tsx, and BulkPaymentModal.tsx (only OTP countdown timers exist in ForgotPasswordPage.tsx and RegisterInstitutePage.tsx)."
+          }
+        }
+      }
+    },
+    "known_low_severity_findings": [
+      {
+        "id": "LOW-V32-001",
+        "severity": "low",
+        "assigned_to": "Agent 03",
+        "file": "backend/app/services/notification_service.py:173",
+        "issue": "Failure-code regex matches 190/368 anywhere in reason text via \\b(190|368)\\b instead of anchoring to the start of the reason string."
+      },
+      {
+        "id": "LOW-V32-002",
+        "severity": "low",
+        "assigned_to": "Agent 03",
+        "file": "backend/app/services/notification_service.py:685",
+        "issue": "API-079 webhook handler still falls back to payload.get('uuid') when requestId is missing."
+      },
+      {
+        "id": "LOW-V32-003",
+        "severity": "low",
+        "assigned_to": "Agent 03",
+        "file": "backend/app/services/notification_service.py:1742-1743",
+        "issue": "Duplicate inline comment near the marks_secured manual alert_sent guard."
+      }
+    ],
+    "non_blocking_observations": [
+      {
+        "id": "OBS-V32-001",
+        "severity": "info",
+        "file": "frontend/src/types/api.ts:1",
+        "note": "Header comment still reads '(v3.1.0)' instead of '(v3.2.0)'."
+      },
+      {
+        "id": "OBS-V32-002",
+        "severity": "info",
+        "file": "02_system_contract.yaml",
+        "note": "Pre-existing from v2.1.0 (90198f3): API-031 AuditLogItem includes entity_label in OpenAPI and frontend/src/types/api.ts, omitted from 02_system_contract.yaml."
+      },
+      {
+        "id": "OBS-V32-003",
+        "severity": "info",
+        "file": "frontend/src/pages/TestsAndMarksPage.tsx:1012",
+        "note": "Batch summary defensively counts unused alias EXCLUDED_ATTENDANCE_ABSENT alongside canonical STUDENT_ATTENDANCE_ABSENT."
+      }
+    ],
+    "known_non_defect_limitations": [
+      {
+        "id": "OQ-027",
+        "note": "Inbound STOP replies do not automatically opt out students."
+      },
+      {
+        "id": "OQ-029",
+        "note": "API-076 GET /api/v1/notifications/whatsapp has no date filter."
+      }
+    ],
+    "defects": []
+  }
 }
