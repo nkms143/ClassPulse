@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Archive,
+  Award,
   BookOpen,
   Building2,
   CalendarCheck2,
@@ -100,9 +101,16 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/messages',
-    label: 'Messages & Marks',
+    label: 'Messages',
     shortLabel: 'Messages',
     icon: MessageSquareText,
+    roles: ['admin', 'operator', 'viewer'],
+  },
+  {
+    to: '/tests-and-marks',
+    label: 'Tests & Marks',
+    shortLabel: 'Marks',
+    icon: Award,
     roles: ['admin', 'operator', 'viewer'],
   },
   {
