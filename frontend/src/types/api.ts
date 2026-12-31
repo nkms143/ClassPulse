@@ -1,4 +1,4 @@
-// Strictly mirrors 02_system_contract.yaml (v3.1.0)
+// Strictly mirrors 02_system_contract.yaml (v3.2.0)
 
 export type UserRole = 'super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher';
 export type InstituteType = 'tuition' | 'school';

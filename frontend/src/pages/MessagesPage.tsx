@@ -180,8 +180,13 @@ export function MessagesPage() {
       .catch(() => {});
   };
 
-  // Redirect legacy ?tab=exams or ?tab=marks links to the standalone Tests & Marks page.
-  if (requestedTab === 'exams' || requestedTab === 'marks') {
+  // Redirect legacy ?tab=exams|exam|marks|tests links to the standalone Tests & Marks page.
+  if (
+    requestedTab === 'exams' ||
+    requestedTab === 'exam' ||
+    requestedTab === 'marks' ||
+    requestedTab === 'tests'
+  ) {
     return <Navigate to="/tests-and-marks" replace />;
   }
 

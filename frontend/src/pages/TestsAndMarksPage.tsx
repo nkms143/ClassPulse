@@ -1008,9 +1008,7 @@ export function TestsAndMarksPage() {
                     const inProgressCount =
                       countReason('IN_PROGRESS') + countReason('NOTIFICATION_IN_PROGRESS');
                     const staleQueuedCount = countReason('STALE_QUEUED');
-                    const excludedAbsentCount =
-                      countReason('EXCLUDED_ATTENDANCE_ABSENT') +
-                      countReason('STUDENT_ATTENDANCE_ABSENT');
+                    const excludedAbsentCount = countReason('STUDENT_ATTENDANCE_ABSENT');
                     const internalErrorCount = countReason('INTERNAL_ERROR');
 
                     return (
