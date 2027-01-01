@@ -4,7 +4,7 @@ import calendar
 import logging
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import cast
+from typing import Any, TypedDict, cast
 from uuid import UUID
 
 from fastapi import status
@@ -21,6 +21,8 @@ from app.models.student import Student
 from app.models.student_fee_history import StudentFeeHistory
 from app.models.user import User
 from app.schemas.student import (
+    BulkWhatsAppConsentRequest,
+    BulkWhatsAppConsentResponse,
     MessageLogSentRequest,
     MessageLogSentResponse,
     MessageRecipientItem,
@@ -35,10 +37,66 @@ from app.schemas.student import (
     StudentStatusType,
     StudentUpdateRequest,
     StudentUpdateResponse,
+    WhatsAppOptInSourceType,
+    WhatsAppOptOutReasonType,
 )
 from app.services.audit_service import add_audit_log
 
 logger = logging.getLogger("classpulse")
+
+
+class _ConsentFields(TypedDict):
+    whatsapp_opt_in: bool
+    whatsapp_opt_in_at: Any
+    whatsapp_opt_in_by: UUID | None
+    whatsapp_opt_in_source: WhatsAppOptInSourceType | None
+    whatsapp_opt_in_note: str | None
+    whatsapp_opt_out_at: Any
+    whatsapp_opt_out_reason: WhatsAppOptOutReasonType | None
+
+
+def _consent_fields(student: Student) -> _ConsentFields:
+    return {
+        "whatsapp_opt_in": getattr(student, "whatsapp_opt_in", False) is True,
+        "whatsapp_opt_in_at": getattr(student, "whatsapp_opt_in_at", None),
+        "whatsapp_opt_in_by": getattr(student, "whatsapp_opt_in_by", None),
+        "whatsapp_opt_in_source": cast(
+            WhatsAppOptInSourceType | None, getattr(student, "whatsapp_opt_in_source", None)
+        ),
+        "whatsapp_opt_in_note": getattr(student, "whatsapp_opt_in_note", None),
+        "whatsapp_opt_out_at": getattr(student, "whatsapp_opt_out_at", None),
+        "whatsapp_opt_out_reason": cast(
+            WhatsAppOptOutReasonType | None, getattr(student, "whatsapp_opt_out_reason", None)
+        ),
+    }
+
+
+def _validate_opt_in_source_and_note(
+    source: str | None,
+    note: str | None,
+) -> tuple[str, str | None]:
+    if not source:
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="whatsapp_opt_in_source is required when enabling WhatsApp opt-in.",
+            error_code="VALIDATION_ERROR",
+        )
+    cleaned_note = note.strip() if isinstance(note, str) else None
+    if cleaned_note == "":
+        cleaned_note = None
+    if source == "verbal_office" and not cleaned_note:
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="whatsapp_opt_in_note is required for verbal_office consent.",
+            error_code="VALIDATION_ERROR",
+        )
+    if cleaned_note is not None and len(cleaned_note) > 200:
+        raise AppException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="whatsapp_opt_in_note must be 200 characters or fewer.",
+            error_code="VALIDATION_ERROR",
+        )
+    return source, cleaned_note
 
 
 def _handle_student_integrity_error(exc: IntegrityError) -> AppException:
@@ -137,6 +195,7 @@ async def list_students(
             date_of_birth=getattr(row[0], "date_of_birth", None),
             enrollment_date=row[0].enrollment_date,
             status=row[0].status,
+            **_consent_fields(row[0]),
             created_at=row[0].created_at,
             updated_at=row[0].updated_at,
         )
@@ -177,6 +236,7 @@ async def get_student_detail(
         billing_cycle_day=student.billing_cycle_day,
         enrollment_date=student.enrollment_date,
         status=cast(StudentStatusType, student.status),
+        **_consent_fields(student),
         created_by=student.created_by,
         updated_by=student.updated_by,
         created_at=student.created_at,
@@ -251,6 +311,17 @@ async def create_student(
                         error_code="VALIDATION_ERROR",
                     )
             now = now_ist()
+            opt_in_at = None
+            opt_in_by = None
+            opt_in_source = None
+            opt_in_note = None
+            if payload.whatsapp_opt_in:
+                opt_in_source, opt_in_note = _validate_opt_in_source_and_note(
+                    payload.whatsapp_opt_in_source, payload.whatsapp_opt_in_note
+                )
+                opt_in_at = now
+                opt_in_by = actor.id
+
             student = Student(
                 institute_id=actor.institute_id,
                 student_code=student_code,
@@ -264,6 +335,11 @@ async def create_student(
                 date_of_birth=payload.date_of_birth,
                 enrollment_date=payload.enrollment_date,
                 status=payload.status,
+                whatsapp_opt_in=payload.whatsapp_opt_in,
+                whatsapp_opt_in_at=opt_in_at,
+                whatsapp_opt_in_by=opt_in_by,
+                whatsapp_opt_in_source=opt_in_source,
+                whatsapp_opt_in_note=opt_in_note,
                 created_by=actor.id,
                 updated_by=actor.id,
                 created_at=now,
@@ -315,6 +391,7 @@ async def create_student(
         billing_cycle_day=student.billing_cycle_day,
         enrollment_date=student.enrollment_date,
         status=cast(StudentStatusType, student.status),
+        **_consent_fields(student),
         created_by=student.created_by,
         updated_by=student.updated_by,
         created_at=student.created_at,
@@ -344,6 +421,11 @@ async def update_student(
 
             old_batch_id = student.batch_id
             old_fee = student.monthly_fee_amount
+            old_whatsapp = student.parent_whatsapp
+            phone_changed = False
+            consent_audit_meta: dict[str, Any] | None = None
+            consent_audit_reason: str | None = None
+            now_upd = now_ist()
 
             target_batch_id = payload.batch_id or student.batch_id
             batch = (
@@ -379,8 +461,12 @@ async def update_student(
                 changed_fields.append("parent_name")
 
             if payload.parent_whatsapp is not None:
-                student.parent_whatsapp = payload.parent_whatsapp
-                changed_fields.append("parent_whatsapp")
+                if payload.parent_whatsapp != old_whatsapp:
+                    phone_changed = True
+                    student.parent_whatsapp = payload.parent_whatsapp
+                    changed_fields.append("parent_whatsapp")
+                else:
+                    student.parent_whatsapp = payload.parent_whatsapp
 
             if payload.batch_id is not None and payload.batch_id != student.batch_id:
                 student.batch_id = payload.batch_id
@@ -418,6 +504,100 @@ async def update_student(
                 action = "DEACTIVATE" if payload.status == "Inactive" else "REACTIVATE"
                 student.status = payload.status
                 changed_fields.append("status")
+
+            # --- WhatsApp consent rules (REQ-004, EDGE-062) ---
+            if phone_changed and getattr(student, "whatsapp_opt_in", False) is True:
+                # Reset ONLY opted-in students to NUMBER_CHANGED (even if whatsapp_opt_in=True is echoed).
+                prev_snapshot = {
+                    "previous_opt_in": True,
+                    "previous_opt_in_source": getattr(student, "whatsapp_opt_in_source", None),
+                    "previous_opt_out_reason": getattr(student, "whatsapp_opt_out_reason", None),
+                    "new_opt_in": False,
+                    "new_opt_out_reason": "NUMBER_CHANGED",
+                }
+                student.whatsapp_opt_in = False
+                student.whatsapp_opt_out_at = now_upd
+                student.whatsapp_opt_out_reason = "NUMBER_CHANGED"
+                changed_fields.append("whatsapp_opt_in")
+                consent_audit_reason = "parent_whatsapp_changed"
+                consent_audit_meta = prev_snapshot
+            else:
+                # If phone changed while student was NOT opted in, or phone did not change:
+                # process submitted consent fields by the normal rules, including PROVIDER_OPTOUT admin override.
+                opt_in_submitted = "whatsapp_opt_in" in payload.model_fields_set and payload.whatsapp_opt_in is not None
+                source_submitted = "whatsapp_opt_in_source" in payload.model_fields_set
+                note_submitted = "whatsapp_opt_in_note" in payload.model_fields_set
+                cur_opt_in = getattr(student, "whatsapp_opt_in", False) is True
+                cur_source = getattr(student, "whatsapp_opt_in_source", None)
+                cur_note = getattr(student, "whatsapp_opt_in_note", None)
+                cur_out_reason = getattr(student, "whatsapp_opt_out_reason", None)
+
+                if opt_in_submitted and payload.whatsapp_opt_in is True and not cur_opt_in:
+                    # Enabling consent from opted-out state
+                    if cur_out_reason == "PROVIDER_OPTOUT":
+                        if actor.role != "admin":
+                            raise AppException(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                detail="Only admin can override a PROVIDER_OPTOUT status.",
+                                error_code="FORBIDDEN",
+                            )
+                        if not payload.confirm_override_provider_optout:
+                            raise AppException(
+                                status_code=status.HTTP_409_CONFLICT,
+                                detail="confirm_override_provider_optout=true is required to re-enable after PROVIDER_OPTOUT.",
+                                error_code="PROVIDER_OPTOUT_OVERRIDE_REQUIRED",
+                            )
+                    eff_source, eff_note = _validate_opt_in_source_and_note(
+                        payload.whatsapp_opt_in_source,
+                        payload.whatsapp_opt_in_note,
+                    )
+                    consent_audit_meta = {
+                        "previous_opt_in": False,
+                        "previous_opt_out_reason": cur_out_reason,
+                        "new_opt_in": True,
+                        "new_opt_in_source": eff_source,
+                    }
+                    consent_audit_reason = (
+                        "provider_optout_override"
+                        if cur_out_reason == "PROVIDER_OPTOUT"
+                        else "whatsapp_opt_in"
+                    )
+                    student.whatsapp_opt_in = True
+                    student.whatsapp_opt_in_at = now_upd
+                    student.whatsapp_opt_in_by = actor.id
+                    student.whatsapp_opt_in_source = eff_source
+                    student.whatsapp_opt_in_note = eff_note
+                    student.whatsapp_opt_out_at = None
+                    student.whatsapp_opt_out_reason = None
+                    changed_fields.append("whatsapp_opt_in")
+                elif opt_in_submitted and payload.whatsapp_opt_in is False and cur_opt_in:
+                    # Manual opt-out
+                    consent_audit_meta = {
+                        "previous_opt_in": True,
+                        "previous_opt_in_source": cur_source,
+                        "new_opt_in": False,
+                        "new_opt_out_reason": "MANUAL_OPTOUT",
+                    }
+                    consent_audit_reason = "manual_optout"
+                    student.whatsapp_opt_in = False
+                    student.whatsapp_opt_out_at = now_upd
+                    student.whatsapp_opt_out_reason = "MANUAL_OPTOUT"
+                    changed_fields.append("whatsapp_opt_in")
+                elif cur_opt_in and (source_submitted or note_submitted):
+                    new_source = payload.whatsapp_opt_in_source if source_submitted else cur_source
+                    new_note = payload.whatsapp_opt_in_note if note_submitted else cur_note
+                    if new_source != cur_source or new_note != cur_note:
+                        eff_source, eff_note = _validate_opt_in_source_and_note(new_source, new_note)
+                        consent_audit_meta = {
+                            "previous_opt_in": True,
+                            "previous_opt_in_source": cur_source,
+                            "new_opt_in": True,
+                            "new_opt_in_source": eff_source,
+                        }
+                        consent_audit_reason = "consent_metadata_updated"
+                        student.whatsapp_opt_in_source = eff_source
+                        student.whatsapp_opt_in_note = eff_note
+                        changed_fields.append("whatsapp_opt_in_source")
 
             conflict = (
                 await db.execute(
@@ -498,6 +678,16 @@ async def update_student(
                 action=action,
                 metadata={"changed_fields": changed_fields, "status": student.status},
             )
+            if consent_audit_meta is not None:
+                add_audit_log(
+                    db,
+                    actor=actor,
+                    entity_type="student",
+                    entity_id=student.id,
+                    action="WHATSAPP_CONSENT_UPDATE",
+                    reason=consent_audit_reason,
+                    metadata=consent_audit_meta,
+                )
     except IntegrityError as exc:
         raise _handle_student_integrity_error(exc) from exc
 
@@ -514,6 +704,7 @@ async def update_student(
         billing_cycle_day=student.billing_cycle_day,
         enrollment_date=student.enrollment_date,
         status=cast(StudentStatusType, student.status),
+        **_consent_fields(student),
         updated_by=student.updated_by,
         updated_at=student.updated_at,
     )
@@ -724,4 +915,121 @@ async def log_message_sent(
         context_key=row.context_key,
         sent_by=row.sent_by,
         sent_at=row.sent_at,
+    )
+
+
+async def bulk_update_whatsapp_consent(
+    db: AsyncSession,
+    *,
+    payload: BulkWhatsAppConsentRequest,
+    actor: User,
+) -> BulkWhatsAppConsentResponse:
+    """Bulk opt-in WhatsApp consent for active students in a batch (API-077, REQ-004, REQ-030)."""
+    institute_id = actor.institute_id
+    if institute_id is None:
+        raise AppException(status_code=403, error_code="FORBIDDEN", detail="Institute context required.")
+
+    eff_source, eff_note = _validate_opt_in_source_and_note(
+        payload.consent_source, payload.consent_note
+    )
+    now = now_ist()
+
+    async with db.begin():
+        batch = (
+            await db.execute(
+                select(Batch).where(
+                    Batch.id == payload.batch_id,
+                    Batch.institute_id == institute_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if batch is None:
+            raise AppException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Batch not found.",
+                error_code="BATCH_NOT_FOUND",
+            )
+
+        conditions = [
+            Student.institute_id == institute_id,
+            Student.batch_id == payload.batch_id,
+            Student.status == "Active",
+        ]
+        if payload.student_ids is not None:
+            if len(payload.student_ids) > 100:
+                raise AppException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="student_ids cannot contain more than 100 items.",
+                    error_code="VALIDATION_ERROR",
+                )
+            conditions.append(Student.id.in_(payload.student_ids))
+        else:
+            active_count = (
+                await db.execute(select(func.count(Student.id)).where(*conditions))
+            ).scalar_one()
+            if active_count > 100:
+                raise AppException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Batch has more than 100 active students; provide explicit student_ids (max 100).",
+                    error_code="VALIDATION_ERROR",
+                )
+
+        students = list(
+            (
+                await db.execute(
+                    select(Student)
+                    .where(*conditions)
+                    .order_by(Student.id.asc())
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        updated_count = 0
+        skipped_provider_optout_count = 0
+        already_opted_in_count = 0
+
+        for student in students:
+            if getattr(student, "whatsapp_opt_in", False):
+                already_opted_in_count += 1
+                continue
+            if getattr(student, "whatsapp_opt_out_reason", None) == "PROVIDER_OPTOUT":
+                skipped_provider_optout_count += 1
+                continue
+
+            prev_reason = getattr(student, "whatsapp_opt_out_reason", None)
+            student.whatsapp_opt_in = True
+            student.whatsapp_opt_in_at = now
+            student.whatsapp_opt_in_by = actor.id
+            student.whatsapp_opt_in_source = eff_source
+            student.whatsapp_opt_in_note = eff_note
+            student.whatsapp_opt_out_at = None
+            student.whatsapp_opt_out_reason = None
+            student.updated_by = actor.id
+            student.updated_at = now
+            updated_count += 1
+
+            add_audit_log(
+                db,
+                actor=actor,
+                entity_type="student",
+                entity_id=student.id,
+                action="WHATSAPP_CONSENT_UPDATE",
+                reason="bulk_whatsapp_opt_in",
+                metadata={
+                    "batch_id": str(payload.batch_id),
+                    "previous_opt_in": False,
+                    "previous_opt_out_reason": prev_reason,
+                    "new_opt_in": True,
+                    "new_opt_in_source": eff_source,
+                },
+            )
+
+    return BulkWhatsAppConsentResponse(
+        batch_id=payload.batch_id,
+        updated_count=updated_count,
+        skipped_provider_optout_count=skipped_provider_optout_count,
+        already_opted_in_count=already_opted_in_count,
     )

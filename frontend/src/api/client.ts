@@ -145,10 +145,11 @@ export interface RequestOptions {
   body?: unknown;
   query?: Record<string, string | number | boolean | undefined | null>;
   skipAuthRedirect?: boolean;
+  timeoutMs?: number;
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, query, skipAuthRedirect = false } = options;
+  const { method = 'GET', body, query, skipAuthRedirect = false, timeoutMs } = options;
   const token = getStoredToken();
 
   const headers: Record<string, string> = {
@@ -162,15 +163,31 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer =
+    controller && timeoutMs
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+
   let response: Response;
   try {
     response = await fetch(buildUrl(path, query), {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller?.signal,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(
+        408,
+        'Request took too long — refresh delivery status before retrying.',
+        'REQUEST_TIMEOUT',
+      );
+    }
     throw new ApiError(0, 'Network error: unable to reach the ClassPulse API server.');
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   if (response.status === 401 && !skipAuthRedirect) {

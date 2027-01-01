@@ -67,3 +67,9 @@ frontend/.firebase/hosting.ZGlzdA.cache
 *.dump
 backups/
 
+
+# Phase 3 local raw MSG91 captures (contains test phone numbers)
+backend/phase3_capture/
+
+tsconfig.tsbuildinfo
+

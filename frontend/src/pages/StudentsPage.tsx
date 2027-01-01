@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Edit3,
   Eye,
+  MessageCircle,
   Plus,
   Search,
   UserCheck,
@@ -22,11 +23,14 @@ import {
 import { useAuth } from '../context/AuthContext';
 import type {
   BatchItem,
+  BulkWhatsAppConsentResponse,
   FeeHead,
   StudentDetail,
   StudentFeeHistoryItem,
   StudentItem,
   StudentStatus,
+  UpdateStudentRequest,
+  WhatsAppOptInSource,
 } from '../types/api';
 import { formatClassLabel } from '../utils/academicYear';
 import { formatDisplayDate, formatFeeMonth } from '../utils/dateFormat';
@@ -42,6 +46,49 @@ import {
   YMD_REGEX,
 } from '../utils/format';
 import { getTerms } from '../utils/terminology';
+
+const CONSENT_SOURCE_OPTIONS: Array<{ value: WhatsAppOptInSource; label: string }> = [
+  { value: 'admission_form', label: 'Admission Form' },
+  { value: 'paper_form', label: 'Paper Form' },
+  { value: 'whatsapp_reply', label: 'WhatsApp Reply' },
+  { value: 'verbal_office', label: 'Verbal (Office)' },
+];
+
+function renderConsentBadge(s: StudentItem) {
+  if (s.whatsapp_opt_in) {
+    return (
+      <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+        WA Opted In
+      </span>
+    );
+  }
+  if (s.whatsapp_opt_out_reason === 'PROVIDER_OPTOUT') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+        WA Provider Opt-Out
+      </span>
+    );
+  }
+  if (s.whatsapp_opt_out_reason === 'NUMBER_CHANGED') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+        WA Reset (Number Changed)
+      </span>
+    );
+  }
+  if (s.whatsapp_opt_out_reason === 'MANUAL_OPTOUT') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+        WA Opted Out
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500">
+      No WA Consent
+    </span>
+  );
+}
 
 export function StudentsPage() {
   const { user, hasRole } = useAuth();
@@ -79,8 +126,24 @@ export function StudentsPage() {
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [enrollmentDate, setEnrollmentDate] = useState(todayIST());
   const [status, setStatus] = useState<StudentStatus>('Active');
+  const [waOptIn, setWaOptIn] = useState(false);
+  const [waOptInSource, setWaOptInSource] = useState<WhatsAppOptInSource>('admission_form');
+  const [waOptInNote, setWaOptInNote] = useState('');
+  const [waConfirmOverrideProvider, setWaConfirmOverrideProvider] = useState(false);
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Bulk WhatsApp Consent modal (API-077, admin only)
+  const [bulkConsentOpen, setBulkConsentOpen] = useState(false);
+  const [bulkConsentBatchId, setBulkConsentBatchId] = useState('');
+  const [bulkConsentSource, setBulkConsentSource] =
+    useState<WhatsAppOptInSource>('admission_form');
+  const [bulkConsentNote, setBulkConsentNote] = useState('');
+  const [bulkConsentConfirmed, setBulkConsentConfirmed] = useState(false);
+  const [bulkConsentSubmitting, setBulkConsentSubmitting] = useState(false);
+  const [bulkConsentError, setBulkConsentError] = useState<string | null>(null);
+  const [bulkConsentResult, setBulkConsentResult] =
+    useState<BulkWhatsAppConsentResponse | null>(null);
 
   // Detail modal
   const [detailStudent, setDetailStudent] = useState<StudentDetail | null>(null);
@@ -153,6 +216,10 @@ export function StudentsPage() {
     setDateOfBirth('');
     setEnrollmentDate(todayIST());
     setStatus('Active');
+    setWaOptIn(false);
+    setWaOptInSource('admission_form');
+    setWaOptInNote('');
+    setWaConfirmOverrideProvider(false);
     setFormError(null);
     setOptInSelections({});
     if (isSchoolMode && isAdmin) {
@@ -186,6 +253,10 @@ export function StudentsPage() {
     setDateOfBirth(student.date_of_birth ?? '');
     setEnrollmentDate(student.enrollment_date);
     setStatus(student.status);
+    setWaOptIn(Boolean(student.whatsapp_opt_in));
+    setWaOptInSource(student.whatsapp_opt_in_source ?? 'admission_form');
+    setWaOptInNote(student.whatsapp_opt_in_note ?? '');
+    setWaConfirmOverrideProvider(false);
     setFormError(null);
     setFormModalOpen(true);
   };
@@ -249,12 +320,36 @@ export function StudentsPage() {
       setFormError('Date of Birth must be a valid YYYY-MM-DD date.');
       return;
     }
+    const cleanWaNote = waOptInNote.trim();
+    if (waOptIn && waOptInSource === 'verbal_office' && !cleanWaNote) {
+      setFormError('A consent note is required when consent source is Verbal (Office).');
+      return;
+    }
+    if (cleanWaNote.length > 200) {
+      setFormError('WhatsApp consent note cannot exceed 200 characters.');
+      return;
+    }
+    const isReenablingProviderOptout =
+      Boolean(editingStudent) &&
+      !editingStudent!.whatsapp_opt_in &&
+      editingStudent!.whatsapp_opt_out_reason === 'PROVIDER_OPTOUT' &&
+      waOptIn;
+    if (isReenablingProviderOptout) {
+      if (!isAdmin) {
+        setFormError('Only admin can override a PROVIDER_OPTOUT status.');
+        return;
+      }
+      if (!waConfirmOverrideProvider) {
+        setFormError('Please confirm the explicit override checkbox to re-enable after PROVIDER_OPTOUT.');
+        return;
+      }
+    }
 
     setFormSubmitting(true);
     setFormError(null);
     try {
       if (editingStudent) {
-        await studentsApi.update(editingStudent.id, {
+        const updatePayload: UpdateStudentRequest = {
           full_name: trimmedName,
           parent_name: trimmedParent,
           parent_whatsapp: normalizedPhone,
@@ -264,7 +359,26 @@ export function StudentsPage() {
           date_of_birth: cleanDob || null,
           enrollment_date: enrollmentDate,
           status,
-        });
+        };
+        const optInChanged = waOptIn !== Boolean(editingStudent.whatsapp_opt_in);
+        const sourceChanged =
+          waOptIn && waOptInSource !== (editingStudent.whatsapp_opt_in_source ?? null);
+        const noteChanged =
+          waOptIn && (cleanWaNote || null) !== (editingStudent.whatsapp_opt_in_note ?? null);
+        if (optInChanged) {
+          updatePayload.whatsapp_opt_in = waOptIn;
+        }
+        if (optInChanged && waOptIn) {
+          updatePayload.whatsapp_opt_in_source = waOptInSource;
+          updatePayload.whatsapp_opt_in_note = cleanWaNote || null;
+        } else if (sourceChanged || noteChanged) {
+          updatePayload.whatsapp_opt_in_source = waOptInSource;
+          updatePayload.whatsapp_opt_in_note = cleanWaNote || null;
+        }
+        if (isReenablingProviderOptout && waConfirmOverrideProvider) {
+          updatePayload.confirm_override_provider_optout = true;
+        }
+        await studentsApi.update(editingStudent.id, updatePayload);
         showToast('Student profile updated.', 'success');
       } else {
         const created = await studentsApi.create({
@@ -277,6 +391,13 @@ export function StudentsPage() {
           ...(cleanDob ? { date_of_birth: cleanDob } : {}),
           enrollment_date: enrollmentDate,
           status,
+          whatsapp_opt_in: waOptIn,
+          ...(waOptIn
+            ? {
+                whatsapp_opt_in_source: waOptInSource,
+                ...(cleanWaNote ? { whatsapp_opt_in_note: cleanWaNote } : {}),
+              }
+            : {}),
         });
         if (isSchoolMode && isAdmin) {
           const enrollmentMonth = enrollmentDate.slice(0, 7);
@@ -377,14 +498,34 @@ export function StudentsPage() {
         </div>
 
         {canEdit && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 transition-colors self-start sm:self-auto"
-          >
-            <Plus className="h-4 w-4" />
-            Add Student
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkConsentBatchId(batchFilter || activeBatches[0]?.id || '');
+                  setBulkConsentSource('admission_form');
+                  setBulkConsentNote('');
+                  setBulkConsentConfirmed(false);
+                  setBulkConsentError(null);
+                  setBulkConsentResult(null);
+                  setBulkConsentOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 min-h-[44px] text-sm font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Bulk WhatsApp Consent
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 min-h-[44px] text-sm font-semibold text-white hover:bg-brand-700 transition-colors"
+            >
+              <Plus className="h-4 w-4" />
+              Add Student
+            </button>
+          </div>
         )}
       </div>
 
@@ -494,6 +635,7 @@ export function StudentsPage() {
                           <p className="text-xs font-mono text-slate-500">
                             {formatWhatsAppDisplay(s.parent_whatsapp)}
                           </p>
+                          <div className="mt-1">{renderConsentBadge(s)}</div>
                         </td>
                         <td className="py-3 px-3 text-slate-700">
                           {formatClassLabel(s.batch_name, s.batch_academic_year)}
@@ -592,6 +734,7 @@ export function StudentsPage() {
                           {formatWhatsAppDisplay(s.parent_whatsapp)}
                         </span>
                       </div>
+                      <div className="col-span-2 pt-0.5">{renderConsentBadge(s)}</div>
                     </div>
 
                     <div className="flex flex-wrap gap-2">
@@ -717,6 +860,15 @@ export function StudentsPage() {
                   Normalized: +91 {normalizeIndianPhone(parentWhatsapp)}
                 </p>
               )}
+              {editingStudent &&
+                editingStudent.whatsapp_opt_in &&
+                isValidIndianPhone(parentWhatsapp) &&
+                normalizeIndianPhone(parentWhatsapp) !==
+                  normalizeIndianPhone(editingStudent.parent_whatsapp) && (
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1.5">
+                    Changing the WhatsApp number will reset consent to <strong>NUMBER_CHANGED</strong>. Consent must be re-confirmed for the new number.
+                  </p>
+                )}
             </div>
 
             <div>
@@ -938,6 +1090,105 @@ export function StudentsPage() {
             );
           })()}
 
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  WhatsApp Notification Consent
+                </p>
+                <p className="text-xs text-slate-500">
+                  Parent opt-in must be obtained (e.g., via admission form consent line) before sending automated WhatsApp messages.
+                </p>
+              </div>
+              {editingStudent && renderConsentBadge(editingStudent)}
+            </div>
+
+            {editingStudent?.whatsapp_opt_out_reason === 'PROVIDER_OPTOUT' && !isAdmin ? (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                This parent opted out via WhatsApp (<strong>PROVIDER_OPTOUT</strong>). Only an admin can override this status.
+              </p>
+            ) : (
+              <>
+                <label className="inline-flex items-start gap-2.5 text-sm text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={waOptIn}
+                    onChange={(e) => {
+                      setWaOptIn(e.target.checked);
+                      if (!e.target.checked) {
+                        setWaConfirmOverrideProvider(false);
+                      }
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                  />
+                  <span>Parent has opted in to receive automated WhatsApp updates</span>
+                </label>
+
+                {waOptIn && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label htmlFor="st-wa-source" className="block text-xs font-medium text-slate-700 mb-1">
+                        Consent Source <span className="text-rose-600">*</span>
+                      </label>
+                      <select
+                        id="st-wa-source"
+                        value={waOptInSource}
+                        onChange={(e) => setWaOptInSource(e.target.value as WhatsAppOptInSource)}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[42px] text-sm"
+                      >
+                        {CONSENT_SOURCE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="st-wa-note" className="block text-xs font-medium text-slate-700 mb-1">
+                        Consent Note{' '}
+                        {waOptInSource === 'verbal_office' ? (
+                          <span className="text-rose-600">*</span>
+                        ) : (
+                          <span className="text-slate-400">(Optional)</span>
+                        )}
+                      </label>
+                      <input
+                        id="st-wa-note"
+                        type="text"
+                        maxLength={200}
+                        required={waOptInSource === 'verbal_office'}
+                        placeholder={
+                          waOptInSource === 'verbal_office'
+                            ? 'Who confirmed and when (required)'
+                            : 'e.g., Signed on admission form'
+                        }
+                        value={waOptInNote}
+                        onChange={(e) => setWaOptInNote(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 min-h-[42px] text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {editingStudent?.whatsapp_opt_out_reason === 'PROVIDER_OPTOUT' &&
+                  isAdmin &&
+                  waOptIn && (
+                    <label className="flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={waConfirmOverrideProvider}
+                        onChange={(e) => setWaConfirmOverrideProvider(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-rose-300 text-rose-600 focus:ring-rose-600"
+                      />
+                      <span>
+                        Confirm override of <strong>PROVIDER_OPTOUT</strong>: parent has explicitly re-consented to WhatsApp messages on this number.
+                      </span>
+                    </label>
+                  )}
+              </>
+            )}
+          </div>
+
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <button
               type="button"
@@ -1111,6 +1362,175 @@ export function StudentsPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Bulk WhatsApp Consent Modal (API-077, admin only) */}
+      <Modal
+        isOpen={bulkConsentOpen}
+        onClose={() => setBulkConsentOpen(false)}
+        title="Bulk WhatsApp Consent"
+        subtitle={`Record parent opt-in for active students in a ${terms.batch.toLowerCase()} (max 100 per call)`}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!bulkConsentBatchId) {
+              setBulkConsentError(`Please select an active ${terms.batch.toLowerCase()}.`);
+              return;
+            }
+            const trimmedNote = bulkConsentNote.trim();
+            if (!trimmedNote) {
+              setBulkConsentError('Consent note is required.');
+              return;
+            }
+            if (trimmedNote.length > 200) {
+              setBulkConsentError('Consent note cannot exceed 200 characters.');
+              return;
+            }
+            if (!bulkConsentConfirmed) {
+              setBulkConsentError('Please confirm that parent opt-in was obtained.');
+              return;
+            }
+
+            setBulkConsentSubmitting(true);
+            setBulkConsentError(null);
+            setBulkConsentResult(null);
+            try {
+              const res = await studentsApi.bulkUpdateWhatsAppConsent({
+                batch_id: bulkConsentBatchId,
+                consent_source: bulkConsentSource,
+                consent_note: trimmedNote,
+                confirmed: true,
+              });
+              setBulkConsentResult(res);
+              showToast(
+                `Bulk consent applied: ${res.updated_count} updated, ${res.skipped_provider_optout_count} skipped (provider opt-out), ${res.already_opted_in_count} already opted in.`,
+                'success',
+              );
+              await loadStudents();
+            } catch (err) {
+              setBulkConsentError(
+                getApiErrorMessage(err, {
+                  path: '/api/v1/students/whatsapp-consent/bulk',
+                  fallback: 'Unable to apply bulk WhatsApp consent.',
+                }),
+              );
+            } finally {
+              setBulkConsentSubmitting(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+            Applies to active students in the selected {terms.batch.toLowerCase()} (max 100 per call). Students marked <strong>PROVIDER_OPTOUT</strong> are automatically skipped.
+          </p>
+
+          {bulkConsentError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
+            >
+              {bulkConsentError}
+            </div>
+          )}
+
+          {bulkConsentResult && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs text-emerald-900 space-y-1">
+              <p className="font-semibold">Bulk Consent Applied</p>
+              <p>
+                Updated: <strong>{bulkConsentResult.updated_count}</strong> • Skipped (PROVIDER_OPTOUT):{' '}
+                <strong>{bulkConsentResult.skipped_provider_optout_count}</strong> • Already opted in:{' '}
+                <strong>{bulkConsentResult.already_opted_in_count}</strong>
+              </p>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="bulk-wa-batch" className="block text-sm font-medium text-slate-700 mb-1">
+              Active {terms.batch} <span className="text-rose-600">*</span>
+            </label>
+            <select
+              id="bulk-wa-batch"
+              required
+              value={bulkConsentBatchId}
+              onChange={(e) => setBulkConsentBatchId(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
+            >
+              <option value="" disabled>
+                Select {terms.batch}
+              </option>
+              {activeBatches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {formatClassLabel(b.batch_name, b.batch_academic_year ?? b.academic_year)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="bulk-wa-source" className="block text-sm font-medium text-slate-700 mb-1">
+              Consent Source <span className="text-rose-600">*</span>
+            </label>
+            <select
+              id="bulk-wa-source"
+              value={bulkConsentSource}
+              onChange={(e) => setBulkConsentSource(e.target.value as WhatsAppOptInSource)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 min-h-[44px] text-sm"
+            >
+              {CONSENT_SOURCE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="bulk-wa-note" className="block text-sm font-medium text-slate-700 mb-1">
+              Consent Note <span className="text-rose-600">*</span>
+            </label>
+            <input
+              id="bulk-wa-note"
+              type="text"
+              required
+              maxLength={200}
+              placeholder="e.g., Signed parent consent forms collected Dec 2026"
+              value={bulkConsentNote}
+              onChange={(e) => setBulkConsentNote(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 px-3.5 min-h-[44px] text-sm"
+            />
+          </div>
+
+          <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bulkConsentConfirmed}
+              onChange={(e) => setBulkConsentConfirmed(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+            />
+            <span>
+              I confirm that parent WhatsApp opt-in consent has been obtained for the eligible students in this {terms.batch.toLowerCase()}.
+            </span>
+          </label>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setBulkConsentOpen(false)}
+              disabled={bulkConsentSubmitting}
+              className="rounded-xl border border-slate-300 bg-white px-4 min-h-[44px] text-sm font-medium text-slate-700"
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              disabled={bulkConsentSubmitting || !bulkConsentConfirmed}
+              className="rounded-xl bg-emerald-600 px-5 min-h-[44px] text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              {bulkConsentSubmitting ? 'Applying...' : 'Apply Bulk Consent'}
+            </button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

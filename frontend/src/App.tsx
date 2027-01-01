@@ -21,6 +21,7 @@ import { StudentsPage } from './pages/StudentsPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { TeacherDashboardPage } from './pages/TeacherDashboardPage';
 import { TeacherStudentsPage } from './pages/TeacherStudentsPage';
+import { TestsAndMarksPage } from './pages/TestsAndMarksPage';
 import { UsersPage } from './pages/UsersPage';
 
 function RoleHomeRedirect() {
@@ -129,6 +130,14 @@ export function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
                     <MessagesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="tests-and-marks"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator', 'viewer']}>
+                    <TestsAndMarksPage />
                   </ProtectedRoute>
                 }
               />

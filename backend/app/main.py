@@ -3,7 +3,7 @@
 import logging
 import time
 from contextlib import asynccontextmanager
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +22,7 @@ from app.routers import (
     fees,
     health,
     messages,
+    notifications,
     reports,
     rollover,
     settings as settings_router,
@@ -36,7 +37,7 @@ logger = logging.getLogger("classpulse")
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Initialize startup seed data and dispose database engine on shutdown."""
     await seed_startup_data(get_session_factory())
     yield
@@ -112,6 +113,7 @@ def create_app() -> FastAPI:
     app.include_router(rollover.router, prefix=prefix)
     app.include_router(fee_heads.router, prefix=prefix)
     app.include_router(teachers.router, prefix=prefix)
+    app.include_router(notifications.router, prefix=prefix)
 
     return app
 

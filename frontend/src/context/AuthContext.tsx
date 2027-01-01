@@ -84,13 +84,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const res = await authApi.login({ email: email.trim(), password });
     setStoredToken(res.access_token);
     setUser(res.user);
-    return res.user;
+    try {
+      const me = await authApi.me();
+      setUser(me);
+      return me;
+    } catch {
+      return res.user;
+    }
   }, []);
 
   const setSession = useCallback((accessToken: string, authUser: AuthUser) => {
     setLockout(null);
     setStoredToken(accessToken);
     setUser(authUser);
+    void authApi
+      .me()
+      .then((me) => setUser(me))
+      .catch(() => {});
   }, []);
 
   const hasRole = useCallback(

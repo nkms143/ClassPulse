@@ -14,7 +14,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.dependencies import validate_institute_access
+from app.services.whatsapp_service import is_whatsapp_automation_allowed
 from app.core.exceptions import AppException
 from app.core.security import (
     create_access_token,
@@ -130,6 +132,18 @@ async def get_auth_me(db: AsyncSession, current_user: User) -> AuthMeResponse:
             )
         ).scalar_one_or_none()
 
+    settings = get_settings()
+    wa_enabled = (
+        False
+        if current_user.role == "super_admin" or current_user.institute_id is None
+        else is_whatsapp_automation_allowed(current_user.institute_id, settings)
+    )
+    wa_operator_window = (
+        settings.WHATSAPP_OPERATOR_RECEIPT_WINDOW_DAYS
+        if (current_user.role == "operator" and wa_enabled)
+        else None
+    )
+
     return AuthMeResponse(
         id=current_user.id,
         full_name=current_user.full_name,
@@ -145,6 +159,8 @@ async def get_auth_me(db: AsyncSession, current_user: User) -> AuthMeResponse:
         plan_status=cast(PlanStatusType, institute.plan_status) if institute is not None else None,
         trial_ends_at=institute.trial_ends_at if institute is not None else None,
         is_active=current_user.is_active,
+        whatsapp_automation_enabled=wa_enabled,
+        whatsapp_operator_receipt_window_days=wa_operator_window,
         created_at=current_user.created_at,
         updated_at=current_user.updated_at,
     )

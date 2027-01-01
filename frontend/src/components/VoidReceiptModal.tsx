@@ -3,6 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { feesApi } from '../api/endpoints';
 import type { VoidReceiptResponse } from '../types/api';
+import { useWhatsAppAutomation } from '../hooks/useWhatsAppAutomation';
 import { formatINR } from '../utils/format';
 import { Modal } from './Modal';
 
@@ -23,6 +24,7 @@ export function VoidReceiptModal({
   onClose: () => void;
   onSuccess: (res: VoidReceiptResponse) => void;
 }) {
+  const { active: waAutomationActive } = useWhatsAppAutomation();
   const [voidReason, setVoidReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -83,6 +85,11 @@ export function VoidReceiptModal({
                 it from collected revenue, restore the student&apos;s pending balance, and render a{' '}
                 <strong>VOID</strong> watermark on the PDF.
               </p>
+              {waAutomationActive && (
+                <p className="text-xs font-medium text-rose-900 pt-1">
+                  Voiding does not send an automated WhatsApp message.
+                </p>
+              )}
             </div>
           </div>
 

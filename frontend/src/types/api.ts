@@ -1,4 +1,4 @@
-// Strictly mirrors 02_system_contract.yaml (v3.1.0)
+// Strictly mirrors 02_system_contract.yaml (v3.2.0)
 
 export type UserRole = 'super_admin' | 'admin' | 'operator' | 'viewer' | 'teacher';
 export type InstituteType = 'tuition' | 'school';
@@ -23,7 +23,8 @@ export type AuditEntityType =
   | 'fee_head'
   | 'student_fee_override'
   | 'teacher_class_assignment'
-  | 'teacher_fee_head_permission';
+  | 'teacher_fee_head_permission'
+  | 'notification';
 export type AuditAction =
   | 'CREATE'
   | 'UPDATE'
@@ -44,7 +45,10 @@ export type AuditAction =
   | 'FEE_HEAD_PERMISSION_UPDATED'
   | 'OVERRIDE_UPSERTED'
   | 'INSTITUTE_TYPE_UPDATED'
-  | 'ROLLOVER_EXECUTED';
+  | 'ROLLOVER_EXECUTED'
+  | 'NOTIFICATION_SEND'
+  | 'NOTIFICATION_OPTOUT'
+  | 'WHATSAPP_CONSENT_UPDATE';
 export type ExportFormat = 'xlsx' | 'csv' | 'pdf';
 
 export interface StandardErrorResponse {
@@ -78,6 +82,8 @@ export interface AuthUser {
   plan_status?: PlanStatus | null;
   trial_ends_at?: string | null;
   is_active: boolean;
+  whatsapp_automation_enabled?: boolean;
+  whatsapp_operator_receipt_window_days?: number | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -215,6 +221,13 @@ export interface BatchUpdateResponse {
 }
 
 // API-011, API-012, API-013, API-014: Students
+export type WhatsAppOptInSource =
+  | 'admission_form'
+  | 'paper_form'
+  | 'whatsapp_reply'
+  | 'verbal_office';
+export type WhatsAppOptOutReason = 'MANUAL_OPTOUT' | 'PROVIDER_OPTOUT' | 'NUMBER_CHANGED';
+
 export interface StudentItem {
   id: string;
   student_code: string;
@@ -229,6 +242,13 @@ export interface StudentItem {
   date_of_birth?: string | null;
   enrollment_date: string;
   status: StudentStatus;
+  whatsapp_opt_in: boolean;
+  whatsapp_opt_in_at?: string | null;
+  whatsapp_opt_in_by?: string | null;
+  whatsapp_opt_in_source?: WhatsAppOptInSource | null;
+  whatsapp_opt_in_note?: string | null;
+  whatsapp_opt_out_at?: string | null;
+  whatsapp_opt_out_reason?: WhatsAppOptOutReason | null;
   created_at: string;
   updated_at: string;
 }
@@ -248,6 +268,9 @@ export interface CreateStudentRequest {
   date_of_birth?: string;
   enrollment_date: string;
   status?: StudentStatus;
+  whatsapp_opt_in?: boolean;
+  whatsapp_opt_in_source?: WhatsAppOptInSource | null;
+  whatsapp_opt_in_note?: string | null;
 }
 
 export interface UpdateStudentRequest {
@@ -260,6 +283,10 @@ export interface UpdateStudentRequest {
   date_of_birth?: string | null;
   enrollment_date?: string;
   status?: StudentStatus;
+  whatsapp_opt_in?: boolean;
+  whatsapp_opt_in_source?: WhatsAppOptInSource | null;
+  whatsapp_opt_in_note?: string | null;
+  confirm_override_provider_optout?: boolean;
 }
 
 export interface StudentUpdateResponse {
@@ -276,6 +303,13 @@ export interface StudentUpdateResponse {
   date_of_birth?: string | null;
   enrollment_date: string;
   status: StudentStatus;
+  whatsapp_opt_in: boolean;
+  whatsapp_opt_in_at?: string | null;
+  whatsapp_opt_in_by?: string | null;
+  whatsapp_opt_in_source?: WhatsAppOptInSource | null;
+  whatsapp_opt_in_note?: string | null;
+  whatsapp_opt_out_at?: string | null;
+  whatsapp_opt_out_reason?: WhatsAppOptOutReason | null;
   updated_by: string;
   updated_at: string;
 }
@@ -371,6 +405,7 @@ export interface LedgerReceiptSummary {
   payment_date: string;
   status: ReceiptStatus;
   void_reason: string | null;
+  payment_group_key?: string | null;
   created_at: string;
 }
 
@@ -420,6 +455,7 @@ export interface FeeReceiptItem {
   head_name?: string;
   is_monthly?: boolean;
   fee_month: string;
+  payment_group_key?: string | null;
   amount_due: number;
   amount_paid: number;
   discount_amount?: number;
@@ -463,6 +499,7 @@ export interface CreateFeeReceiptResponse {
   head_name?: string;
   is_monthly?: boolean;
   fee_month: string;
+  payment_group_key?: string | null;
   amount_due: number;
   amount_paid: number;
   discount_amount?: number;
@@ -499,6 +536,7 @@ export interface BulkFeeReceiptCreateRequest {
 
 export interface BulkFeeReceiptResponse {
   student_id: string;
+  payment_group_key?: string | null;
   total_paid: number;
   receipt_count: number;
   receipts: CreateFeeReceiptResponse[];
@@ -1244,6 +1282,7 @@ export interface TeacherPermittedFeeBalance {
   fee_head_id: string;
   head_name: string;
   fee_month: string;
+  payment_group_key?: string | null;
   amount_due: number;
   amount_paid: number;
   balance_remaining: number;
@@ -1265,4 +1304,177 @@ export interface TeacherStudentItem {
 export interface TeacherStudentResponse {
   items: TeacherStudentItem[];
   total: number;
+}
+
+// API-071..078: Automated MSG91 WhatsApp Notifications & Bulk Consent
+export type NotificationTemplateType = 'absent_inform' | 'marks_secured' | 'fee_receipt';
+export type NotificationStatus = 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+
+export interface WhatsAppAbsentSendRequest {
+  attendance_id: string;
+  idempotency_key: string;
+  confirm_resend_manual?: boolean;
+}
+
+export interface WhatsAppAbsentSendResponse {
+  notification_id: string;
+  attendance_id: string;
+  student_id: string;
+  status: 'sent' | 'failed';
+  provider_message_id: string | null;
+  recipient_last4: string;
+  error_code: string | null;
+}
+
+export interface WhatsAppAbsentBatchSendRequest {
+  batch_id: string;
+  idempotency_key: string;
+  student_ids?: string[] | null;
+  confirm_resend_manual?: boolean;
+}
+
+export interface WhatsAppAbsentBatchResultItem {
+  student_id: string;
+  student_code: string;
+  status: 'sent' | 'skipped' | 'failed';
+  reason: string | null;
+  notification_id: string | null;
+}
+
+export interface WhatsAppAbsentBatchSendResponse {
+  total_eligible: number;
+  sent_count: number;
+  skipped_count: number;
+  failed_count: number;
+  remaining_count: number;
+  circuit_breaker_tripped: boolean;
+  results: WhatsAppAbsentBatchResultItem[];
+}
+
+export interface WhatsAppMarksSendRequest {
+  exam_id: string;
+  student_id: string;
+  idempotency_key: string;
+  include_attendance_absent?: boolean;
+  confirm_resend_manual?: boolean;
+}
+
+export interface WhatsAppMarksSendResponse {
+  notification_id: string;
+  exam_id: string;
+  student_id: string;
+  version: number;
+  status: 'sent' | 'failed';
+  provider_message_id: string | null;
+  recipient_last4: string;
+  error_code: string | null;
+}
+
+export interface WhatsAppMarksBatchSendRequest {
+  exam_id: string;
+  idempotency_key: string;
+  student_ids?: string[] | null;
+  include_attendance_absent?: boolean;
+  confirm_resend_manual?: boolean;
+  retry_failed_only?: boolean;
+}
+
+export interface WhatsAppMarksBatchResultItem {
+  student_id: string;
+  student_code: string;
+  status: 'sent' | 'skipped' | 'failed';
+  reason: string | null;
+  notification_id: string | null;
+}
+
+export interface WhatsAppMarksBatchSendResponse {
+  total_eligible: number;
+  sent_count: number;
+  skipped_count: number;
+  failed_count: number;
+  remaining_count: number;
+  circuit_breaker_tripped: boolean;
+  results: WhatsAppMarksBatchResultItem[];
+}
+
+export interface WhatsAppFeeReceiptSendRequest {
+  receipt_id?: string | null;
+  payment_group_key?: string | null;
+  idempotency_key: string;
+}
+
+export interface WhatsAppFeeReceiptSendResponse {
+  notification_id: string;
+  receipt_id: string | null;
+  payment_group_key: string | null;
+  excluded_voided_count: number;
+  status: 'sent' | 'failed';
+  provider_message_id: string | null;
+  recipient_last4: string;
+  error_code: string | null;
+}
+
+export interface NotificationLogListItem {
+  id: string;
+  student_id: string;
+  attendance_id: string | null;
+  exam_id: string | null;
+  receipt_id: string | null;
+  payment_group_key: string | null;
+  template_type: NotificationTemplateType;
+  template_name: string;
+  context_key: string;
+  version: number;
+  recipient_last4: string;
+  status: NotificationStatus;
+  error_code: string | null;
+  error_message: string | null;
+  queued_at: string;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  failed_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationLogListResponse {
+  items: NotificationLogListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface BulkWhatsAppConsentRequest {
+  batch_id: string;
+  student_ids?: string[] | null;
+  consent_source: WhatsAppOptInSource;
+  consent_note: string;
+  confirmed: boolean;
+}
+
+export interface BulkWhatsAppConsentResponse {
+  batch_id: string;
+  updated_count: number;
+  skipped_provider_optout_count: number;
+  already_opted_in_count: number;
+}
+
+export interface ExamNotificationByStatus {
+  queued: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+}
+
+export interface WhatsAppExamSummaryResponse {
+  exam_id: string;
+  is_completed: boolean;
+  pending_score_count: number;
+  total_students: number;
+  sent_count: number;
+  failed_count: number;
+  skipped_count: number;
+  last_sent_at: string | null;
+  by_status: ExamNotificationByStatus;
 }

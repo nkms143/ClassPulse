@@ -51,6 +51,26 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: Optional[str] = None
     SMTP_USE_TLS: bool = True
 
+    MSG91_TEMPLATE_ABSENT_INFORM: Optional[str] = None
+    MSG91_TEMPLATE_MARKS_SECURED: Optional[str] = None
+    MSG91_TEMPLATE_FEE_RECEIPT: Optional[str] = None
+    MSG91_TEMPLATE_LANG: str = "en"
+    MSG91_AUTH_KEY: Optional[str] = None
+    MSG91_INTEGRATED_NUMBER: Optional[str] = None
+    MSG91_WEBHOOK_SECRET: Optional[str] = None
+
+    WHATSAPP_AUTOMATION_ENABLED: bool = False
+    WHATSAPP_PILOT_INSTITUTE_IDS: str = ""
+    WHATSAPP_OPERATOR_RECEIPT_WINDOW_DAYS: int = Field(default=7, ge=0)
+
+    @property
+    def whatsapp_pilot_institute_ids_set(self) -> set[str]:
+        return {
+            item.strip().lower()
+            for item in self.WHATSAPP_PILOT_INSTITUTE_IDS.split(",")
+            if item.strip()
+        }
+
     @field_validator("JWT_ALGORITHM")
     @classmethod
     def validate_algorithm(cls, v: str) -> str:
