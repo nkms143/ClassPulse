@@ -360,5 +360,127 @@
       }
     ],
     "defects": []
+  },
+  "v3.2.0_pilot_hotfix_qa": {
+    "audit_status": "PASS",
+    "audit_date": "2027-01-02",
+    "mode": "delta_frontend_pilot_hotfix_qa",
+    "audited_commit_sha": "dad809c",
+    "audited_commit": "dad809c docs(env): list MSG91 and WhatsApp variables in .env.example",
+    "dirty_files": [
+      "frontend/src/components/RowActionsMenu.tsx",
+      "frontend/src/pages/TestsAndMarksPage.tsx"
+    ],
+    "diff_stat": "2 files changed, 112 insertions(+), 32 deletions(-) (RowActionsMenu.tsx: +106/-32, TestsAndMarksPage.tsx: +4/-2)",
+    "staged_changes": false,
+    "scope_and_hygiene": {
+      "status": "PASS",
+      "unintended_backend_contract_pkg_env_changes": false,
+      "new_npm_dependencies": false,
+      "tsconfig_tsbuildinfo_status": "gitignored (.gitignore:74:tsconfig.tsbuildinfo); exists locally but NOT modified/tracked in git status -s (no restore needed before commit)",
+      "hardcoded_secrets_or_phone_numbers_found": false,
+      "committed_whatsapp_flag_true_in_env_files": false,
+      "comment_hygiene_ok": true,
+      "note": "Only frontend/src/components/RowActionsMenu.tsx and frontend/src/pages/TestsAndMarksPage.tsx are modified. AttendancePage.tsx, FeesPage.tsx, backend/, 01_requirements.json, 02_system_contract.yaml, frontend/src/types/api.ts, package.json, package-lock.json, and .env* are untouched. Grepped docs/scripts/tests only matched documentation examples and test assertions for =true flags."
+    },
+    "fix_verdicts": {
+      "RowActionsMenu": {
+        "status": "PASS",
+        "portal_and_fixed_unconditional": true,
+        "overflow_x_auto_preserved": true,
+        "viewport_bounds_and_flip_up": true,
+        "z_index": "z-[60] (above Layout z-30 aside/header/bottom-nav, Layout mobile drawer z-50, Modal z-50, and Toast z-50; no caller sits inside a Modal)",
+        "callers_checked": [
+          "frontend/src/pages/TestsAndMarksPage.tsx:664 (shared by desktop table :1179 and mobile card :1278)",
+          "frontend/src/pages/AttendancePage.tsx:1183 (daily sheet inside overflow-hidden wrapper :876), :1472 (desktop table :1380), :1593 (mobile cards)",
+          "frontend/src/pages/FeesPage.tsx:1555 (desktop table :1412), :1742 (mobile cards)"
+        ],
+        "outside_click_pointerdown_excludes_trigger_and_menu": true,
+        "capture_scroll_resize_escape_listeners": true,
+        "notes": "See LOW/INFO items HOTFIX-OBS-001 (mobile touch-scroll/resize dismissal edge case) and HOTFIX-OBS-002 (basic ARIA/focus polish)."
+      },
+      "Unlock to Edit": {
+        "status": "PASS",
+        "root_cause_matches_diff": true,
+        "root_cause": "TestsAndMarksPage.tsx:855 previously gated the button with {isMarksLocked && !allRowsAlertSent && (...)}. Because automated marks sends (notification_service.py:1887-1888) also set exam_scores.alert_sent=True, exams where every student had an alert sent hid the button. Diff removes && !allRowsAlertSent.",
+        "rbac_admin_operator_only": true,
+        "viewer_never_sees_button": true,
+        "teacher_bypass_absent": true,
+        "toolbar_flex_wrap_no_clipping": true,
+        "confirmation_modal_preserved": true,
+        "save_changes_cancel_preserved": true,
+        "auto_relock_on_save_cancel_exam_switch": true,
+        "whatsapp_actions_usable_while_locked": true,
+        "notes": "See LOW item HOTFIX-OBS-003 (when allRowsAlertSent === true, confirming unlock leaves all row inputs locked and Save Changes disabled)."
+      },
+      "Manual sent at": {
+        "status": "PASS",
+        "condition": "row.alert_sent && sentTimeLabel && !notif (inside showAutoPrimary branch only)",
+        "automated_statuses_hidden": [
+          "queued",
+          "sent",
+          "delivered",
+          "read",
+          "failed"
+        ],
+        "operator_viewer_behavior": "canAutoMarks is false so operator/viewer take the fallback branch rendering 'Sent at <time>' (never 'Manual sent at').",
+        "write_logic_and_gating_untouched": true,
+        "attendance_and_fees_wording_untouched": true,
+        "notes": "See LOW/INFO items HOTFIX-OBS-004 (loading/failure flash on API-076 for admin) and HOTFIX-OBS-005 (stale notifByStudentId during exam switch + page_size=100 pre-existing cap)."
+      }
+    },
+    "verification_commands": {
+      "frontend_lint": "PASS (npm run lint -> tsc --noEmit, exit code 0)",
+      "frontend_build": "PASS_WITH_SANDBOX_WORKBOX_EPERM (npm run build -> tsc -b && vite build succeeded: 1625 modules transformed, dist/assets/index-DeODFdrM.js 657.94 kB in 14.78s; post-build workbox-build writeSWUsingDefaultTemplate failed in sandbox with EPERM: operation not permitted, open 'C:\\Users\\siddi\\package.json', exit code 1)",
+      "backend_pytest": "SKIPPED (backend/contract/types untouched)"
+    },
+    "defects": [],
+    "non_blocking_findings": [
+      {
+        "ticket_id": "HOTFIX-OBS-001",
+        "severity": "low",
+        "assigned_to": "Agent 4",
+        "file": "frontend/src/components/RowActionsMenu.tsx:89-91",
+        "issue": "Capture-phase window scroll listener and window resize listener close the menu unconditionally on any scroll event (including mobile inertial momentum scroll settling or slight touch-scroll jitter) or mobile URL-bar collapse/expand, which could dismiss the menu before a tap on 'Send manually' completes.",
+        "fix_instruction": "Optional polish: ignore tiny scroll/resize deltas or only close when the trigger moves beyond a small threshold (or listen to scroll without closing during active pointerdown inside menuRef) after checking real-device mobile behavior."
+      },
+      {
+        "ticket_id": "HOTFIX-OBS-002",
+        "severity": "low",
+        "assigned_to": "Agent 4",
+        "file": "frontend/src/components/RowActionsMenu.tsx:108-145",
+        "issue": "Basic accessibility polish missing: trigger lacks aria-haspopup=\"menu\" (and aria-controls), opening the menu does not focus the menuitem, and pressing Escape closes the menu without returning focus to triggerRef.current.",
+        "fix_instruction": "Add aria-haspopup=\"menu\" on the trigger, focus the first menuitem when opened, and call triggerRef.current?.focus() when closing via Escape."
+      },
+      {
+        "ticket_id": "HOTFIX-OBS-003",
+        "severity": "low",
+        "assigned_to": "Agent 4",
+        "file": "frontend/src/pages/TestsAndMarksPage.tsx:856,881,1096,1191",
+        "issue": "When allRowsAlertSent === true (every student already has alert_sent=true), 'Unlock to Edit' is now visible and opens the confirmation modal, but confirming unlock leaves every row input disabled (row.alert_sent) and 'Save Changes' disabled (allRowsAlertSent), so unlocking has no editable effect unless an un-alerted student exists.",
+        "fix_instruction": "Confirm product intent: if unlocking should be blocked when all rows have alerts sent, disable 'Unlock to Edit' with an explanatory title/tooltip when allRowsAlertSent is true; otherwise keep as-is with clearer copy."
+      },
+      {
+        "ticket_id": "HOTFIX-OBS-004",
+        "severity": "info",
+        "assigned_to": "Agent 4",
+        "file": "frontend/src/pages/TestsAndMarksPage.tsx:672",
+        "issue": "For admin users with automated marks enabled, while API-076 is still loading (or if API-076 fails on initial load), notif is undefined, so automated rows whose exam_scores.alert_sent is true may briefly flash or show 'Manual sent at <time>' until Refresh succeeds. Operator/viewer cannot call API-076 and see 'Sent at <time>' (no 'Manual' prefix).",
+        "fix_instruction": "Optional polish: track an autoMetaLoaded flag per selectedExamId and gate the 'Manual sent at' label on autoMetaLoaded && !autoMetaError so it never mislabels automated rows during initial load or transient API-076 failure."
+      },
+      {
+        "ticket_id": "HOTFIX-OBS-005",
+        "severity": "info",
+        "assigned_to": "Agent 4",
+        "file": "frontend/src/pages/TestsAndMarksPage.tsx:222-258",
+        "issue": "Pre-existing: loadAutoMarksMeta does not clear notifByStudentId when switching exams (allowing a brief stale badge/suppression for students enrolled in both exams until API-076 resolves), and fetches page=1, page_size=100 only (exams with >100 notification log rows could omit older entries).",
+        "fix_instruction": "Clear notifByStudentId (and examSummary) at the start of loadAutoMarksMeta when examId changes, and paginate API-076 if an exam can exceed 100 notification log records."
+      }
+    ],
+    "human_visual_checks_required": [
+      "Desktop (>=1280px): Open RowActionsMenu (⋯) on the last row and a right-edge row in TestsAndMarksPage, AttendancePage (daily sheet + history table), and FeesPage (receipts table); confirm upward flip, no clipping by overflow-x-auto or overflow-hidden cards, and clicking 'Send manually' fires.",
+      "Mobile (360px–430px, real phone/touch): Tap ⋯ on bottom-most cards in TestsAndMarksPage, AttendancePage, and FeesPage; confirm horizontal clamping inside viewport with zero horizontal scrollbar, reliable tap on 'Send manually' (no accidental scroll-dismiss), and 'Unlock to Edit' wrapping cleanly in the Tests & Marks header.",
+      "RBAC & label visual pass: Confirm 'Unlock to Edit' appears for admin/operator when locked (not viewer) and automated marks rows (Sent/Delivered/Read/Queued/Failed) never show 'Manual sent at <time>' once loaded."
+    ]
   }
 }

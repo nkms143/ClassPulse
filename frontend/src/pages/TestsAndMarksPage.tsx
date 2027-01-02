@@ -309,10 +309,6 @@ export function TestsAndMarksPage() {
     [scoreRows],
   );
   const isMarksLocked = hasSavedScores && !isUnlocked;
-  const allRowsAlertSent = useMemo(
-    () => scoreRows.length > 0 && scoreRows.every((row) => row.alert_sent),
-    [scoreRows],
-  );
 
   const handleCreateExam = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -668,7 +664,8 @@ export function TestsAndMarksPage() {
               onSelect={() => void handleSendExamWhatsApp(row)}
             />
           </div>
-          {sentTimeLabel && (
+          {/* Hide manual label while automated logs load or when an automated record exists for this exam. */}
+          {row.alert_sent && sentTimeLabel && !notif && !autoMetaRefreshing && (
             <span className="text-[11px] font-medium text-emerald-700">
               Manual sent at {sentTimeLabel}
             </span>
@@ -851,7 +848,8 @@ export function TestsAndMarksPage() {
 
                   {canMutate && scoreRows.length > 0 && (
                     <>
-                      {isMarksLocked && !allRowsAlertSent && (
+                      {/* Show Unlock to Edit whenever marks are locked for admin/operator. */}
+                      {isMarksLocked && (
                         <button
                           type="button"
                           onClick={() => setUnlockModalOpen(true)}
@@ -876,7 +874,8 @@ export function TestsAndMarksPage() {
 
                       <button
                         type="button"
-                        disabled={savingScores || isMarksLocked || allRowsAlertSent}
+                        // Enable Save Changes once explicitly unlocked, even when all rows have alert_sent.
+                        disabled={savingScores || isMarksLocked}
                         onClick={() => void handleSaveAllMarks()}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 min-h-[44px] text-xs sm:text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
@@ -1091,7 +1090,8 @@ export function TestsAndMarksPage() {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {scoreRows.map((row) => {
-                          const rowLocked = !canMutate || isMarksLocked || row.alert_sent;
+                          // Allow editing sent rows once explicitly unlocked by admin/operator.
+                          const rowLocked = !canMutate || isMarksLocked;
                           const numMarks = Number(row.marksInput);
                           const livePct = row.is_absent
                             ? 'Absent'
@@ -1186,7 +1186,8 @@ export function TestsAndMarksPage() {
                   {/* Mobile Cards */}
                   <div className="lg:hidden space-y-3">
                     {scoreRows.map((row) => {
-                      const rowLocked = !canMutate || isMarksLocked || row.alert_sent;
+                      // Allow editing sent rows once explicitly unlocked by admin/operator.
+                      const rowLocked = !canMutate || isMarksLocked;
                       const numMarks = Number(row.marksInput);
                       const livePct = row.is_absent
                         ? 'Absent'
@@ -1299,8 +1300,8 @@ export function TestsAndMarksPage() {
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
             Saved marks are locked to prevent accidental edits. Unlocking allows you to update
-            scores or absent status (for example, after a makeup or retest). Rows where a WhatsApp
-            result has already been sent remain locked.
+            scores or absent status (for example, after a makeup or retest), including rows where a
+            WhatsApp result was already sent.
           </p>
           <div className="flex justify-end gap-2">
             <button
